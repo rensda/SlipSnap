@@ -3,6 +3,7 @@
 
 // ---------------------------------------------------------------- Icons
 const ICONS = {
+  mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>',
   doc: '<path d="M7 3h7l5 5v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path d="M14 3v5h5M9 13h6M9 17h6"/>',
   receipt: '<path d="M6 3h12v18l-2-1.5L14 21l-2-1.5L10 21l-2-1.5L6 21z"/><path d="M9 8h6M9 12h6M9 16h3"/>',
   camera: '<path d="M4 8a2 2 0 0 1 2-2h2l1.5-2h5L16 6h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="3.5"/>',
@@ -304,6 +305,7 @@ async function route() {
   if (hash === "/benutzer") return viewUsers();
   if (hash === "/passkeys") return viewPasskeys();
   if (hash === "/teilen") return viewShareSetup();
+  if (hash === "/email-import" && state.user.is_admin) return viewMailImport();
   if (hash.split("?")[0] === "/backup" && state.user.is_admin) return viewBackup(new URLSearchParams(hash.split("?")[1] || ""));
   app.innerHTML = ""; location.hash = "#/";
 }
@@ -876,7 +878,8 @@ function viewSettings() {
       <a class="cell indent" href="#/arten"><span class="badge-ico bg-indigo">${icon("doc")}</span><span class="grow">Arten</span>${icon("chev", "chev")}</a></div>
     ${u.is_admin ? `<div class="section-title">Verwaltung</div><div class="group">
       <a class="cell indent" href="#/benutzer"><span class="badge-ico bg-orange">${icon("people")}</span><span class="grow">Benutzer</span>${icon("chev", "chev")}</a>
-      <a class="cell indent" href="#/backup"><span class="badge-ico bg-blue">${icon("cloud")}</span><span class="grow">Backup</span>${icon("chev", "chev")}</a></div>` : ""}
+      <a class="cell indent" href="#/backup"><span class="badge-ico bg-blue">${icon("cloud")}</span><span class="grow">Backup</span>${icon("chev", "chev")}</a>
+      <a class="cell indent" href="#/email-import"><span class="badge-ico bg-indigo">${icon("mail")}</span><span class="grow">E-Mail-Import</span>${icon("chev", "chev")}</a></div>` : ""}
     <div class="section-title"></div><div class="group"><button class="cell destructive" id="lo">Abmelden</button></div>
     <div class="footer-note">SlipSnap ${esc(state.version)}</div></main>`);
   $("#rc").onclick = () => openSheet(`<main><p></p><div class="group"><div class="cell sub">Der bisherige Wiederherstellungsschlüssel wird ungültig.</div>
@@ -884,6 +887,44 @@ function viewSettings() {
     (el, close) => { $("#go", el).onclick = async () => { try { const r = await api("/api/recovery-code", { method: "POST" }); close(); await showRecoveryCode(r.recovery_code); } catch (e) { toast(e.message); } }; });
   $("#pp").onclick = async () => { const p = await askPassphrase(); if (p) { try { await api("/api/passphrase", { method: "POST", json: { passphrase: p } }); toast("Passphrase gespeichert"); } catch (e) { toast(e.message); } } };
   $("#lo").onclick = async () => { await api("/api/logout", { method: "POST" }); state.user = null; state.docs = null; location.hash = "#/"; route(); };
+}
+
+// ---------------------------------------------------------------- E-Mail-Import (Admin)
+async function viewMailImport() {
+  setTabs("settings");
+  const [cfg, { users }] = await Promise.all([api("/api/mail-import"), api("/api/users")]);
+  const active = users.filter((u) => u.status === "active");
+  const lr = cfg.last_result;
+  const last = cfg.last_run ? `${fmtDate(cfg.last_run)} ${new Date(cfg.last_run).toLocaleTimeString("de-AT", { hour: "2-digit", minute: "2-digit" })}` : "";
+  render(`<div class="navbar"><div class="row"><a class="navbtn" href="#/einstellungen">${icon("back")} Einstellungen</a><div class="title-inline">E-Mail-Import</div><button class="navbtn right" id="save">Sichern</button></div></div><main>
+    <p class="section-foot">SlipSnap holt regelmäßig ungelesene E-Mails aus einem Postfach und übernimmt PDF- und Bild-Anhänge als Dokument. Tipp: ein eigenes Postfach oder eine Weiterleitung nur für Rechnungen verwenden.</p>
+    <div class="section-title"></div><div class="group">
+      <div class="cell"><span class="grow">Automatisch abrufen</span><label class="switch"><input type="checkbox" id="en" ${cfg.enabled ? "checked" : ""}><span></span></label></div>
+      <div class="cell"><label for="iv">Alle</label><select id="iv">${cfg.intervals.map((m) => `<option value="${m}" ${m === cfg.interval ? "selected" : ""}>${m} Minuten</option>`).join("")}</select></div></div>
+    <div class="section-title">Postfach (IMAP)</div><div class="group">
+      <div class="cell"><label for="ho">Server</label><input id="ho" autocapitalize="none" placeholder="imap.example.com" value="${esc(cfg.host)}"></div>
+      <div class="cell"><label for="se">Sicherheit</label><select id="se"><option value="ssl" ${cfg.security === "ssl" ? "selected" : ""}>SSL/TLS</option><option value="starttls" ${cfg.security === "starttls" ? "selected" : ""}>STARTTLS</option></select></div>
+      <div class="cell"><label for="po">Port</label><input id="po" inputmode="numeric" value="${esc(cfg.port)}"></div>
+      <div class="cell"><label for="us">Benutzer</label><input id="us" autocapitalize="none" autocomplete="off" value="${esc(cfg.username)}"></div>
+      <div class="cell"><label for="pw">Passwort</label><input id="pw" type="password" autocomplete="new-password" placeholder="${cfg.has_password ? "gespeichert" : ""}"></div>
+      <div class="cell"><label for="fo">Ordner</label><input id="fo" autocapitalize="none" value="${esc(cfg.folder)}"></div></div>
+    <div class="section-foot">Bei Gmail, Outlook & Co. ein App-Passwort verwenden. Das Passwort wird verschlüsselt gespeichert.</div>
+    <div class="section-title">Importierte Dokumente</div><div class="group">
+      <div class="cell"><label for="ow">Gehören</label><select id="ow"><option value="">Bitte wählen</option>${active.map((u) => `<option value="${u.id}" ${u.id === cfg.owner_id ? "selected" : ""}>${esc(u.display_name)}</option>`).join("")}</select></div></div>
+    <div class="section-foot">Importe sind immer „Für alle“ sichtbar, weil der Server ohne Anmeldung keine privaten Dokumente verschlüsseln kann. Der Besitzer kann sie danach auf „Nur für mich“ stellen.</div>
+    <div class="section-title">Letzter Abruf</div><div class="group">
+      <div class="cell"><span class="grow">${lr ? (lr.ok ? `${lr.imported} übernommen, ${lr.skipped} ohne Anhang` : esc(lr.error || "Fehler")) : "Noch nie"}</span><span class="value">${esc(last)}</span></div>
+      <button class="cell action" id="run">Jetzt abrufen</button></div></main>`);
+  const body = () => ({ enabled: $("#en").checked, interval: Number($("#iv").value), host: $("#ho").value.trim(), security: $("#se").value,
+    port: Number($("#po").value) || 993, username: $("#us").value.trim(), password: $("#pw").value || null,
+    folder: $("#fo").value.trim() || "INBOX", owner_id: $("#ow").value ? Number($("#ow").value) : null });
+  $("#se").onchange = () => { $("#po").value = $("#se").value === "ssl" ? 993 : 143; };
+  $("#save").onclick = (e) => busy(e.currentTarget, async () => { await api("/api/mail-import", { method: "POST", json: body() }); toast("Gesichert"); viewMailImport(); });
+  $("#run").onclick = (e) => busy(e.currentTarget, async () => {
+    await api("/api/mail-import", { method: "POST", json: body() });
+    const r = await api("/api/mail-import/run", { method: "POST" });
+    toast(r.ok ? `${r.imported} Dokument(e) übernommen` : r.error); state.docs = null; viewMailImport();
+  });
 }
 
 // ---------------------------------------------------------------- Teilen vom iPhone (Kurzbefehl)

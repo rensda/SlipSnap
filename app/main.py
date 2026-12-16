@@ -7,7 +7,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import routes_admin, routes_auth, routes_backup, routes_categories, routes_doc_types, routes_docs
+from . import (routes_admin, routes_auth, routes_backup, routes_categories, routes_doc_types, routes_docs,
+               routes_mail)
 from .config import Settings, load_settings
 from .context import AppContext
 
@@ -26,6 +27,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
     app.state.ctx = AppContext.create(settings)
     if start_scheduler:
         app.state.ctx.backup.start_scheduler()
+        app.state.ctx.mail.start()
 
     @app.middleware("http")
     async def security(request: Request, call_next):
@@ -49,6 +51,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
     app.include_router(routes_docs.inbox_router)
     app.include_router(routes_docs.router)
     app.include_router(routes_backup.router)
+    app.include_router(routes_mail.router)
 
     @app.get("/healthz", include_in_schema=False)
     def healthz():
