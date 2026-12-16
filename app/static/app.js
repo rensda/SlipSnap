@@ -442,7 +442,7 @@ function drawList() {
   }
   const qs = docParams().toString();
   const sum = state.summary ? `<div class="summary row-between"><span>${state.summary.count} ${state.summary.count === 1 ? "Dokument" : "Dokumente"}${Number(state.summary.total) ? ` · ${fmtAmount(state.summary.total, "EUR")}` : ""}</span>
-    <a class="inline-link" href="${esc(`/api/docs/export.zip${qs ? `?${qs}` : ""}`)}" download>${icon("archive")} Als ZIP</a></div>` : "";
+    <a class="inline-link" href="${esc(`/api/docs/export.zip${qs ? `?${qs}` : ""}`)}" data-file>${icon("archive")} Als ZIP</a></div>` : "";
   list.innerHTML = sum + [...groups].map(([k, items]) => `<div class="section-title">${esc(k)}</div><div class="group">${items.map((d) => `
     <a class="cell doc-cell indent" href="#/dokument/${d.id}">${thumbHtml(d)}
       <div class="grow"><div class="row-between"><span class="title ellipsis">${esc(docTitle(d))}</span><span class="amount">${fmtAmount(d.meta.amount, d.meta.currency)}</span></div>
@@ -595,9 +595,9 @@ async function viewDoc(id) {
         : '<div class="cell sub">Kein Text gefunden</div>'}
       ${d.ocr_status !== "pending" ? '<button class="cell action" id="reocr">Text neu erkennen</button>' : ""}</div>
     <div class="section-title">Exportieren</div><div class="group">
-      <a class="cell indent" href="/api/docs/${esc(id)}/export.pdf?download=true" download><span class="badge-ico bg-red">${icon("pdf")}</span><span class="grow">Als PDF sichern</span></a>
-      <a class="cell indent" href="/api/docs/${esc(id)}/export.pdf" target="_blank" rel="noopener"><span class="badge-ico bg-gray">${icon("printer")}</span><span class="grow">Drucken</span>${icon("chev", "chev")}</a></div>
-    <div class="section-foot">Das PDF enthält alle Seiten und den erkannten Text, es ist also durchsuchbar. Zum Drucken öffnet sich das PDF; dort über „Teilen“ → „Drucken“.</div>
+      <a class="cell indent" href="/api/docs/${esc(id)}/export.pdf?download=true" data-file><span class="badge-ico bg-red">${icon("pdf")}</span><span class="grow">Als PDF sichern</span></a>
+      <a class="cell indent" href="/api/docs/${esc(id)}/export.pdf" data-file="print"><span class="badge-ico bg-gray">${icon("printer")}</span><span class="grow">Drucken</span>${icon("chev", "chev")}</a></div>
+    <div class="section-foot">Das PDF enthält alle Seiten und den erkannten Text, es ist also durchsuchbar. Am iPhone öffnet sich das Teilen-Menü – dort „In Dateien sichern“ oder „Drucken“.</div>
     <div class="section-title">Sichtbarkeit</div><div class="group">
       <div class="cell">${d.is_owner ? `<div class="segmented grow" id="vis"><button data-v="private">${"Nur für mich"}</button><button data-v="shared">Für alle</button></div>`
         : `<span class="grow">Für alle</span><span class="value">von ${esc(d.owner.name)}</span>`}</div></div>
@@ -646,13 +646,31 @@ async function viewDoc(id) {
   const pages = $$("#pages .page");
   d.pages.forEach(async (p, i) => {
     try {
+      if (p.mime === "application/pdf") {
+        // PDFs als Bilder anzeigen – iOS Safari stellt PDFs in iframes nicht zuverlässig dar
+        const load = async (n) => {
+          const r = await fetch(`/api/docs/${id}/pages/${p.page_no}/render?p=${n}`, { credentials: "same-origin" });
+          if (!r.ok) throw new Error();
+          const u = URL.createObjectURL(await r.blob());
+          blobUrls.push(u);
+          return [u, Number(r.headers.get("X-Page-Count") || 1)];
+        };
+        const [first, count] = await load(1);
+        pages[i].classList.add("pdf");
+        pages[i].innerHTML = `<img src="${first}" alt="Seite 1">`;
+        for (let n = 2; n <= Math.min(count, 30); n++) {
+          if (!pages[i].isConnected) return;
+          const [u] = await load(n);
+          pages[i].insertAdjacentHTML("beforeend", `<img src="${u}" alt="Seite ${n}">`);
+        }
+        pages[i].insertAdjacentHTML("beforeend", `<a class="linkbtn" href="/api/docs/${esc(id)}/pages/${p.page_no}" data-file="print">PDF öffnen${count > 30 ? ` (${count} Seiten)` : ""}</a>`);
+        return;
+      }
       const res = await fetch(`/api/docs/${id}/pages/${p.page_no}`, { credentials: "same-origin" });
       if (!res.ok) throw new Error();
       const url = URL.createObjectURL(await res.blob());
       blobUrls.push(url);
-      pages[i].innerHTML = p.mime === "application/pdf"
-        ? `<iframe src="${url}" title="PDF"></iframe><a class="linkbtn" href="${url}" target="_blank" rel="noopener">PDF öffnen</a>`
-        : `<img src="${url}" alt="Seite ${p.page_no}">`;
+      pages[i].innerHTML = `<img src="${url}" alt="Seite ${p.page_no}">`;
     } catch { pages[i].textContent = "Seite konnte nicht geladen werden"; }
   });
 }
@@ -849,6 +867,66 @@ function userSheet(u) {
   });
 }
 
+
+// ---------------------------------------------------------------- Dateien teilen / herunterladen
+// Als Home-Bildschirm-App gibt es keine Zurück-Taste: Downloads dürfen die App nicht verlassen.
+function fileNameFrom(res, fallback) {
+  const cd = res.headers.get("content-disposition") || "";
+  const star = cd.match(/filename\*=UTF-8''([^;]+)/i);
+  if (star) { try { return decodeURIComponent(star[1]); } catch { /* */ } }
+  const plain = cd.match(/filename="?([^";]+)"?/i);
+  return plain ? plain[1] : fallback;
+}
+
+async function fetchFile(url) {
+  const res = await fetch(url, { credentials: "same-origin" });
+  if (res.status === 401) { state.user = null; route(); throw new Error("Bitte neu anmelden"); }
+  if (!res.ok) {
+    let msg = `Fehler ${res.status}`;
+    try { const j = await res.json(); if (typeof j.detail === "string") msg = j.detail; } catch { /* */ }
+    throw new Error(msg);
+  }
+  const blob = await res.blob();
+  return new File([blob], fileNameFrom(res, url.split("/").pop().split("?")[0]), { type: blob.type || "application/octet-stream" });
+}
+
+function offerFile(file, print) {
+  const canShare = !!(navigator.canShare && navigator.canShare({ files: [file] }));
+  const url = URL.createObjectURL(file);
+  const size = file.size > 1048576 ? `${(file.size / 1048576).toLocaleString("de-AT", { maximumFractionDigits: 1 })} MB` : `${Math.max(1, Math.round(file.size / 1024))} KB`;
+  const close = openSheet(`${sheetNav("Datei bereit", "Fertig")}<main>
+    <div class="section-title"></div><div class="group"><div class="cell"><span class="badge-ico bg-gray">${icon(file.type === "application/pdf" ? "pdf" : "archive")}</span>
+      <div class="grow"><div class="ellipsis">${esc(file.name)}</div><div class="sub">${esc(size)}</div></div></div></div>
+    <div class="section-foot">${canShare ? `Im Teilen-Menü: „In Dateien sichern“${print ? ", „Drucken“" : ""} oder an eine App senden.` : ""}</div>
+    <div class="stack-gap"><p></p>
+      ${canShare ? `<button class="btn" id="fshare">${icon("share")} Teilen / Sichern${print ? " / Drucken" : ""}</button>` : ""}
+      ${!canShare && print ? `<button class="btn" id="fopen">${icon("printer")} Öffnen und drucken</button>` : ""}
+      ${!canShare ? `<a class="btn ${print ? "secondary" : ""}" id="fdl" href="${url}" download="${esc(file.name)}">${icon("download")} Herunterladen</a>` : ""}
+    </div></main>`, (el) => {
+    const sh = $("#fshare", el);
+    if (sh) sh.onclick = async () => { try { await navigator.share({ files: [file], title: file.name }); } catch (e) { if (e.name !== "AbortError") toast(e.message); } };
+    const op = $("#fopen", el);
+    if (op) op.onclick = () => window.open(url, "_blank", "noopener");
+    new MutationObserver((_, obs) => { if (!el.isConnected) { obs.disconnect(); setTimeout(() => URL.revokeObjectURL(url), 60000); } })
+      .observe($("#sheet-root"), { childList: true });
+  });
+  return close;
+}
+
+document.addEventListener("click", (e) => {
+  const a = e.target.closest("a[data-file]");
+  if (!a) return;
+  e.preventDefault();
+  if (a.dataset.busy) return;
+  a.dataset.busy = "1";
+  a.classList.add("loading");
+  toast(a.id === "dl" ? "Backup wird erstellt…" : "Datei wird vorbereitet…");
+  fetchFile(a.getAttribute("href"))
+    .then((f) => offerFile(f, a.dataset.file === "print"))
+    .catch((err) => toast(err.message))
+    .finally(() => { delete a.dataset.busy; a.classList.remove("loading"); });
+});
+
 // ---------------------------------------------------------------- Backup
 const fmtSize = (n) => n > 1048576 ? `${(n / 1048576).toLocaleString("de-AT", { maximumFractionDigits: 1 })} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
 const fmtDateTime = (iso) => iso ? `${fmtDate(iso)} ${iso.slice(11, 16)}` : "";
@@ -966,7 +1044,7 @@ async function viewBackup(params) {
     <div class="section-foot">Backups verlassen den Server nur verschlüsselt. Sie enthalten alle Dokumente, Benutzer und den Hauptschlüssel.</div>
     ${st.passphrase_set ? `
     <div class="section-title">Jetzt sichern</div><div class="group">
-      <a class="cell indent" href="/api/backup/download" download id="dl"><span class="badge-ico bg-gray">${icon("download")}</span><span class="grow">Backup herunterladen</span></a>
+      <a class="cell indent" href="/api/backup/download" data-file id="dl"><span class="badge-ico bg-gray">${icon("download")}</span><span class="grow">Backup herunterladen</span></a>
       <button class="cell indent" id="run" ${Object.values(st.targets).some((t) => t.connected) ? "" : "disabled"}><span class="badge-ico bg-blue">${icon("cloud")}</span><span class="grow">${st.running ? "Backup läuft…" : "Jetzt in die Cloud sichern"}</span></button></div>
     <div class="section-foot">iCloud Drive: „Backup herunterladen“ und in der Dateien-App unter iCloud Drive sichern.${last ? ` Letztes Backup: ${esc(fmtDateTime(last.started))}${last.ok ? "" : ` – <span class="warn">${esc(last.error || "nicht alle Ziele erreicht")}</span>`}.` : ""}</div>
     <div class="section-title">Cloud-Ziele</div><div class="group">${Object.entries(st.targets).map(targetRow).join("")}</div>
@@ -991,8 +1069,6 @@ async function viewBackup(params) {
     };
     setTimeout(poll, 1500);
   });
-  const dl = $("#dl");
-  if (dl) dl.onclick = () => toast("Backup wird erstellt…");
   const saveSched = async () => {
     try { await api("/api/backup/schedule", { method: "POST", json: { enabled: $("#sen").checked, hour: +$("#sh").value, keep: +$("#sk").value } }); toast("Gespeichert"); }
     catch (e) { toast(e.message); }

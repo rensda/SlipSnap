@@ -5,6 +5,7 @@ import csv
 import io
 import json
 import os
+import re
 import secrets
 import tempfile
 import zipfile
@@ -17,7 +18,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
-from . import crypto, export
+from . import crypto, export, ocr
 from .context import AppContext
 from .deps import CurrentUser, ctx, current_user
 from .storage import UnsupportedFile, normalize_upload
@@ -190,13 +191,32 @@ def _doc_pdf(c: AppContext, conn, row, dek, doc) -> bytes:
     )
 
 
+_NUMBER = re.compile(r"^-?\d+([.,]\d+)?$")
+
+
+def csv_cell(value) -> str:
+    """Schutz vor Formel-Injektion in Excel: Text, der mit =, +, -, @ beginnt, wird entschärft."""
+    text = "" if value is None else str(value)
+    if text and text[0] in "=+-@\t\r" and not _NUMBER.match(text):
+        return "'" + text
+    return text
+
+
+class _SafeCsv:
+    def __init__(self, writer):
+        self.writer = writer
+
+    def writerow(self, row):
+        self.writer.writerow([csv_cell(v) for v in row])
+
+
 @router.get("/export.zip")
 def export_zip(f: Filters = Depends(), c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     """Alle gefilterten Dokumente als ZIP mit PDFs und einer CSV-Übersicht."""
     tmp = tempfile.NamedTemporaryFile(prefix="slipsnap-export-", suffix=".zip", delete=False)
     used: set[str] = set()
     rows_csv = io.StringIO()
-    w = csv.writer(rows_csv, delimiter=";")
+    w = _SafeCsv(csv.writer(rows_csv, delimiter=";"))
     w.writerow(["Datei", "Datum", "Titel", "Art", "Kategorie", "Betrag", "Währung", "Schlagwörter", "Sichtbarkeit", "Besitzer", "Notizen"])
     with c.db.connect() as conn, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
         for row, dek, doc in _filtered(c, user, conn, f):
@@ -371,6 +391,28 @@ def get_page(doc_id: str, page_no: int, thumb: bool = False, c: AppContext = Dep
     data = c.files.read_page(doc_id, page_no, dek, thumb=thumb)
     return Response(data, media_type="image/jpeg" if thumb else page["mime"],
                     headers={"Cache-Control": "private, max-age=3600"})
+
+
+@router.get("/{doc_id}/pages/{page_no}/render")
+def render_page(doc_id: str, page_no: int, p: int = Query(1, ge=1, le=500), c: AppContext = Depends(ctx),
+                user: CurrentUser = Depends(current_user)):
+    """PDF-Seite p als Bild. X-Page-Count nennt die Seitenzahl des PDFs."""
+    with c.db.connect() as conn:
+        _, dek = _load(c, user, conn, doc_id)
+        page = conn.execute(
+            "SELECT mime FROM document_pages WHERE document_id=? AND page_no=?", (doc_id, page_no)
+        ).fetchone()
+    if page is None or page["mime"] != "application/pdf":
+        raise HTTPException(404, "Nicht gefunden")
+    data = c.files.read_page(doc_id, page_no, dek)
+    count = ocr.pdf_page_count(data)
+    if p > count:
+        raise HTTPException(404, "Nicht gefunden")
+    img = ocr.render_pdf_page(data, p)
+    if img is None:
+        raise HTTPException(500, "Seite konnte nicht dargestellt werden")
+    return Response(img, media_type="image/jpeg",
+                    headers={"Cache-Control": "private, max-age=3600", "X-Page-Count": str(count)})
 
 
 @router.get("/{doc_id}/export.pdf")

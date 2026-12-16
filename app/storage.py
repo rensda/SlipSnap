@@ -6,6 +6,8 @@ import os
 import shutil
 from pathlib import Path
 
+import warnings
+
 from PIL import Image, ImageOps
 
 from . import crypto
@@ -20,6 +22,8 @@ except Exception:  # pragma: no cover
 THUMB_SIZE = (480, 480)
 IMAGE_MIMES = {"image/jpeg", "image/png", "image/webp", "image/heic", "image/heif", "image/gif"}
 PDF_MIME = "application/pdf"
+MAX_PIXELS = 120_000_000
+Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 
 
 class UnsupportedFile(Exception):
@@ -35,8 +39,15 @@ def normalize_upload(data: bytes, mime: str) -> tuple[bytes, str, bytes | None]:
     if data[:5] == b"%PDF-":
         return data, PDF_MIME, None
     try:
-        img = Image.open(io.BytesIO(data))
-        img.load()
+        with warnings.catch_warnings():
+            # Schutz vor „Dekompressionsbomben“: winzige Datei, riesiges Bild
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            img = Image.open(io.BytesIO(data))
+            if img.width * img.height > MAX_PIXELS:
+                raise UnsupportedFile("Bild ist zu groß (max. 120 Megapixel)")
+            img.load()
+    except UnsupportedFile:
+        raise
     except Exception as exc:
         raise UnsupportedFile("Nur Bilder (JPEG, PNG, HEIC, WebP) und PDFs werden unterstützt") from exc
     img = ImageOps.exif_transpose(img)
