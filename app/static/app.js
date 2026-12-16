@@ -729,7 +729,7 @@ async function viewCapture() {
     <div class="section-title" id="pagesTitle">Seiten</div><div class="capture-pages" id="cp"></div>
     <div class="section-foot" id="pagesHint">Mehrseitige Dokumente: einfach weitere Fotos aufnehmen – sie werden als Seiten angehängt.</div>
     <div class="section-title">Sichtbarkeit</div>
-    <div class="segmented" id="vis"><button data-v="private" class="on">${"Nur für mich"}</button><button data-v="shared">Für alle</button></div>
+    <div class="segmented" id="vis"><button data-v="private">${"Nur für mich"}</button><button data-v="shared" class="on">Für alle</button></div>
     <div class="section-foot" id="visHint"></div>
     <div class="section-title">Details</div><div class="group">
       <div class="cell"><label for="ty">Art</label><select id="ty"><option value="" selected>Automatisch</option>${typeOptions(types, "")}</select></div>
@@ -739,7 +739,7 @@ async function viewCapture() {
     </div>
     <div class="section-foot">Leere Felder füllt SlipSnap nach der Texterkennung automatisch aus.</div>
     <div class="stack-gap"><p></p><button class="btn" id="save" disabled>Dokument sichern</button></div></main>`);
-  let vis = "private";
+  let vis = "shared"; // Standard: für die ganze Familie
   const visHint = () => ($("#visHint").textContent = vis === "private"
     ? "Wird mit deinem persönlichen Schlüssel verschlüsselt. Niemand sonst kann es sehen – auch kein Admin."
     : "Alle Familienmitglieder können dieses Dokument sehen.");
