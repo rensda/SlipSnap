@@ -84,6 +84,7 @@ class OcrWorker:
             if row is None:
                 return  # inzwischen gelöscht
             meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(doc_id, "meta")))
+            meta["items"] = found.pop("items", [])
             meta["extracted"] = found
             if receipt:
                 meta["rksv"] = receipt

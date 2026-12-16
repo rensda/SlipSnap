@@ -192,15 +192,75 @@ def guess_type(text: str) -> str | None:
     return None
 
 
+# --- Einzelposten (Kassenbon) -------------------------------------------------
+ITEM_END = re.compile(r"\b(summe|zu\s*zahlen|gesamt|total|zwischensumme)\b", re.I)
+ITEM_SKIP = re.compile(
+    r"\b(uid|atu\d|filiale|tel\.?|telefon|fax|www|mwst|ust|steuer|netto|brutto|bar|rückgeld|retour|gegeben|"
+    r"karte|bankomat|kassa|kasse|bon\s*nr|beleg|datum|uhrzeit|danke|öffnungszeit|eur\s*$)",
+    re.I,
+)
+ITEM_PRICE = re.compile(r"^(.*?[A-Za-zÄÖÜäöüß].*?)\s+(-?\d{1,4}(?:\.\d{3})*,\d{2})\s*(?:[A-H]|\*|€|EUR)?\s*$")
+ITEM_QTY = re.compile(r"^\s*(\d+(?:,\d+)?)\s*(?:stk\.?|st\.?|kg)?\s*[x×*]\s*(-?\d+,\d{2})(?:\s+(-?\d+,\d{2}))?", re.I)
+MAX_ITEMS = 150
+
+
+def _dec(s: str) -> Decimal:
+    return Decimal(s.replace(".", "").replace(",", "."))
+
+
+def find_items(text: str) -> list[dict]:
+    """Artikelzeilen eines Kassenbons: Name, Menge, Preis (Gesamtpreis der Zeile)."""
+    items: list[dict] = []
+    qty_pending = None
+    name_only = None  # Artikelname ohne Preis (z. B. Obst, Preis folgt in der Gewichtszeile)
+    for raw in text.splitlines():
+        line = re.sub(r"\s+", " ", raw).strip()
+        if not line:
+            continue
+        if ITEM_END.search(line) and items:
+            break
+        q = ITEM_QTY.match(line)
+        if q:
+            qty, unit = _dec(q.group(1)), _dec(q.group(2))
+            total = _dec(q.group(3)) if q.group(3) else qty * unit
+            prev = items[-1] if items else None
+            if name_only and q.group(3):
+                items.append({"name": name_only[:80], "qty": float(qty), "price": f"{total:.2f}"})
+            elif prev and prev["qty"] == 1 and Decimal(prev["price"]) == total:
+                prev["qty"] = float(qty)  # Mengenzeile unter dem Artikel
+            else:
+                qty_pending = (qty, total)  # Mengenzeile über dem Artikel
+            name_only = None
+            continue
+        m = ITEM_PRICE.match(line)
+        if not m or ITEM_SKIP.search(m.group(1)):
+            name_only = line.strip(" .:-*") if (items or qty_pending) and re.fullmatch(r"[A-Za-zÄÖÜäöüß][\w ÄÖÜäöüß.,%/&'-]{1,60}", line) \
+                and not ITEM_SKIP.search(line) else None
+            continue
+        name_only = None
+        name = re.sub(r"\s+\d+(?:,\d+)?\s*[x×*]\s*\d+,\d{2}$", "", m.group(1)).strip(" .:-*")
+        if len(re.sub(r"[^A-Za-zÄÖÜäöüß]", "", name)) < 2:
+            continue
+        price = _dec(m.group(2))
+        qty = qty_pending[0] if qty_pending and qty_pending[1] == price else 1
+        items.append({"name": name[:80], "qty": float(qty), "price": f"{price:.2f}"})
+        qty_pending = None
+        if len(items) >= MAX_ITEMS:
+            break
+    return items
+
+
 def extract(text: str) -> dict:
     amount = find_amount(text)
     dt = find_date(text)
+    doc_type = guess_type(text)
     return {
         "merchant": find_merchant(text),
         "date": dt.isoformat() if dt else None,
         "amount": f"{amount:.2f}" if amount is not None else None,
         "currency": "EUR" if amount is not None else None,
-        "doc_type": guess_type(text),
+        "doc_type": doc_type,
+        "items": find_items(text) if doc_type == "Kassenbon" else [],
     }
 
 
