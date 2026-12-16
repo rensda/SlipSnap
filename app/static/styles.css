@@ -301,3 +301,4 @@ select.plain { background: none; border: 0; color: var(--accent); font: inherit;
 .smart-hint { display: flex; gap: 6px; align-items: center; color: var(--label2); font-size: 13px; padding: 4px 16px 0; }
 .smart-hint svg { width: 14px; height: 14px; flex: none; }
 .smart-hint b { color: var(--label); font-weight: 600; }
+.chip.fav svg { fill: currentColor; stroke: none; }

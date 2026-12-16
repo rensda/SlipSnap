@@ -35,6 +35,7 @@ const ICONS = {
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
   list: '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/>',
   pencil: '<path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M14 6l4 4"/>',
+  star: '<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/>',
   undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
 };
 function icon(name, cls = "") {
@@ -403,12 +404,12 @@ async function viewDocs() {
     b.classList.toggle("on", b.dataset.f === state.filter);
     b.onclick = () => { state.filter = b.dataset.f; $$("#seg button").forEach((x) => x.classList.toggle("on", x === b)); loadDocs(); };
   });
-  await loadCategories().catch(() => {});
+  await Promise.all([loadCategories().catch(() => {}), loadFavs()]);
   drawChips();
   $("#q").oninput = (e) => {
     state.query = e.target.value;
     clearTimeout(viewDocs._t);
-    viewDocs._t = setTimeout(loadDocs, 250);
+    viewDocs._t = setTimeout(() => { drawChips(); loadDocs(); }, 250);
   };
   await loadDocs();
 }
@@ -466,6 +467,40 @@ function drawList() {
   paintDots(list);
 }
 
+async function loadFavs() {
+  if (state.favs) return state.favs;
+  try { state.favs = (await api("/api/filters")).filters; } catch { state.favs = []; }
+  return state.favs;
+}
+
+function applyParams(qs) {
+  const p = new URLSearchParams(qs);
+  state.query = p.get("q") || "";
+  state.filter = p.get("visibility") || "all";
+  for (const k of Object.keys(state.filters)) state.filters[k] = p.get(k) || "";
+  const q = $("#q"); if (q) q.value = state.query;
+  $$("#seg button").forEach((x) => x.classList.toggle("on", x.dataset.f === state.filter));
+  drawChips(); loadDocs();
+}
+
+function saveFavSheet() {
+  const params = docParams().toString();
+  const suggestion = state.query.trim() || (state.filters.year ? `${state.filters.tag || "Belege"} ${state.filters.year}` : "");
+  openSheet(`${sheetNav("Als Favorit merken", "Abbrechen", '<button class="navbtn right" id="ok">Sichern</button>')}<main>
+    <div class="section-title"></div><div class="group"><div class="cell"><input id="fn" class="left" placeholder="Name, z. B. Steuer 2026" maxlength="40" value="${esc(suggestion)}"></div></div>
+    <div class="section-foot">Speichert die aktuelle Suche und alle Filter. Nur du siehst deine Favoriten.</div></main>`, (el, close) => {
+    const go = (e) => busy(e.currentTarget || $("#ok", el), async () => {
+      const name = $("#fn", el).value.trim();
+      if (!name) { toast("Bitte einen Namen eingeben"); return; }
+      const fav = await api("/api/filters", { method: "POST", json: { name, params } });
+      state.favs = [...(state.favs || []), fav]; close(); drawChips(); toast("Favorit gespeichert");
+    });
+    $("#ok", el).onclick = go;
+    $("#fn", el).onkeydown = (e) => { if (e.key === "Enter") go(e); };
+    setTimeout(() => $("#fn", el).focus(), 50);
+  });
+}
+
 function drawChips() {
   const el = $("#chips");
   if (!el) return;
@@ -478,9 +513,20 @@ function drawChips() {
   if (f.doc_type) chips.push(["doc_type", f.doc_type]);
   if (f.tag) chips.push(["tag", `#${f.tag}`]);
   if (f.owner) chips.push(["owner", state.owners[f.owner] || "Person"]);
+  const cur = docParams().toString();
+  const favs = state.favs || [];
+  const isFav = favs.some((x) => x.params === cur);
   el.innerHTML = `<button class="chip filter" id="fbtn">${icon("filter")} Filter</button>` +
-    chips.map(([k, label]) => `<button class="chip on" data-k="${k}">${esc(label)} ${icon("x")}</button>`).join("");
+    favs.map((x) => `<button class="chip fav ${x.params === cur ? "on" : ""}" data-fav="${x.id}">${icon("star")} ${esc(x.name)}</button>`).join("") +
+    (isFav ? "" : chips.map(([k, label]) => `<button class="chip on" data-k="${k}">${esc(label)} ${icon("x")}</button>`).join("")) +
+    (cur && !isFav ? `<button class="chip filter" id="favadd">${icon("star")} Merken</button>` : "");
   $("#fbtn").onclick = filterSheet;
+  const add = $("#favadd", el);
+  if (add) add.onclick = saveFavSheet;
+  $$(".chip[data-fav]", el).forEach((b) => (b.onclick = () => {
+    const x = favs.find((y) => String(y.id) === b.dataset.fav);
+    applyParams(x.params === cur ? "" : x.params);
+  }));
   $$(".chip[data-k]", el).forEach((b) => (b.onclick = () => {
     if (b.dataset.k === "year") { f.year = ""; f.month = ""; } else f[b.dataset.k] = "";
     drawChips(); loadDocs();
@@ -503,7 +549,14 @@ async function filterSheet() {
       <div class="cell"><label for="fg">Schlagwort</label><select id="fg"><option value="">Alle</option>${ov.tags.map((t) => `<option ${t.name === f.tag ? "selected" : ""}>${esc(t.name)}</option>`).join("")}</select></div>
       ${ov.owners.length > 1 ? `<div class="cell"><label for="fo">Person</label><select id="fo"><option value="">Alle</option>${ov.owners.map((o) => `<option value="${o.id}" ${String(o.id) === String(f.owner) ? "selected" : ""}>${esc(o.name)}</option>`).join("")}</select></div>` : ""}
     </div>
+    ${(state.favs || []).length ? `<div class="section-title">Favoriten</div><div class="group">${state.favs.map((x) => `
+      <div class="cell"><span class="grow ellipsis">${esc(x.name)}</span><button class="navbtn destructive-text" data-delfav="${x.id}">Entfernen</button></div>`).join("")}</div>` : ""}
     <div class="stack-gap"><p></p><button class="btn secondary" id="reset">Alle Filter zurücksetzen</button></div></main>`, (el, close) => {
+    $$("[data-delfav]", el).forEach((b) => (b.onclick = () => busy(b, async () => {
+      await api(`/api/filters/${b.dataset.delfav}`, { method: "DELETE" });
+      state.favs = state.favs.filter((x) => String(x.id) !== b.dataset.delfav);
+      b.closest(".cell").remove(); drawChips();
+    })));
     $("#ok", el).onclick = () => {
       Object.assign(f, { year: $("#fy", el).value, month: $("#fm", el).value, category: $("#fc", el).value, doc_type: $("#ft", el).value, tag: $("#fg", el).value, owner: $("#fo", el) ? $("#fo", el).value : "" });
       close(); drawChips(); loadDocs();
@@ -1046,7 +1099,7 @@ function viewSettings() {
       <button class="cell action" id="go">Neuen Schlüssel erzeugen</button></div><p></p><div class="group"><button class="cell action" data-close>Abbrechen</button></div></main>`,
     (el, close) => { $("#go", el).onclick = async () => { try { const r = await api("/api/recovery-code", { method: "POST" }); close(); await showRecoveryCode(r.recovery_code); } catch (e) { toast(e.message); } }; });
   $("#pp").onclick = async () => { const p = await askPassphrase(); if (p) { try { await api("/api/passphrase", { method: "POST", json: { passphrase: p } }); toast("Passphrase gespeichert"); } catch (e) { toast(e.message); } } };
-  $("#lo").onclick = async () => { await api("/api/logout", { method: "POST" }); state.user = null; state.docs = null; location.hash = "#/"; route(); };
+  $("#lo").onclick = async () => { await api("/api/logout", { method: "POST" }); state.user = null; state.docs = null; state.favs = null; location.hash = "#/"; route(); };
 }
 
 // ---------------------------------------------------------------- E-Mail-Import (Admin)
@@ -1340,7 +1393,7 @@ function restoreSheet({ file = null, target = null, fresh = false, onDone }) {
       close();
       toast("Wiederhergestellt – bitte neu anmelden");
       onDone && onDone();
-      state.user = null; state.docs = null; state.categories = null;
+      state.user = null; state.docs = null; state.categories = null; state.favs = null;
       await refreshStatus(); location.hash = "#/"; route();
     });
   });
