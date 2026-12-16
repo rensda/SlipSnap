@@ -69,23 +69,29 @@ def ocr_image(data: bytes) -> str:
         return f"{logo}\n{text}" if logo else text
 
 
-def _inverted_logo(img: Image.Image, tmp: Path, text: str) -> str | None:
+def _inverted_logo(img: Image.Image, tmp: Path, text: str, also_plain: bool = False) -> str | None:
     """Logos sind oft weiße Schrift auf schwarzem Balken, die Tesseract übersieht.
-    Fehlt oben eine bekannte Kette, wird der obere Teil invertiert noch einmal gelesen.
+    Fehlt oben eine bekannte Kette, wird der obere Teil invertiert noch einmal gelesen
+    (bei PDFs mit eingebettetem Text auch normal, weil das Logo dort nur ein Bild ist).
     Übernommen wird nur ein bekannter Händlername, sonst nichts."""
     from .extract import known_merchant
 
     head = [l for l in text.splitlines() if l.strip()][:4]
     if known_merchant(head):
         return None
-    top = ImageOps.invert(img.crop((0, 0, img.width, max(1, int(img.height * 0.3)))))
-    src = tmp / "top.png"
-    top.save(src)
-    try:
-        found = _tesseract(src, "11")
-    except (subprocess.SubprocessError, OSError):
-        return None
-    return known_merchant([l for l in found.splitlines() if l.strip()])
+    top = img.crop((0, 0, img.width, max(1, int(img.height * 0.3))))
+    variants = ([top] if also_plain else []) + [ImageOps.invert(top)]
+    for i, variant in enumerate(variants):
+        src = tmp / f"top{i}.png"
+        variant.save(src)
+        try:
+            found = _tesseract(src, "11")
+        except (subprocess.SubprocessError, OSError):
+            continue
+        name = known_merchant([l for l in found.splitlines() if l.strip()])
+        if name:
+            return name
+    return None
 
 
 def pdf_text(data: bytes) -> str:
@@ -99,13 +105,27 @@ def pdf_text(data: bytes) -> str:
                                  capture_output=True, timeout=TIMEOUT)
             text = res.stdout.decode("utf-8", "replace") if res.returncode == 0 else ""
         if len(text.strip()) >= MIN_PDF_TEXT:
-            return text
+            logo = _pdf_logo(pdf, Path(tmp), text)
+            return f"{logo}\n{text}" if logo else text
         if not shutil.which("pdftoppm"):
             return text
         subprocess.run(["pdftoppm", "-r", "300", "-scale-to", "3600", "-gray", "-png", "-l", str(MAX_PDF_PAGES), str(pdf), str(Path(tmp) / "p")],
                        capture_output=True, timeout=TIMEOUT * 2, check=True)
         parts = [ocr_image(p.read_bytes()) for p in sorted(Path(tmp).glob("p-*.png"))]
         return "\n\f\n".join(parts)
+
+
+def _pdf_logo(pdf: Path, tmp: Path, text: str) -> str | None:
+    """Händlerlogo oben auf Seite 1 eines Text-PDFs lesen (nur bekannte Ketten)."""
+    if not shutil.which("pdftoppm") or not available():
+        return None
+    res = subprocess.run(["pdftoppm", "-r", "300", "-scale-to", "2400", "-gray", "-png", "-f", "1", "-l", "1",
+                          "-singlefile", str(pdf), str(tmp / "logo")], capture_output=True, timeout=TIMEOUT)
+    out = tmp / "logo.png"
+    if res.returncode != 0 or not out.exists():
+        return None
+    with Image.open(out) as img:
+        return _inverted_logo(_prepare(img), tmp, text, also_plain=True)
 
 
 def pdf_thumbnail(data: bytes, size=(480, 480)) -> bytes | None:

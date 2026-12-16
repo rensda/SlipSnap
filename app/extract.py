@@ -31,7 +31,7 @@ ADDRESS = re.compile(
 HOUSE_BRANDS = [
     (re.compile(r"\bS[- ]?BUDGET\b|\bSPAR ?(NATUR|BIO|PREMIUM|VITAL|VEGGIE|ENJOY)", re.I), "SPAR"),
 ]
-WEB_DOMAIN = re.compile(r"(?:www\.|@|https?://)([a-z0-9äöü-]+)\.(?:at|de|com|eu|ch)\b", re.I)
+WEB_DOMAIN = re.compile(r"(?:www\.|@|https?://)(?:[a-z0-9äöü-]+\.)*?([a-z0-9äöü-]+)\.(?:at|de|com|eu|ch)\b", re.I)
 
 TOTAL_WORDS = re.compile(
     r"(zu\s*zahlen|gesamtbetrag|rechnungsbetrag|endbetrag|gesamtsumme|summe|gesamt|total|betrag|zahlbetrag|bar|karte)",
@@ -168,6 +168,8 @@ def find_merchant(text: str) -> str | None:
     for line in head:
         clean = line.strip(" *-_=|.:")
         letters = sum(ch.isalpha() for ch in clean)
+        if re.fullmatch(r"(eur|euro|chf|usd|€)\s*", clean, re.I):
+            continue  # Spaltenkopf der Beträge
         if letters >= 3 and letters / max(len(clean), 1) > 0.6 and not ADDRESS.search(clean) and not re.search(
             r"rechnung|beleg|kassa|bon|datum|tel|www|http|uid|filiale", clean, re.I
         ):

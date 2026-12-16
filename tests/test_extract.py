@@ -97,3 +97,11 @@ def test_inverted_logo_pass(monkeypatch):
     assert ocr._inverted_logo(img, __import__("pathlib").Path("/nonexistent"), "SPAR\nx") is None
     monkeypatch.setattr(ocr, "_tesseract", lambda p, s: "Zufall Text\n")
     assert ocr._inverted_logo(img, __import__("pathlib").Path(__import__("tempfile").mkdtemp()), "Adresse 2") is None
+
+
+def test_merchant_from_subdomain_and_not_currency_header():
+    from app.extract import find_merchant
+
+    text = "EUR\nKassier 287933 Kassa 001\nTANN R.HUFTSTEAK 16,86\nhttps://rksv.spar.at/zCSTc_KoC9o"
+    assert find_merchant(text) == "SPAR"
+    assert find_merchant("EUR\nTischlerei Huber\n") == "Tischlerei Huber"
