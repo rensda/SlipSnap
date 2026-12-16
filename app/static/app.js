@@ -1281,17 +1281,23 @@ async function viewMailImport() {
       <div class="cell"><label for="po">Port</label><input id="po" inputmode="numeric" value="${esc(cfg.port)}"></div>
       <div class="cell"><label for="us">Benutzer</label><input id="us" autocapitalize="none" autocomplete="off" value="${esc(cfg.username)}"></div>
       <div class="cell"><label for="pw">Passwort</label><input id="pw" type="password" autocomplete="new-password" placeholder="${cfg.has_password ? "gespeichert" : ""}"></div>
-      <div class="cell"><label for="fo">Ordner</label><input id="fo" autocapitalize="none" value="${esc(cfg.folder)}"></div></div>
-    <div class="section-foot">Bei Gmail, Outlook & Co. ein App-Passwort verwenden. Das Passwort wird verschlüsselt gespeichert.</div>
+      <div class="cell"><label for="fo">Ordner</label><input id="fo" autocapitalize="none" placeholder="INBOX" value="${esc(cfg.folder)}"></div>
+      <div class="cell"><span class="grow">Auch Spam/Junk durchsuchen</span><label class="switch"><input type="checkbox" id="jk" ${cfg.include_junk ? "checked" : ""}><span></span></label></div></div>
+    <div class="section-foot">Mehrere Ordner durch Komma trennen, z. B. „INBOX, Rechnungen“. Spam/Junk wird automatisch gefunden. Bei Gmail, Outlook & Co. ein App-Passwort verwenden. Das Passwort wird verschlüsselt gespeichert.</div>
     <div class="section-title">Importierte Dokumente</div><div class="group">
       <div class="cell"><label for="ow">Gehören</label><select id="ow"><option value="">Bitte wählen</option>${active.map((u) => `<option value="${u.id}" ${u.id === cfg.owner_id ? "selected" : ""}>${esc(u.display_name)}</option>`).join("")}</select></div></div>
     <div class="section-foot">Importe sind immer „Für alle“ sichtbar, weil der Server ohne Anmeldung keine privaten Dokumente verschlüsseln kann. Der Besitzer kann sie danach auf „Nur für mich“ stellen.</div>
     <div class="section-title">Letzter Abruf</div><div class="group">
-      <div class="cell"><span class="grow">${lr ? (lr.ok ? `${lr.imported} übernommen, ${lr.skipped} ohne Anhang` : esc(lr.error || "Fehler")) : "Noch nie"}</span><span class="value">${esc(last)}</span></div>
-      <button class="cell action" id="run">Jetzt abrufen</button></div></main>`);
+      <div class="cell"><span class="grow">${lr ? (lr.ok ? `${lr.imported} übernommen, ${lr.skipped} nicht übernommen` : esc(lr.error || "Fehler")) : "Noch nie"}</span><span class="value">${esc(last)}</span></div>
+      <button class="cell action" id="run">Jetzt abrufen</button></div>
+    ${cfg.skipped_log.length ? `<div class="section-title">Nicht übernommen</div><div class="group">${cfg.skipped_log.map((s) => `
+      <details class="cell stack"><summary><div class="grow"><div class="ellipsis">${esc(s.subject || "(ohne Betreff)")}</div>
+        <div class="sub ellipsis">${esc(s.from || "unbekannt")} · ${esc(fmtDate(s.at))}${s.folder ? ` · ${esc(s.folder)}` : ""}</div></div></summary>
+        <div class="sub">${esc(s.reason)}</div>${(s.parts || []).length ? `<div class="sub">Inhalt: ${esc(s.parts.join(", "))}</div>` : ""}</details>`).join("")}</div>
+      <div class="section-foot">Nur ungelesene E-Mails werden abgerufen. Um eine E-Mail nochmals zu prüfen, im Postfach wieder als ungelesen markieren.</div>` : ""}</main>`);
   const body = () => ({ enabled: $("#en").checked, interval: Number($("#iv").value), host: $("#ho").value.trim(), security: $("#se").value,
     port: Number($("#po").value) || 993, username: $("#us").value.trim(), password: $("#pw").value || null,
-    folder: $("#fo").value.trim() || "INBOX", owner_id: $("#ow").value ? Number($("#ow").value) : null });
+    folder: $("#fo").value.trim() || "INBOX", include_junk: $("#jk").checked, owner_id: $("#ow").value ? Number($("#ow").value) : null });
   $("#se").onchange = () => { $("#po").value = $("#se").value === "ssl" ? 993 : 143; };
   $("#save").onclick = (e) => busy(e.currentTarget, async () => { await api("/api/mail-import", { method: "POST", json: body() }); toast("Gesichert"); viewMailImport(); });
   $("#run").onclick = (e) => busy(e.currentTarget, async () => {

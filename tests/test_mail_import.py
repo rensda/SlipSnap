@@ -111,3 +111,86 @@ def test_import_errors_are_reported(app, admin):
     ctx.mail.save(owner_id=1)
     r = ctx.mail.run()
     assert r["ok"] is False and r["error"].startswith("Server nicht erreichbar")
+
+
+def test_pdf_with_unusual_type_is_found():
+    import email
+    pdf = pdf_bytes()
+    for maintype, subtype, name in [("application", "octet-stream", None), ("application", "x-pdf", "Rechnung"),
+                                    ("binary", "octet-stream", "RE_123"), ("application", "pdf", "rechnung.PDF")]:
+        got = attachments(email.message_from_bytes(message(parts=[(pdf, maintype, subtype, name, False)])))
+        assert [m for _, m, _ in got] == ["application/pdf"], (maintype, subtype, name)
+    # als PDF bezeichnet, aber kein PDF
+    fake = message(parts=[(b"<html>nope</html>" * 10, "application", "pdf", "x.pdf", False)])
+    assert attachments(email.message_from_bytes(fake)) == []
+
+
+def test_skipped_mails_are_listed(app, admin):
+    fake = FakeImap({b"1": message("Ihre ASFINAG Rechnung")})
+    ctx = app.state.ctx
+    ctx.mail = MailImporter(ctx, connect_fn=lambda cfg: fake)
+    me = next(u["id"] for u in admin.client.get("/api/users").json()["users"])
+    ctx.mail.save(owner_id=me, host="imap.example.com", username="x", password="y")
+    r = ctx.mail.run()
+    assert r["skipped"] == 1, r
+    log = admin.client.get("/api/mail-import").json()["skipped_log"]
+    assert log[0]["subject"] == "Ihre ASFINAG Rechnung" and log[0]["from"] == "rechnung@shop.example"
+    assert log[0]["reason"] == "Kein PDF- oder Bild-Anhang" and log[0]["parts"] == ["text/plain"]
+
+
+class FolderImap:
+    """Postfach mit mehreren Ordnern; UIDs und Gelesen-Status je Ordner."""
+
+    def __init__(self, folders):
+        self.folders = folders  # name -> {uid: bytes}
+        self.seen = set()  # (ordner, uid)
+        self.current = None
+
+    def list(self):
+        flags = {"Junk": b"\\HasNoChildren \\Junk"}
+        return "OK", [b"(" + flags.get(n, b"\\HasNoChildren") + b') "/" "' + n.encode() + b'"' for n in self.folders]
+
+    def select(self, folder):
+        name = folder.strip('"')
+        if name not in self.folders:
+            return "NO", [b""]
+        self.current = name
+        return "OK", [b"1"]
+
+    def uid(self, cmd, *args):
+        msgs = self.folders[self.current]
+        if cmd == "SEARCH":
+            return "OK", [b" ".join(u for u in msgs if (self.current, u) not in self.seen)]
+        if cmd == "FETCH":
+            return "OK", [(b"1 (BODY[] {n}", msgs[args[0]]), b")"]
+        if cmd == "STORE":
+            self.seen.add((self.current, args[0]))
+            return "OK", [b""]
+        raise AssertionError(cmd)
+
+    def logout(self):
+        pass
+
+
+def test_more_folders_and_junk(app, admin):
+    pdf = pdf_bytes()
+    fake = FolderImap({
+        "INBOX": {b"1": message("Newsletter")},
+        "Rechnungen": {b"1": message("Strom", parts=[(pdf, "application", "pdf", "strom.pdf", False)])},
+        "Junk": {b"7": message("ASFINAG Rechnung", parts=[(pdf, "application", "octet-stream", "RE.pdf", False)])},
+        "Gesendet": {b"1": message("Antwort", parts=[(pdf, "application", "pdf", "x.pdf", False)])},
+    })
+    ctx = app.state.ctx
+    ctx.mail = MailImporter(ctx, connect_fn=lambda cfg: fake)
+    me = next(u["id"] for u in admin.client.get("/api/users").json()["users"])
+    r = admin.client.post("/api/mail-import", json={
+        "enabled": True, "host": "imap.example.com", "username": "x", "password": "y", "owner_id": me,
+        "folder": "INBOX, Rechnungen, Gibtsnicht", "include_junk": True})
+    assert r.status_code == 200 and r.json()["include_junk"] is True
+    r = admin.client.post("/api/mail-import/run").json()
+    assert r["imported"] == 2 and r["skipped"] == 1
+    assert r["ok"] is False and r["error"] == "Ordner nicht gefunden: Gibtsnicht"
+    titles = sorted(d["meta"]["notes"] for d in admin.client.get("/api/docs").json()["documents"])
+    assert titles == ["Per E-Mail von rechnung@shop.example: ASFINAG Rechnung", "Per E-Mail von rechnung@shop.example: Strom"]
+    log = admin.client.get("/api/mail-import").json()["skipped_log"]
+    assert log[0]["subject"] == "Newsletter" and log[0]["folder"] == "INBOX"

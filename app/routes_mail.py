@@ -18,9 +18,10 @@ def _public(cfg: dict) -> dict:
         "enabled": bool(cfg.get("enabled")),
         "host": cfg.get("host", ""), "port": cfg.get("port", 993), "security": cfg.get("security", "ssl"),
         "username": cfg.get("username", ""), "has_password": bool(cfg.get("password")),
-        "folder": cfg.get("folder", "INBOX"), "owner_id": cfg.get("owner_id"),
+        "folder": cfg.get("folder", "INBOX"), "include_junk": bool(cfg.get("include_junk")), "owner_id": cfg.get("owner_id"),
         "interval": cfg.get("interval", 15), "intervals": list(INTERVALS),
         "last_run": cfg.get("last_run"), "last_result": cfg.get("last_result"),
+        "skipped_log": cfg.get("skipped_log") or [],
     }
 
 
@@ -36,7 +37,8 @@ class MailSettings(BaseModel):
     security: Literal["ssl", "starttls"] = "ssl"
     username: str = Field(default="", max_length=200)
     password: str | None = Field(default=None, max_length=500)  # leer = unverändert
-    folder: str = Field(default="INBOX", min_length=1, max_length=100)
+    folder: str = Field(default="INBOX", min_length=1, max_length=300)  # mehrere durch Komma getrennt
+    include_junk: bool = False
     owner_id: int | None = None
     interval: int = 15
 
