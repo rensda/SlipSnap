@@ -12,7 +12,7 @@ def _send(client, token, visibility=None, field="files"):
     url = "/api/inbox" + (f"?visibility={visibility}" if visibility else "")
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     # Kurzbefehle schicken keinen Origin-Header
-    return client.post(url, headers=headers, files=[(field, ("IMG_1.jpg", jpeg_bytes((1, 2, 3)), "image/jpeg"))])
+    return client.post(url, headers=headers, files=[(field, ("IMG_1.jpg", jpeg_bytes((1, 2, 3), unique=True), "image/jpeg"))])
 
 
 def test_upload_token_flow(app, family):

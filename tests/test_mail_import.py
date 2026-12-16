@@ -9,9 +9,9 @@ from app.mail_import import MailImporter, attachments
 from conftest import jpeg_bytes
 
 
-def pdf_bytes():
+def pdf_bytes(color="white"):
     buf = io.BytesIO()
-    Image.new("RGB", (600, 800), "white").save(buf, "PDF")
+    Image.new("RGB", (600, 800), color).save(buf, "PDF")
     return buf.getvalue()
 
 
@@ -177,7 +177,7 @@ def test_more_folders_and_junk(app, admin):
     fake = FolderImap({
         "INBOX": {b"1": message("Newsletter")},
         "Rechnungen": {b"1": message("Strom", parts=[(pdf, "application", "pdf", "strom.pdf", False)])},
-        "Junk": {b"7": message("ASFINAG Rechnung", parts=[(pdf, "application", "octet-stream", "RE.pdf", False)])},
+        "Junk": {b"7": message("ASFINAG Rechnung", parts=[(pdf_bytes("gray"), "application", "octet-stream", "RE.pdf", False)])},
         "Gesendet": {b"1": message("Antwort", parts=[(pdf, "application", "pdf", "x.pdf", False)])},
     })
     ctx = app.state.ctx
@@ -201,15 +201,19 @@ def test_more_folders_and_junk(app, admin):
         def check(self, files):
             pass
     ctx.virus = Scanner()
-    fake.folders["Junk"][b"8"] = message("ASFINAG Rechnung 2", parts=[(pdf, "application", "pdf", "RE.pdf", False)])
+    fake.folders["Junk"][b"8"] = message("ASFINAG Rechnung 2", parts=[(pdf_bytes("yellow"), "application", "pdf", "RE.pdf", False)])
+    # dieselbe Datei wie „Strom“: wird nicht nochmals angelegt
+    fake.folders["Junk"][b"10"] = message("Strom nochmal", parts=[(pdf, "application", "pdf", "strom.pdf", False)])
     fake.folders["Junk"][b"9"] = message("Foto", parts=[(jpeg_bytes() * 40, "image", "jpeg", "x.jpg", False)])
     r = admin.client.post("/api/mail-import/run").json()
-    assert r["imported"] == 1 and r["skipped"] == 1
+    assert r["imported"] == 1 and r["skipped"] == 2
     docs = {d["meta"]["notes"]: d["meta"]["tags"] for d in admin.client.get("/api/docs").json()["documents"]}
     assert docs["Per E-Mail von rechnung@shop.example: ASFINAG Rechnung 2"] == ["E-Mail", "Spam"]
     assert docs["Per E-Mail von rechnung@shop.example: Strom"] == ["E-Mail"]
     log = admin.client.get("/api/mail-import").json()["skipped_log"]
-    assert log[0]["subject"] == "Foto" and log[0]["reason"] == "Spam-Ordner: nur PDF-Anhänge werden übernommen"
+    reasons = {e["subject"]: e["reason"] for e in log}
+    assert reasons["Foto"] == "Spam-Ordner: nur PDF-Anhänge werden übernommen"
+    assert reasons["Strom nochmal"].startswith("Diese Datei ist schon gespeichert: ")
 
 
 def test_virus_found_is_reported(app, admin):
@@ -239,5 +243,5 @@ def test_virus_found_is_reported(app, admin):
     assert admin.client.get("/api/mail-import").json()["skipped_log"][0]["reason"] == \
         "Schadsoftware gefunden: Eicar-Test-Signature – nicht gespeichert"
     # Upload in der App ebenso
-    r = admin.client.post("/api/docs", data={"visibility": "shared"}, files=[("files", ("r.pdf", pdf, "application/pdf"))])
+    r = admin.client.post("/api/docs", data={"visibility": "shared"}, files=[("files", ("r.pdf", pdf_bytes("red"), "application/pdf"))])
     assert r.status_code == 422 and "Eicar" in r.json()["detail"]

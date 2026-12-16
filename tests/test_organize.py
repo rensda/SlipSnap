@@ -81,7 +81,7 @@ def test_auto_category_after_ocr(admin, app):
     # Vom Benutzer gewählte Kategorie bleibt
     c = cats(admin.client)
     r = admin.client.post("/api/docs", data={"visibility": "private", "category_id": str(c["Freizeit & Essen"])},
-                          files=[("files", ("bon.jpg", receipt_image(), "image/jpeg"))])
+                          files=[("files", ("bon.jpg", receipt_image() + b"\0", "image/jpeg"))])  # andere Datei
     app.state.ctx.ocr.wait(120)
     assert admin.client.get(f"/api/docs/{r.json()['id']}").json()["category"]["name"] == "Freizeit & Essen"
 

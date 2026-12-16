@@ -13,19 +13,35 @@ def _dups(person):
     return {d["id"]: d["duplicates"] for d in person.client.get("/api/docs").json()["documents"]}
 
 
-def test_same_file_is_flagged(family):
+def test_same_file_is_never_stored_twice(family):
     admin, anna = family
     a = _up(admin, (10, 20, 30))
     assert a["duplicates"] == []
-    b = _up(admin, (10, 20, 30))
-    assert [x["id"] for x in b["duplicates"]] == [a["id"]]
-    assert _dups(admin) == {a["id"]: [b["id"]], b["id"]: [a["id"]]}
-    assert [x["id"] for x in admin.client.get(f"/api/docs/{a['id']}").json()["duplicates"]] == [b["id"]]
+    r = admin.client.post("/api/docs", data={"visibility": "private"},
+                          files=[("files", ("kopie.jpg", jpeg_bytes((10, 20, 30)), "image/jpeg"))])
+    assert r.status_code == 409 and r.json()["detail"]["id"] == a["id"]
+    assert r.json()["detail"]["message"].startswith("Diese Datei ist schon gespeichert")
+    assert len(admin.client.get("/api/docs").json()["documents"]) == 1
+    # Anna sieht das geteilte Dokument: auch sie legt die Datei nicht nochmals an
+    assert anna.client.post("/api/docs", data={"visibility": "private"},
+                            files=[("files", ("a.jpg", jpeg_bytes((10, 20, 30)), "image/jpeg"))]).status_code == 409
+    # Privates des Admins bleibt geheim: Anna darf dieselbe Datei anlegen, ohne davon zu erfahren
+    priv = _up(admin, (40, 50, 60), "private")
+    p = _up(anna, (40, 50, 60), "shared")
+    assert p["duplicates"] == [] and priv["id"] != p["id"]
+    # Im Papierkorb zählt nicht
+    assert admin.client.delete(f"/api/docs/{a['id']}").status_code == 200
+    assert _up(admin, (10, 20, 30))["id"] != a["id"]
 
-    # Annas privates Duplikat: Anna sieht den Hinweis, der Admin erfährt nichts davon
-    p = _up(anna, (10, 20, 30), "private")
-    assert {x["id"] for x in p["duplicates"]} == {a["id"], b["id"]}
-    assert _dups(admin) == {a["id"]: [b["id"]], b["id"]: [a["id"]]}
+
+def test_legacy_same_file_is_marked():
+    from app.routes_docs import _dup_map
+    docs = [{"id": "a", "meta": {"hashes": ["x"]}}, {"id": "b", "meta": {"hashes": ["x"]}},
+            {"id": "c", "meta": {"hashes": ["y"], "title": "BILLA", "doc_date": "2026-12-01", "amount": "1.00"}},
+            {"id": "d", "meta": {"hashes": ["z"], "title": "BILLA", "doc_date": "2026-12-01", "amount": "1.00"}}]
+    same: set = set()
+    assert _dup_map(docs, same) == {"a": ["b"], "b": ["a"], "c": ["d"], "d": ["c"]}
+    assert same == {"a", "b"}
 
 
 def test_same_receipt_different_photo(admin):

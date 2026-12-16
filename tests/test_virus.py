@@ -45,9 +45,9 @@ def fake_clamd():
     return srv
 
 
-def pdf_bytes():
+def pdf_bytes(color="white"):
     buf = io.BytesIO()
-    Image.new("RGB", (300, 400), "white").save(buf, "PDF")
+    Image.new("RGB", (300, 400), color).save(buf, "PDF")
     return buf.getvalue()
 
 
@@ -115,5 +115,5 @@ def test_clamav_protocol_and_settings(app, admin):
     # Dienst weg: keine neuen Dokumente
     app.state.ctx.virus.save(port=1)
     r = admin.client.post("/api/docs", data={"visibility": "shared"},
-                          files=[("files", ("r.pdf", pdf_bytes(), "application/pdf"))])
+                          files=[("files", ("r.pdf", pdf_bytes("blue"), "application/pdf"))])
     assert r.status_code == 503 and "nicht erreichbar" in r.json()["detail"]

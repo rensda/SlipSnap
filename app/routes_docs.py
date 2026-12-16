@@ -218,6 +218,44 @@ def _filtered(c: AppContext, user: CurrentUser, conn, f: Filters, everything: li
     return out
 
 
+def find_same_file(c: AppContext, raw: list[tuple[bytes, str, str]], user_id: int | None = None,
+                   user_key: bytes | None = None) -> dict | None:
+    """Gibt es eine dieser Dateien schon (gleicher SHA-256 des Originals)?
+
+    Gesucht wird nur, was der Erfassende sehen darf: mit Benutzer dessen eigene und alle „für alle“-Dokumente,
+    ohne Benutzer (E-Mail-Import) nur „für alle“-Dokumente. Papierkorb zählt nicht."""
+    wanted = {hashlib.sha256(data).hexdigest() for data, _, _ in raw}
+    with c.db.connect() as conn:
+        if user_id is not None:
+            rows = conn.execute("SELECT * FROM documents WHERE deleted_at IS NULL AND (visibility='shared' OR owner_id=?) "
+                                "ORDER BY created_at", (user_id,)).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM documents WHERE deleted_at IS NULL AND visibility='shared' "
+                                "ORDER BY created_at").fetchall()
+        for row in rows:
+            try:
+                wrap = c.family_key if row["visibility"] == "shared" else user_key
+                if wrap is None:
+                    continue
+                dek = crypto.decrypt(wrap, row["wrapped_key"], _aad(row["id"], "key"))
+                meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(row["id"], "meta")))
+            except crypto.DecryptionError:
+                continue
+            if wanted & set(meta.get("hashes") or []):
+                day = meta.get("doc_date") or row["created_at"][:10]
+                title = meta.get("title") or "Dokument"
+                return {"id": row["id"], "title": title, "date": day,
+                        "message": f"Diese Datei ist schon gespeichert: {title} vom {day[8:10]}.{day[5:7]}.{day[:4]}"}
+    return None
+
+
+def reject_same_file(c: AppContext, raw: list[tuple[bytes, str, str]], user_id: int | None = None,
+                     user_key: bytes | None = None) -> None:
+    same = find_same_file(c, raw, user_id, user_key)
+    if same:
+        raise HTTPException(409, same)
+
+
 def _same_receipt_key(doc: dict):
     """Gleicher Händler/Titel, Datum und Betrag → vermutlich derselbe Beleg."""
     m = doc["meta"]
@@ -227,8 +265,10 @@ def _same_receipt_key(doc: dict):
     return (title, m["doc_date"], m["amount"])
 
 
-def _dup_map(docs: list[dict]) -> dict[str, list[str]]:
-    """Dokument-ID → IDs möglicher Duplikate (gleiche Datei oder gleicher Beleg)."""
+def _dup_map(docs: list[dict], same_file: set | None = None) -> dict[str, list[str]]:
+    """Dokument-ID → IDs möglicher Duplikate (gleiche Datei oder gleicher Beleg).
+
+    same_file sammelt die IDs, deren Duplikat sicher dieselbe Datei ist (gleicher Hash)."""
     groups: dict = {}
     for d in docs:
         for h in d["meta"].get("hashes") or []:
@@ -240,16 +280,20 @@ def _dup_map(docs: list[dict]) -> dict[str, list[str]]:
         if k:
             groups.setdefault(("k",) + k, set()).add(d["id"])
     out: dict[str, set] = {}
-    for ids in groups.values():
+    for key, ids in groups.items():
         if len(ids) > 1:
             for i in ids:
                 out.setdefault(i, set()).update(ids - {i})
+            if same_file is not None and key[0] == "h":
+                same_file.update(ids)
     return {i: sorted(v) for i, v in out.items()}
 
 
 def _dup_refs(doc: dict, others: list[dict]) -> list[dict]:
     ids = set(_dup_map(others + [doc]).get(doc["id"], []))
-    return [{"id": d["id"], "title": d["meta"].get("title") or d["meta"].get("doc_type"), "date": doc_day(d)}
+    mine = set(doc["meta"].get("hashes") or [])
+    return [{"id": d["id"], "title": d["meta"].get("title") or d["meta"].get("doc_type"), "date": doc_day(d),
+             "same_file": bool(mine & set(d["meta"].get("hashes") or []))}
             for d in others if d["id"] in ids]
 
 
@@ -257,10 +301,12 @@ def _dup_refs(doc: dict, others: list[dict]) -> list[dict]:
 def list_docs(f: Filters = Depends(), c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     with c.db.connect() as conn:
         everything = list(_visible(c, user, conn))
-        dups = _dup_map([d for _, _, d in everything])
+        same_file: set = set()
+        dups = _dup_map([d for _, _, d in everything], same_file)
         out = [doc for _, _, doc in _filtered(c, user, conn, f, everything)]
     for d in out:
         d["duplicates"] = dups.get(d["id"], [])
+        d["same_file"] = d["id"] in same_file
     return {"documents": out, "summary": {"count": len(out), "total": _total(out)},
             "query": {"labels": f.query.labels} if f.query.smart else None}
 
@@ -506,6 +552,7 @@ async def create_doc(
         if len(data) > limit:
             raise HTTPException(413, f"Datei zu groß (max. {c.settings.max_upload_mb} MB)")
         raw.append((data, f.content_type or "", f.filename or ""))
+    reject_same_file(c, raw, user.id, user.key)
     removed: list[str] = []
     pages = prepare_pages(raw, c, removed)
     if removed:
@@ -552,6 +599,7 @@ async def inbox(request: Request, visibility: Literal["private", "shared"] = "sh
             raw.append((data, f.content_type or "", f.filename or ""))
     if not raw:
         raise HTTPException(400, "Keine Datei erhalten")
+    reject_same_file(c, raw, user_id, user_key)
     removed: list[str] = []
     pages = prepare_pages(raw, c, removed)
     meta = _clean_meta({"tags": [], "notes": security_note(removed)})
