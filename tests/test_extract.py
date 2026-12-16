@@ -66,3 +66,34 @@ def test_merchant_skips_address_lines():
 def test_merchant_from_web_address():
     text = "Ignaz-Glaser-Strasse 2\n5020 Salzburg\nBananen 1,99\nSUMME 63,83\nDanke! www.spar.at\n"
     assert extract.find_merchant(text) == "SPAR"
+
+
+def test_merchant_logo_ocr_noise_and_house_brands():
+    from app.extract import find_merchant
+
+    assert find_merchant("EUROSPARIQ\nIgnaz-Glaser-Strasse 2\n5111 Bürmoos") == "EUROSPAR"
+    assert find_merchant("E U R O S P A R\nIgnaz-Glaser-Strasse 2") == "EUROSPAR"
+    assert find_merchant("EUR0SPAR\nIgnaz-Glaser-Strasse 2") == "EUROSPAR"
+    # Logo gar nicht gelesen: Eigenmarke verrät die Kette, nie die Adresse
+    text = "Ignaz-Glaser-Strasse 2\n5111 Bürmoos\nTel.: 06274/4378\nSBUDGET COTTA. CHEE.  2,98"
+    assert find_merchant(text) == "SPAR"
+    assert find_merchant("BILLARD Café Huber\nHauptplatz 3") == "BILLARD Café Huber"
+
+
+def test_inverted_logo_pass(monkeypatch):
+    from PIL import Image
+
+    from app import ocr
+
+    seen = []
+
+    def fake(path, psm):
+        seen.append(psm)
+        return "|||\n EUROSPAR @\n"
+    monkeypatch.setattr(ocr, "_tesseract", fake)
+    img = Image.new("L", (100, 300), 255)
+    assert ocr._inverted_logo(img, __import__("pathlib").Path(__import__("tempfile").mkdtemp()),
+                              "Ignaz-Glaser-Strasse 2\n5111 Bürmoos") == "EUROSPAR"
+    assert ocr._inverted_logo(img, __import__("pathlib").Path("/nonexistent"), "SPAR\nx") is None
+    monkeypatch.setattr(ocr, "_tesseract", lambda p, s: "Zufall Text\n")
+    assert ocr._inverted_logo(img, __import__("pathlib").Path(__import__("tempfile").mkdtemp()), "Adresse 2") is None

@@ -1,0 +1,284 @@
+"""Backup-Ziele im Heimnetz (Ordner/NFS, SFTP, SMB), Zeitplan und Aufbewahrung."""
+from __future__ import annotations
+
+import os
+import shutil
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from app import backup, backup_crypto, targets
+from app.backup_service import BackupService
+from app.cloud import CloudError
+
+PASS = "korrekt pferd batterie heftklammer"
+
+
+def _setup(admin, **_):
+    assert admin.client.post("/api/backup/passphrase", json={"passphrase": PASS}).status_code == 200
+
+
+def test_is_due_daily_weekly_monthly():
+    due = BackupService.is_due
+    d = {"enabled": True, "freq": "daily", "hour": 3}
+    assert due(d, datetime(2026, 12, 16, 3, 0), None)
+    assert not due(d, datetime(2026, 12, 16, 4, 0), None)
+    assert not due(d, datetime(2026, 12, 16, 3, 30), "2026-12-16")
+    assert not due({**d, "enabled": False}, datetime(2026, 12, 16, 3, 0), None)
+    w = {"enabled": True, "freq": "weekly", "weekday": 2, "hour": 3}  # Mittwoch
+    assert due(w, datetime(2026, 12, 16, 3, 0), None)  # 16.12.2026 ist ein Mittwoch
+    assert not due(w, datetime(2026, 12, 17, 3, 0), None)
+    m = {"enabled": True, "freq": "monthly", "day": 1, "hour": 22}
+    assert due(m, datetime(2027, 1, 1, 22, 5), None)
+    assert not due(m, datetime(2027, 1, 2, 22, 5), None)
+
+
+def test_folder_target_roundtrip_schedule_and_retention(app, admin, tmp_path):
+    c = app.state.ctx
+    cl = admin.client
+    _setup(admin)
+    dest = tmp_path / "nfs"
+    dest.mkdir()
+
+    # Validierung
+    for bad in ("relativ", "/data", "/etc/x", str(tmp_path / "fehlt")):
+        r = cl.post("/api/backup/targets/folder/settings", json={"path": bad})
+        assert r.status_code == 400, (bad, r.text)
+    r = cl.post("/api/backup/targets/folder/settings", json={"path": str(dest)})
+    assert r.status_code == 200, r.text
+    r = cl.post("/api/backup/targets/folder/test")
+    assert r.status_code == 200 and r.json()["where"] == str(dest)
+    assert list(dest.iterdir()) == []  # Testdatei wieder gelöscht
+
+    st = cl.get("/api/backup/status").json()
+    t = st["targets"]["folder"]
+    assert t["kind"] == "lan" and t["connected"] and t["fields"][0]["name"] == "path"
+    assert t["schedule"]["enabled"] is False
+
+    # Zeitplan: wöchentlich, 2 behalten
+    sched = {"enabled": True, "freq": "weekly", "weekday": 2, "day": 1, "hour": 3, "keep": 2}
+    assert cl.post("/api/backup/targets/folder/schedule", json=sched).status_code == 200
+    assert cl.post("/api/backup/targets/folder/schedule", json={**sched, "freq": "stündlich"}).status_code == 422
+    assert cl.post("/api/backup/targets/nix/schedule", json=sched).status_code == 404
+
+    admin.upload("private", title="Ordnerbeleg")
+    names = []
+    for day in (16, 23, 30):  # drei Mittwoche
+        assert c.backup.tick(datetime(2026, 12, day, 3, 1))
+        assert not c.backup.tick(datetime(2026, 12, day, 3, 40))  # nur einmal am Tag
+        files = sorted(p.name for p in dest.iterdir())
+        names.append(files)
+        # eindeutige Namen erzwingen (Zeitstempel im Dateinamen in Sekunden)
+        for f in dest.iterdir():
+            if f.name not in sum(names[:-1], []):
+                f.rename(dest / f.name.replace("SlipSnap-Backup-", f"SlipSnap-Backup-{day}-"))
+    assert not c.backup.tick(datetime(2026, 12, 17, 3, 1))  # Donnerstag
+    files = sorted(p.name for p in dest.iterdir())
+    assert len(files) == 2, files  # Aufbewahrung: 2
+    assert not any(n.endswith(".part") for n in files)
+    data = (dest / files[-1]).read_bytes()
+    assert data.startswith(backup_crypto.MAGIC) and b"Ordnerbeleg" not in data
+
+    listed = cl.get("/api/backup/targets/folder/files").json()["files"]
+    assert {f["name"] for f in listed} == set(files)
+    r = cl.post("/api/backup/targets/folder/restore", json={"file_id": "../../etc/passwd", "passphrase": PASS})
+    assert r.status_code == 502 and "Ungültiger Dateiname" in r.text
+    r = cl.post("/api/backup/targets/folder/restore", json={"file_id": files[-1], "passphrase": PASS})
+    assert r.status_code == 200, r.text
+
+
+def test_settings_keep_password_and_hide_it(app, admin, monkeypatch):
+    cl = admin.client
+    r = cl.post("/api/backup/targets/smb/settings",
+                json={"server": "nas", "share": "backups", "username": "rene", "password": "geheim123"})
+    assert r.status_code == 200, r.text
+    st = cl.get("/api/backup/status").json()["targets"]["smb"]
+    assert "geheim123" not in str(st) and st["secrets_set"]["password"] is True
+    assert st["account"] == "\\\\nas\\backups"
+    # leeres Passwort = unverändert
+    r = cl.post("/api/backup/targets/smb/settings",
+                json={"server": "nas", "share": "backups", "path": "slip/snap", "username": "rene", "password": ""})
+    assert r.status_code == 200
+    prov = app.state.ctx.backup.provider("smb")
+    assert prov.config()["password"] == "geheim123"
+    assert prov.describe() == "\\\\nas\\backups\\slip\\snap"
+    # Pflichtfeld fehlt
+    r = cl.post("/api/backup/targets/smb/settings", json={"server": "", "share": "b", "username": "u"})
+    assert r.status_code == 400
+    # Cloud-Ziele nehmen keine LAN-Einstellungen
+    assert cl.post("/api/backup/targets/gdrive/settings", json={"x": "y"}).status_code == 400
+    assert cl.post("/api/backup/targets/smb/config", json={"client_id": "a" * 20, "client_secret": "b" * 20}).status_code == 400
+
+
+def test_targets_need_admin(family):
+    _, anna = family
+    assert anna.client.post("/api/backup/targets/folder/settings", json={"path": "/tmp"}).status_code == 403
+    assert anna.client.post("/api/backup/targets/folder/test").status_code == 403
+    assert anna.client.post("/api/backup/targets/folder/schedule",
+                            json={"enabled": True, "hour": 3, "keep": 3}).status_code == 403
+
+
+# ----------------------------------------------------------------- SFTP/SMB mit Attrappen
+class _Attr:
+    def __init__(self, p: Path):
+        self.filename = p.name
+        self.st_size = p.stat().st_size
+
+
+class FakeSftp:
+    """Verhält sich wie paramiko.SFTPClient, schreibt aber in einen lokalen Ordner."""
+
+    def __init__(self, root: Path):
+        self.root = root
+
+    def _p(self, path: str) -> Path:
+        return self.root / path.lstrip("/")
+
+    def listdir_attr(self, path):
+        return [_Attr(p) for p in self._p(path).iterdir()]
+
+    def putfo(self, fo, path, confirm=True):
+        self._p(path).write_bytes(fo.read())
+
+    def put(self, local, path, confirm=True):
+        shutil.copyfile(local, self._p(path))
+
+    def posix_rename(self, a, b):
+        os.replace(self._p(a), self._p(b))
+
+    def get(self, path, local):
+        shutil.copyfile(self._p(path), local)
+
+    def remove(self, path):
+        p = self._p(path)
+        if not p.exists():
+            raise FileNotFoundError(path)
+        p.unlink()
+
+    def close(self):
+        pass
+
+
+class _Closer:
+    def close(self):
+        pass
+
+
+def test_sftp_target_with_fake_server(app, admin, tmp_path, monkeypatch):
+    root = tmp_path / "sftp"
+    (root / "backups").mkdir(parents=True)
+    monkeypatch.setattr(targets.SftpTarget, "_connect", lambda self: (_Closer(), FakeSftp(root)))
+    cl = admin.client
+    _setup(admin)
+    r = cl.post("/api/backup/targets/sftp/settings",
+                json={"host": "nas", "port": "22", "username": "rene", "path": "/backups"})
+    assert r.status_code == 400 and "Passwort" in r.json()["detail"]
+    r = cl.post("/api/backup/targets/sftp/settings",
+                json={"host": "nas", "port": "x", "username": "rene", "password": "pw", "path": "/backups"})
+    assert r.status_code == 400
+    r = cl.post("/api/backup/targets/sftp/settings",
+                json={"host": "nas", "port": "2222", "username": "rene", "password": "pw", "path": "/backups/"})
+    assert r.status_code == 200, r.text
+    assert cl.post("/api/backup/targets/sftp/test").json()["where"] == "rene@nas:/backups/"
+    r = cl.post("/api/backup/targets/sftp/settings",
+                json={"host": "nas", "username": "rene", "private_key": "kein schlüssel", "path": "/b"})
+    assert r.status_code == 400 and "Schlüssel" in r.json()["detail"]
+
+    res = app.state.ctx.backup.run(["sftp"])
+    assert res["ok"], res
+    files = [p.name for p in (root / "backups").iterdir()]
+    assert len(files) == 1 and files[0].endswith(".slipsnap")
+    listed = cl.get("/api/backup/targets/sftp/files").json()["files"]
+    r = cl.post("/api/backup/targets/sftp/restore", json={"file_id": listed[0]["id"], "passphrase": PASS})
+    assert r.status_code == 200, r.text
+
+
+def test_sftp_host_key_change_resets_on_new_host(app):
+    prov = app.state.ctx.backup.provider("sftp")
+    prov.store.set(prov.key, {"host": "a", "username": "u", "password": "p", "path": "/b", "host_key": "SHA256:x"})
+    prov.configure({"host": "a", "username": "u", "path": "/b"})
+    assert prov.config()["host_key"] == "SHA256:x"  # gleicher Server: gemerkter Schlüssel bleibt
+    prov.configure({"host": "b", "username": "u", "path": "/b"})
+    assert "host_key" not in prov.config()  # neuer Server: neu lernen
+
+
+class FakeSmb:
+    """Verhält sich wie das Modul smbclient für UNC-Pfade \\\\server\\share\\..."""
+
+    def __init__(self, root: Path):
+        self.root = root
+
+    def _p(self, unc: str) -> Path:
+        parts = unc.lstrip("\\").split("\\")[2:]  # Server und Freigabe weglassen
+        return self.root.joinpath(*parts)
+
+    def scandir(self, unc):
+        return os.scandir(self._p(unc))
+
+    def open_file(self, unc, mode="rb"):
+        return open(self._p(unc), mode)
+
+    def remove(self, unc):
+        os.remove(self._p(unc))
+
+    def rename(self, a, b):
+        os.rename(self._p(a), self._p(b))
+
+
+def test_smb_target_with_fake_server(app, admin, tmp_path, monkeypatch):
+    root = tmp_path / "smb"
+    (root / "slipsnap").mkdir(parents=True)
+    monkeypatch.setattr(targets.SmbTarget, "_session", lambda self: FakeSmb(root))
+    cl = admin.client
+    _setup(admin)
+    r = cl.post("/api/backup/targets/smb/settings",
+                json={"server": "nas", "share": "backups", "path": "slipsnap", "username": "rene", "password": "pw"})
+    assert r.status_code == 200, r.text
+    assert cl.post("/api/backup/targets/smb/test").status_code == 200
+    cl.post("/api/backup/targets/smb/schedule",
+            json={"enabled": True, "freq": "daily", "weekday": 0, "day": 1, "hour": 3, "keep": 1})
+    c = app.state.ctx
+    for i in range(2):
+        assert c.backup.run(["smb"])["ok"]
+        for f in (root / "slipsnap").iterdir():
+            if not f.name.startswith("SlipSnap-Backup-x"):
+                f.rename(f.with_name(f.name.replace("SlipSnap-Backup-", f"SlipSnap-Backup-x{i}-")))
+    assert c.backup.run(["smb"])["ok"]
+    assert len(list((root / "slipsnap").iterdir())) == 1  # Aufbewahrung 1
+
+
+def test_failing_target_does_not_stop_others(app, admin, tmp_path, monkeypatch):
+    def boom(self):
+        raise CloudError("Server weg")
+    monkeypatch.setattr(targets.SmbTarget, "_session", boom)
+    dest = tmp_path / "ok"
+    dest.mkdir()
+    cl = admin.client
+    _setup(admin)
+    cl.post("/api/backup/targets/smb/settings", json={"server": "nas", "share": "b", "username": "u", "password": "p"})
+    cl.post("/api/backup/targets/folder/settings", json={"path": str(dest)})
+    res = app.state.ctx.backup.run()
+    assert not res["ok"]
+    assert res["targets"]["smb"]["error"] == "Server weg"
+    assert res["targets"]["folder"]["ok"] and len(list(dest.iterdir())) == 1
+    assert cl.post("/api/backup/run", json={"target": "nix"}).status_code == 404
+
+
+def test_safe_name_rejects_paths():
+    for bad in ("../x", "x.slipsnap", "/etc/passwd"):
+        with pytest.raises(CloudError):
+            targets.Target._safe_name(bad) if not bad.startswith("..") else targets.Target._safe_name("..")
+    assert targets.Target._safe_name("a/b/SlipSnap-Backup-1.slipsnap") == "SlipSnap-Backup-1.slipsnap"
+
+
+def test_legacy_global_schedule_still_works(app, admin):
+    c = app.state.ctx
+    _setup(admin)
+    c.settings_store.update(backup.SETTINGS_KEY, schedule_enabled=True, schedule_hour=2, keep=4)
+    assert c.backup.schedule_for("server")["enabled"]
+    assert c.backup.schedule_for("onedrive")["keep"] == 4
+    calls = []
+    c.backup.run = lambda t=None: calls.append(t)
+    assert c.backup.tick(datetime(2026, 12, 16, 2, 0))
+    assert calls == [[]]  # nur das Backup auf dem Server

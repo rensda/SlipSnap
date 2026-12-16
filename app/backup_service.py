@@ -1,15 +1,24 @@
-"""Backup-Läufe (manuell und täglich) über alle verbundenen Ziele."""
+"""Backup-Läufe (manuell und nach Zeitplan) über alle verbundenen Ziele.
+
+Jedes Ziel hat einen eigenen Zeitplan (täglich, wöchentlich oder monatlich zu einer Uhrzeit)
+und eine eigene Aufbewahrung (wie viele Backups dort bleiben).
+"""
 from __future__ import annotations
 
 import logging
 import threading
-import time
 from datetime import datetime
 
-from . import backup, cloud
+from . import backup, cloud, targets
 
 log = logging.getLogger("slipsnap.backup")
 LOCAL_KEEP = 3
+FREQUENCIES = ("daily", "weekly", "monthly")
+SERVER = "server"  # Backups im Datenordner des Servers (ohne externes Ziel)
+
+
+def all_ids() -> list[str]:
+    return list(cloud.PROVIDERS) + list(targets.TARGETS)
 
 
 class BackupService:
@@ -21,21 +30,53 @@ class BackupService:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
-    def provider(self, pid: str) -> cloud.Provider:
-        if pid not in cloud.PROVIDERS:
-            raise KeyError(pid)
-        return cloud.PROVIDERS[pid](self.ctx.settings_store, self.transport)
+    def provider(self, pid: str):
+        if pid in cloud.PROVIDERS:
+            return cloud.PROVIDERS[pid](self.ctx.settings_store, self.transport)
+        if pid in targets.TARGETS:
+            return targets.TARGETS[pid](self.ctx.settings_store)
+        raise KeyError(pid)
 
-    def schedule(self) -> dict:
-        cfg = backup.backup_config(self.ctx)
-        return {"enabled": bool(cfg.get("schedule_enabled")), "hour": int(cfg.get("schedule_hour", 3)),
-                "keep": int(cfg.get("keep", 10))}
+    def schedule_for(self, pid: str, prov=None) -> dict:
+        """Zeitplan eines Ziels. Ältere Installationen hatten einen gemeinsamen Zeitplan – der gilt als Vorgabe."""
+        g = backup.backup_config(self.ctx)
+        if pid == SERVER:
+            return g.get("schedule") or {"enabled": bool(g.get("schedule_enabled")), "freq": "daily", "weekday": 0,
+                                         "day": 1, "hour": int(g.get("schedule_hour", 3)), "keep": LOCAL_KEEP}
+        prov = prov or self.provider(pid)
+        own = prov.config().get("schedule")
+        if own:
+            return own
+        if pid not in cloud.PROVIDERS:
+            return {"enabled": False, "freq": "daily", "weekday": 0, "day": 1, "hour": 3, "keep": 10}
+        return {"enabled": bool(g.get("schedule_enabled")), "freq": "daily", "weekday": 0, "day": 1,
+                "hour": int(g.get("schedule_hour", 3)), "keep": int(g.get("keep", 10))}
+
+    def set_schedule(self, pid: str, sched: dict) -> None:
+        if pid == SERVER:
+            self.ctx.settings_store.update(backup.SETTINGS_KEY, schedule=sched)
+            return
+        prov = self.provider(pid)
+        prov.save(schedule=sched)
+
+    @staticmethod
+    def is_due(sched: dict, now: datetime, last_scheduled: str | None) -> bool:
+        if not sched.get("enabled") or now.hour != int(sched.get("hour", 3)):
+            return False
+        if last_scheduled == now.strftime("%Y-%m-%d"):
+            return False
+        freq = sched.get("freq", "daily")
+        if freq == "weekly":
+            return now.weekday() == int(sched.get("weekday", 0))
+        if freq == "monthly":
+            return now.day == int(sched.get("day", 1))
+        return True
 
     def local_dir(self):
         return self.ctx.settings.backups_dir / "auto"
 
-    def run(self, targets: list[str] | None = None) -> dict:
-        """Erstellt ein Backup und lädt es zu allen (oder den genannten) verbundenen Zielen hoch."""
+    def run(self, targets_: list[str] | None = None) -> dict:
+        """Erstellt ein Backup und überträgt es zu allen (oder den genannten) verbundenen Zielen."""
         if not self.lock.acquire(blocking=False):
             raise RuntimeError("Es läuft bereits ein Backup")
         self.running = True
@@ -45,23 +86,23 @@ class BackupService:
             path = backup.create_backup(self.ctx, self.local_dir())
             result["file"] = path.name
             result["size"] = path.stat().st_size
-            keep = self.schedule()["keep"]
-            for pid in targets or list(cloud.PROVIDERS):
+            for pid in all_ids() if targets_ is None else targets_:
                 prov = self.provider(pid)
                 if not prov.status()["connected"]:
                     continue
+                keep = int(self.schedule_for(pid, prov).get("keep", 10))
                 try:
                     prov.upload(path)
                     removed = prov.prune(keep)
                     entry = {"ok": True, "at": datetime.now().isoformat(timespec="seconds"), "file": path.name,
                              "removed": removed}
                 except Exception as exc:  # pro Ziel weitermachen
-                    log.exception("Upload zu %s fehlgeschlagen", pid)
+                    log.exception("Übertragung zu %s fehlgeschlagen", pid)
                     entry = {"ok": False, "at": datetime.now().isoformat(timespec="seconds"), "error": str(exc)[:300]}
                     result["ok"] = False
                 prov.save(last=entry)
                 result["targets"][pid] = entry
-            backup.prune_local(self.local_dir(), LOCAL_KEEP)
+            backup.prune_local(self.local_dir(), int(self.schedule_for(SERVER).get("keep", LOCAL_KEEP)))
         except Exception as exc:
             log.exception("Backup fehlgeschlagen")
             result.update(ok=False, error=str(exc)[:300])
@@ -71,8 +112,8 @@ class BackupService:
             self.ctx.settings_store.update(backup.SETTINGS_KEY, last_run=result)
         return result
 
-    def run_async(self) -> None:
-        threading.Thread(target=self.run, name="backup", daemon=True).start()
+    def run_async(self, targets_: list[str] | None = None) -> None:
+        threading.Thread(target=self.run, args=(targets_,), name="backup", daemon=True).start()
 
     # --- Zeitplan ------------------------------------------------------------
     def start_scheduler(self) -> None:
@@ -93,12 +134,22 @@ class BackupService:
 
     def tick(self, now: datetime | None = None) -> bool:
         now = now or datetime.now()
-        sched = self.schedule()
-        cfg = backup.backup_config(self.ctx)
-        if not sched["enabled"] or not cfg.get("key") or now.hour != sched["hour"]:
+        g = backup.backup_config(self.ctx)
+        if not g.get("key") or self.running:
             return False
-        if cfg.get("last_scheduled") == now.strftime("%Y-%m-%d"):
+        today = now.strftime("%Y-%m-%d")
+        server_due = self.is_due(self.schedule_for(SERVER), now, g.get("last_scheduled"))
+        if server_due:
+            self.ctx.settings_store.update(backup.SETTINGS_KEY, last_scheduled=today)
+        due = []
+        for pid in all_ids():
+            prov = self.provider(pid)
+            if not prov.status()["connected"]:
+                continue
+            if self.is_due(self.schedule_for(pid, prov), now, prov.config().get("last_scheduled")):
+                prov.save(last_scheduled=today)
+                due.append(pid)
+        if not due and not server_due:
             return False
-        self.ctx.settings_store.update(backup.SETTINGS_KEY, last_scheduled=now.strftime("%Y-%m-%d"))
-        self.run()
+        self.run(due)
         return True

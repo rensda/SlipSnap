@@ -1,0 +1,404 @@
+"""Backup-Ziele im Heimnetz: Ordner (z. B. NFS/SMB-Freigabe über Unraid eingebunden), SMB und SFTP.
+
+Alle Ziele haben dieselbe Schnittstelle wie die Cloud-Anbieter in cloud.py:
+status(), upload(path), list(), download(id, dest), delete(id), prune(keep), disconnect().
+Zugangsdaten liegen verschlüsselt im SettingsStore (Schlüssel ``target.<id>``).
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import os
+import posixpath
+import shutil
+import socket
+from pathlib import Path
+
+from .cloud import CloudError
+
+PREFIX = "SlipSnap-Backup-"
+SUFFIX = ".slipsnap"
+
+
+def _is_backup(name: str) -> bool:
+    return name.startswith(PREFIX) and name.endswith(SUFFIX)
+
+
+class Target:
+    id = ""
+    name = ""
+    kind = "lan"
+    fields: list[dict] = []  # für die Oberfläche: name, label, type, required, placeholder
+
+    def __init__(self, store, transport=None):
+        self.store = store
+
+    @property
+    def key(self) -> str:
+        return f"target.{self.id}"
+
+    def config(self) -> dict:
+        return self.store.get(self.key, {}) or {}
+
+    def save(self, **changes) -> dict:
+        return self.store.update(self.key, **changes)
+
+    def configured(self) -> bool:
+        c = self.config()
+        return all(c.get(f["name"]) for f in self.fields if f.get("required"))
+
+    def status(self) -> dict:
+        c = self.config()
+        public = {f["name"]: c.get(f["name"]) for f in self.fields if f["type"] != "password"}
+        secrets_set = {f["name"]: bool(c.get(f["name"])) for f in self.fields if f["type"] == "password"}
+        ok = self.configured()
+        return {"configured": ok, "connected": ok, "account": self.describe() if ok else None,
+                "last": c.get("last"), "settings": public, "secrets_set": secrets_set,
+                "host_key": c.get("host_key")}
+
+    def describe(self) -> str:
+        return ""
+
+    def configure(self, values: dict) -> None:
+        c = self.config()
+        new = {k: v for k, v in c.items() if k in ("last", "schedule", "last_scheduled")}
+        for f in self.fields:
+            v = values.get(f["name"])
+            if f["type"] == "password" and (v is None or v == ""):
+                v = c.get(f["name"])  # leer lassen = unverändert
+            if isinstance(v, str):
+                v = v.strip() if f["type"] != "textarea" else v.strip() + "\n"
+                if f["type"] == "textarea" and v == "\n":
+                    v = ""
+            if f["type"] == "number" and v not in (None, ""):
+                try:
+                    v = int(v)
+                except (TypeError, ValueError):
+                    raise CloudError(f"{f['label']}: bitte eine Zahl eingeben") from None
+            if f.get("required") and not v:
+                raise CloudError(f"{f['label']} fehlt")
+            if v not in (None, ""):
+                new[f["name"]] = v
+        self.validate(new)
+        if self.id == "sftp" and (c.get("host"), c.get("port")) != (new.get("host"), new.get("port")):
+            new.pop("host_key", None)
+        elif c.get("host_key"):
+            new["host_key"] = c["host_key"]
+        self.store.set(self.key, new)
+
+    def validate(self, cfg: dict) -> None:
+        pass
+
+    def disconnect(self) -> None:
+        self.store.delete(self.key)
+
+    def test(self) -> str:
+        """Schreibt, liest und löscht eine kleine Testdatei. Gibt eine Beschreibung zurück."""
+        name = f"{PREFIX}test-{os.urandom(4).hex()}.tmp"
+        self._put_bytes(name, b"SlipSnap Verbindungstest")
+        try:
+            names = {f["name"] for f in self._list_raw()}
+            if name not in names:
+                raise CloudError("Testdatei wurde geschrieben, ist aber nicht sichtbar")
+        finally:
+            self.delete(name)
+        return self.describe()
+
+    def prune(self, keep: int) -> int:
+        files = sorted((f for f in self.list()), key=lambda f: f["name"])
+        old = files[:-keep] if keep > 0 else []
+        for f in old:
+            self.delete(f["id"])
+        return len(old)
+
+    def list(self) -> list[dict]:
+        return [f for f in self._list_raw() if _is_backup(f["name"])]
+
+    # von Unterklassen umzusetzen
+    def _list_raw(self) -> list[dict]: ...
+    def _put_bytes(self, name: str, data: bytes) -> None: ...
+    def upload(self, path: Path) -> None: ...
+    def download(self, file_id: str, dest: Path) -> None: ...
+    def delete(self, file_id: str) -> None: ...
+
+    @staticmethod
+    def _safe_name(file_id: str) -> str:
+        name = posixpath.basename(file_id.replace("\\", "/"))
+        if not name.startswith(PREFIX) or name in (".", "..") or "/" in name:
+            raise CloudError("Ungültiger Dateiname")
+        return name
+
+
+# ---------------------------------------------------------------- Ordner
+class FolderTarget(Target):
+    """Ein Ordner im Container – z. B. eine NFS- oder SMB-Freigabe, die Unraid einbindet
+    (Unassigned Devices) und per Pfad-Zuordnung als /backup in den Container gibt."""
+
+    id = "folder"
+    name = "Ordner / NFS"
+    fields = [{"name": "path", "label": "Pfad im Container", "type": "text", "required": True, "placeholder": "/backup"}]
+
+    def _dir(self) -> Path:
+        return Path(self.config()["path"])
+
+    def describe(self) -> str:
+        return self.config().get("path", "")
+
+    def validate(self, cfg: dict) -> None:
+        p = Path(cfg["path"])
+        if not p.is_absolute():
+            raise CloudError("Bitte einen absoluten Pfad angeben, z. B. /backup")
+        resolved = p.resolve()
+        for forbidden in ("/data", "/keys", "/app", "/certs", "/proc", "/sys", "/etc", "/usr", "/bin"):
+            if resolved == Path(forbidden) or Path(forbidden) in resolved.parents:
+                raise CloudError(f"{forbidden} ist als Backup-Ziel nicht erlaubt")
+        if not p.is_dir():
+            raise CloudError(f"Ordner {p} gibt es im Container nicht – in Unraid eine Pfad-Zuordnung anlegen")
+        if not os.access(p, os.W_OK):
+            raise CloudError(f"Keine Schreibrechte auf {p} (SlipSnap läuft als Benutzer 99:100)")
+
+    def _list_raw(self) -> list[dict]:
+        out = []
+        try:
+            entries = list(os.scandir(self._dir()))
+        except OSError as exc:
+            raise CloudError(f"Ordner nicht lesbar: {exc}") from exc
+        for e in entries:
+            if e.is_file(follow_symlinks=False):
+                st = e.stat()
+                out.append({"id": e.name, "name": e.name, "size": st.st_size, "created": None})
+        return out
+
+    def _put_bytes(self, name: str, data: bytes) -> None:
+        (self._dir() / name).write_bytes(data)
+
+    def upload(self, path: Path) -> None:
+        dest = self._dir() / path.name
+        tmp = dest.with_name(dest.name + ".part")
+        try:
+            shutil.copyfile(path, tmp)
+            os.replace(tmp, dest)
+        except OSError as exc:
+            tmp.unlink(missing_ok=True)
+            raise CloudError(f"Kopieren in den Ordner fehlgeschlagen: {exc}") from exc
+
+    def download(self, file_id: str, dest: Path) -> None:
+        shutil.copyfile(self._dir() / self._safe_name(file_id), dest)
+
+    def delete(self, file_id: str) -> None:
+        if file_id.startswith(PREFIX) and file_id.endswith(".tmp"):
+            (self._dir() / posixpath.basename(file_id)).unlink(missing_ok=True)
+            return
+        (self._dir() / self._safe_name(file_id)).unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------- SFTP
+class SftpTarget(Target):
+    id = "sftp"
+    name = "SFTP"
+    fields = [
+        {"name": "host", "label": "Server", "type": "text", "required": True, "placeholder": "192.168.1.10"},
+        {"name": "port", "label": "Port", "type": "number", "required": False, "placeholder": "22"},
+        {"name": "username", "label": "Benutzer", "type": "text", "required": True, "placeholder": "backup"},
+        {"name": "password", "label": "Passwort", "type": "password", "required": False, "placeholder": "Passwort"},
+        {"name": "private_key", "label": "Privater Schlüssel (statt Passwort)", "type": "textarea", "required": False,
+         "placeholder": "-----BEGIN OPENSSH PRIVATE KEY-----"},
+        {"name": "path", "label": "Ordner", "type": "text", "required": True, "placeholder": "/backups/slipsnap"},
+    ]
+
+    def describe(self) -> str:
+        c = self.config()
+        return f"{c.get('username')}@{c.get('host')}:{c.get('path')}"
+
+    def validate(self, cfg: dict) -> None:
+        if not cfg.get("password") and not cfg.get("private_key"):
+            raise CloudError("Bitte Passwort oder privaten Schlüssel angeben")
+        if cfg.get("private_key"):
+            self._load_key(cfg["private_key"])
+
+    @staticmethod
+    def _load_key(text: str):
+        import paramiko
+
+        for cls in (paramiko.Ed25519Key, paramiko.ECDSAKey, paramiko.RSAKey):
+            try:
+                return cls.from_private_key(io.StringIO(text))
+            except Exception:  # noqa: BLE001 – nächsten Typ probieren
+                continue
+        raise CloudError("Privater Schlüssel nicht lesbar (Ed25519, ECDSA oder RSA ohne Passphrase)")
+
+    def _connect(self):
+        import paramiko
+
+        c = self.config()
+        port = int(c.get("port") or 22)
+        try:
+            sock = socket.create_connection((c["host"], port), timeout=20)
+            t = paramiko.Transport(sock)
+            t.banner_timeout = 20
+            t.start_client(timeout=20)
+        except Exception as exc:  # noqa: BLE001
+            raise CloudError(f"SFTP-Server nicht erreichbar: {exc}") from exc
+        key = t.get_remote_server_key()
+        fp = "SHA256:" + base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode().rstrip("=")
+        known = c.get("host_key")
+        if known and known != fp:
+            t.close()
+            raise CloudError(f"Host-Schlüssel hat sich geändert ({fp}). Falls gewollt: Ziel neu einrichten.")
+        try:
+            if c.get("private_key"):
+                t.auth_publickey(c["username"], self._load_key(c["private_key"]))
+            else:
+                t.auth_password(c["username"], c.get("password", ""))
+        except Exception as exc:  # noqa: BLE001
+            t.close()
+            raise CloudError(f"Anmeldung am SFTP-Server fehlgeschlagen: {exc}") from exc
+        if not known:
+            self.save(host_key=fp)  # beim ersten Verbinden merken (wird in der App angezeigt)
+        sftp = paramiko.SFTPClient.from_transport(t)
+        sftp.get_channel().settimeout(120)
+        return t, sftp
+
+    def _dir(self) -> str:
+        return self.config()["path"].rstrip("/") or "/"
+
+    def _with(self, fn):
+        t, sftp = self._connect()
+        try:
+            return fn(sftp)
+        except CloudError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise CloudError(f"SFTP-Fehler: {exc}") from exc
+        finally:
+            sftp.close()
+            t.close()
+
+    def _list_raw(self) -> list[dict]:
+        return self._with(lambda s: [{"id": a.filename, "name": a.filename, "size": a.st_size or 0, "created": None}
+                                     for a in s.listdir_attr(self._dir())])
+
+    def _put_bytes(self, name: str, data: bytes) -> None:
+        self._with(lambda s: s.putfo(io.BytesIO(data), posixpath.join(self._dir(), name), confirm=True))
+
+    def upload(self, path: Path) -> None:
+        def go(s):
+            tmp = posixpath.join(self._dir(), path.name + ".part")
+            final = posixpath.join(self._dir(), path.name)
+            s.put(str(path), tmp, confirm=True)
+            try:
+                s.posix_rename(tmp, final)
+            except Exception:  # noqa: BLE001 – Server ohne posix-rename
+                s.rename(tmp, final)
+        self._with(go)
+
+    def download(self, file_id: str, dest: Path) -> None:
+        name = self._safe_name(file_id)
+        self._with(lambda s: s.get(posixpath.join(self._dir(), name), str(dest)))
+
+    def delete(self, file_id: str) -> None:
+        name = posixpath.basename(file_id)
+        if not name.startswith(PREFIX):
+            raise CloudError("Ungültiger Dateiname")
+
+        def go(s):
+            try:
+                s.remove(posixpath.join(self._dir(), name))
+            except FileNotFoundError:
+                pass
+        self._with(go)
+
+
+# ---------------------------------------------------------------- SMB
+class SmbTarget(Target):
+    id = "smb"
+    name = "SMB (Windows/NAS)"
+    fields = [
+        {"name": "server", "label": "Server", "type": "text", "required": True, "placeholder": "192.168.1.10"},
+        {"name": "share", "label": "Freigabe", "type": "text", "required": True, "placeholder": "backups"},
+        {"name": "path", "label": "Unterordner", "type": "text", "required": False, "placeholder": "slipsnap"},
+        {"name": "username", "label": "Benutzer", "type": "text", "required": True, "placeholder": "backup"},
+        {"name": "password", "label": "Passwort", "type": "password", "required": True, "placeholder": "Passwort"},
+        {"name": "domain", "label": "Domäne", "type": "text", "required": False, "placeholder": ""},
+    ]
+
+    def describe(self) -> str:
+        c = self.config()
+        sub = ("\\" + c["path"].strip("\\/").replace("/", "\\")) if c.get("path") else ""
+        return f"\\\\{c.get('server')}\\{c.get('share')}{sub}"
+
+    def _unc(self, name: str = "") -> str:
+        base = self.describe()
+        return base + ("\\" + name if name else "")
+
+    def _session(self):
+        import smbclient
+
+        c = self.config()
+        user = f"{c['domain']}\\{c['username']}" if c.get("domain") else c["username"]
+        try:
+            smbclient.register_session(c["server"], username=user, password=c["password"],
+                                       connection_timeout=20, auth_protocol="ntlm")
+        except Exception as exc:  # noqa: BLE001
+            raise CloudError(f"Anmeldung an der SMB-Freigabe fehlgeschlagen: {exc}") from exc
+        return smbclient
+
+    def _with(self, fn):
+        smb = self._session()
+        try:
+            return fn(smb)
+        except CloudError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise CloudError(f"SMB-Fehler: {exc}") from exc
+
+    def _list_raw(self) -> list[dict]:
+        def go(smb):
+            out = []
+            for e in smb.scandir(self._unc()):
+                if e.is_file():
+                    out.append({"id": e.name, "name": e.name, "size": e.stat().st_size, "created": None})
+            return out
+        return self._with(go)
+
+    def _put_bytes(self, name: str, data: bytes) -> None:
+        def go(smb):
+            with smb.open_file(self._unc(name), mode="wb") as f:
+                f.write(data)
+        self._with(go)
+
+    def upload(self, path: Path) -> None:
+        def go(smb):
+            tmp, final = self._unc(path.name + ".part"), self._unc(path.name)
+            with open(path, "rb") as src, smb.open_file(tmp, mode="wb") as dst:
+                shutil.copyfileobj(src, dst, 4 * 1024 * 1024)
+            try:
+                smb.remove(final)
+            except FileNotFoundError:
+                pass
+            smb.rename(tmp, final)
+        self._with(go)
+
+    def download(self, file_id: str, dest: Path) -> None:
+        name = self._safe_name(file_id)
+
+        def go(smb):
+            with smb.open_file(self._unc(name), mode="rb") as src, open(dest, "wb") as dst:
+                shutil.copyfileobj(src, dst, 4 * 1024 * 1024)
+        self._with(go)
+
+    def delete(self, file_id: str) -> None:
+        name = posixpath.basename(file_id.replace("\\", "/"))
+        if not name.startswith(PREFIX):
+            raise CloudError("Ungültiger Dateiname")
+
+        def go(smb):
+            try:
+                smb.remove(self._unc(name))
+            except FileNotFoundError:
+                pass
+        self._with(go)
+
+
+TARGETS = {t.id: t for t in (SmbTarget, SftpTarget, FolderTarget)}

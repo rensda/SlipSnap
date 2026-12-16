@@ -8,14 +8,16 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from . import backup, backup_crypto, cloud
+from .backup_service import SERVER, all_ids
 from .context import AppContext
 from .deps import CurrentUser, admin_user, ctx
 from .sessions import COOKIE
@@ -36,6 +38,15 @@ def _provider(c: AppContext, pid: str) -> cloud.Provider:
         raise HTTPException(404, "Unbekanntes Ziel") from None
 
 
+def _target_info(c: AppContext, pid: str) -> dict:
+    prov = c.backup.provider(pid)
+    info = {"name": prov.name, "kind": getattr(prov, "kind", "cloud"), **prov.status(),
+            "schedule": c.backup.schedule_for(pid, prov)}
+    if info["kind"] == "lan":
+        info["fields"] = prov.fields
+    return info
+
+
 @router.get("/status")
 def status(c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
     cfg = backup.backup_config(c)
@@ -43,11 +54,11 @@ def status(c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
     return {
         "passphrase_set": bool(cfg.get("key")),
         "passphrase_set_at": cfg.get("passphrase_set_at"),
-        "schedule": c.backup.schedule(),
         "running": c.backup.running,
         "last_run": cfg.get("last_run"),
         "redirect_uri": redirect_uri(c),
-        "targets": {pid: {"name": P.name, **c.backup.provider(pid).status()} for pid, P in cloud.PROVIDERS.items()},
+        "targets": {pid: _target_info(c, pid) for pid in all_ids()},
+        "server_schedule": c.backup.schedule_for(SERVER),
         "local": [{"name": f.name, "size": f.stat().st_size} for f in local],
     }
 
@@ -64,23 +75,36 @@ def set_passphrase(body: Passphrase, c: AppContext = Depends(ctx), _: CurrentUse
 
 class Schedule(BaseModel):
     enabled: bool
+    freq: Literal["daily", "weekly", "monthly"] = "daily"
+    weekday: int = Field(default=0, ge=0, le=6)
+    day: int = Field(default=1, ge=1, le=28)
     hour: int = Field(ge=0, le=23)
-    keep: int = Field(ge=1, le=100)
+    keep: int = Field(ge=1, le=365)
 
 
-@router.post("/schedule")
-def set_schedule(body: Schedule, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
-    c.settings_store.update(backup.SETTINGS_KEY, schedule_enabled=body.enabled, schedule_hour=body.hour, keep=body.keep)
+@router.post("/targets/{pid}/schedule")
+def set_schedule(pid: str, body: Schedule, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+    if pid != SERVER:
+        _provider(c, pid)
+    c.backup.set_schedule(pid, body.model_dump())
     return {"ok": True}
 
 
+class RunBody(BaseModel):
+    target: str | None = None
+
+
 @router.post("/run")
-def run_now(c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+def run_now(body: RunBody | None = None, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
     if not backup.backup_config(c).get("key"):
         raise HTTPException(400, "Bitte zuerst eine Backup-Passphrase festlegen")
     if c.backup.running:
         raise HTTPException(409, "Es läuft bereits ein Backup")
-    c.backup.run_async()
+    targets_ = None
+    if body and body.target:
+        _provider(c, body.target)
+        targets_ = [body.target]
+    c.backup.run_async(targets_)
     return {"ok": True}
 
 
@@ -105,8 +129,41 @@ class ClientConfig(BaseModel):
 @router.post("/targets/{pid}/config")
 def target_config(pid: str, body: ClientConfig, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
     prov = _provider(c, pid)
-    prov.store.set(prov.key, {"client_id": body.client_id.strip(), "client_secret": body.client_secret.strip()})
+    if getattr(prov, "kind", "cloud") != "cloud":
+        raise HTTPException(400, "Nur für Cloud-Ziele")
+    keep = {k: v for k, v in prov.config().items() if k == "schedule"}
+    prov.store.set(prov.key, {**keep, "client_id": body.client_id.strip(), "client_secret": body.client_secret.strip()})
     return {"ok": True}
+
+
+# --- Ziele im Heimnetz (SMB, SFTP, Ordner) ---------------------------------------
+
+@router.post("/targets/{pid}/settings")
+def target_settings(pid: str, body: dict = Body(...), c: AppContext = Depends(ctx),
+                    _: CurrentUser = Depends(admin_user)):
+    prov = _provider(c, pid)
+    if getattr(prov, "kind", "cloud") != "lan":
+        raise HTTPException(400, "Nur für Ziele im Heimnetz")
+    values = {k: v for k, v in body.items() if isinstance(v, (str, int)) and len(str(v)) <= 20000}
+    try:
+        prov.configure(values)
+    except cloud.CloudError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True}
+
+
+@router.post("/targets/{pid}/test")
+def target_test(pid: str, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+    prov = _provider(c, pid)
+    if not prov.status()["connected"]:
+        raise HTTPException(400, "Ziel ist noch nicht eingerichtet")
+    try:
+        where = prov.test()
+    except cloud.CloudError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(400, f"Test fehlgeschlagen: {exc}") from exc
+    return {"ok": True, "where": where, "host_key": prov.config().get("host_key")}
 
 
 @router.post("/targets/{pid}/connect")
