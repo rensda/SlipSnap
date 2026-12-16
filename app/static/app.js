@@ -284,7 +284,7 @@ function showRecoveryCode(code) {
 
 // ---------------------------------------------------------------- Zustand und Routing
 const state = { user: null, setupRequired: false, version: "", docs: null, summary: null, filter: "all", query: "", capture: [],
-  filters: { year: "", month: "", category: "", doc_type: "", tag: "", owner: "" }, ovOwner: "", owners: {}, categories: null, types: null };
+  filters: { year: "", month: "", category: "", doc_type: "", tag: "", owner: "", merchant: "" }, ovOwner: "", ovMerchant: "", owners: {}, categories: null, types: null };
 
 async function loadCategories(force = false) {
   if (!state.categories || force) state.categories = (await api("/api/categories")).categories;
@@ -643,6 +643,7 @@ function drawChips() {
   if (f.doc_type) chips.push(["doc_type", f.doc_type]);
   if (f.tag) chips.push(["tag", `#${f.tag}`]);
   if (f.owner) chips.push(["owner", state.owners[f.owner] || "Person"]);
+  if (f.merchant) chips.push(["merchant", f.merchant]);
   const cur = docParams().toString();
   const favs = state.favs || [];
   const isFav = favs.some((x) => x.params === cur);
@@ -677,6 +678,7 @@ async function filterSheet() {
       <div class="cell"><label for="fc">Kategorie</label><select id="fc">${categoryOptions(f.category, "Alle", "")}<option value="none" ${f.category === "none" ? "selected" : ""}>Ohne Kategorie</option></select></div>
       <div class="cell"><label for="ft">Art</label><select id="ft"><option value="">Alle</option>${types.map((t) => `<option ${t === f.doc_type ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></div>
       <div class="cell"><label for="fg">Schlagwort</label><select id="fg"><option value="">Alle</option>${ov.tags.map((t) => `<option ${t.name === f.tag ? "selected" : ""}>${esc(t.name)}</option>`).join("")}</select></div>
+      <div class="cell"><label for="fh">Händler</label><select id="fh"><option value="">Alle</option>${(ov.merchants || []).map((m) => `<option ${m.name.toLowerCase() === (f.merchant || "").toLowerCase() ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</select></div>
       ${ov.owners.length > 1 ? `<div class="cell"><label for="fo">Person</label><select id="fo"><option value="">Alle</option>${ov.owners.map((o) => `<option value="${o.id}" ${String(o.id) === String(f.owner) ? "selected" : ""}>${esc(o.name)}</option>`).join("")}</select></div>` : ""}
     </div>
     ${(state.favs || []).length ? `<div class="section-title">Favoriten</div><div class="group">${state.favs.map((x) => `
@@ -688,10 +690,10 @@ async function filterSheet() {
       b.closest(".cell").remove(); drawChips();
     })));
     $("#ok", el).onclick = () => {
-      Object.assign(f, { year: $("#fy", el).value, month: $("#fm", el).value, category: $("#fc", el).value, doc_type: $("#ft", el).value, tag: $("#fg", el).value, owner: $("#fo", el) ? $("#fo", el).value : "" });
+      Object.assign(f, { year: $("#fy", el).value, month: $("#fm", el).value, category: $("#fc", el).value, doc_type: $("#ft", el).value, tag: $("#fg", el).value, merchant: $("#fh", el).value, owner: $("#fo", el) ? $("#fo", el).value : "" });
       close(); drawChips(); loadDocs();
     };
-    $("#reset", el).onclick = () => { Object.assign(f, { year: "", month: "", category: "", doc_type: "", tag: "", owner: "" }); close(); drawChips(); loadDocs(); };
+    $("#reset", el).onclick = () => { Object.assign(f, { year: "", month: "", category: "", doc_type: "", tag: "", owner: "", merchant: "" }); close(); drawChips(); loadDocs(); };
   });
 }
 
@@ -700,7 +702,10 @@ async function viewOverview() {
   setTabs("overview");
   render(`<div class="navbar large"><h1>Übersicht</h1><div class="segmented hidden" id="ovseg"></div></div><main id="ov"><div class="empty"><span class="spinner dark"></span></div></main>`);
   let ov;
-  try { ov = await api(`/api/docs/overview${state.ovOwner ? `?owner=${encodeURIComponent(state.ovOwner)}` : ""}`); } catch (e) { toast(e.message); return; }
+  const oq = new URLSearchParams();
+  if (state.ovOwner) oq.set("owner", state.ovOwner);
+  if (state.ovMerchant) oq.set("merchant", state.ovMerchant);
+  try { ov = await api(`/api/docs/overview${oq.toString() ? `?${oq}` : ""}`); } catch (e) { toast(e.message); return; }
   ov.owners.forEach((o) => { state.owners[o.id] = o.name; });
   if (state.ovOwner && !ov.owners.some((o) => String(o.id) === String(state.ovOwner))) { state.ovOwner = ""; return viewOverview(); }
   const seg = $("#ovseg");
@@ -713,14 +718,24 @@ async function viewOverview() {
     });
   }
   const other = ov.owners.find((o) => String(o.id) === String(state.ovOwner) && !o.is_me);
-  const go = (filters) => { Object.assign(state.filters, { year: "", month: "", category: "", doc_type: "", tag: "", owner: state.ovOwner }, filters); state.query = ""; location.hash = "#/"; };
+  const go = (filters) => { Object.assign(state.filters, { year: "", month: "", category: "", doc_type: "", tag: "", owner: state.ovOwner, merchant: state.ovMerchant }, filters); state.query = ""; location.hash = "#/"; };
   const cell = (attrs, left, count, total) => `<button class="cell" ${attrs}>${left}<span class="value">${count}${Number(total) ? ` · ${fmtAmount(total, "EUR")}` : ""}</span>${icon("chev", "chev")}</button>`;
-  $("#ov").innerHTML = !ov.summary.count ? `<div class="empty">${icon("chart", "big")}<h2>Noch nichts da</h2><p>Sobald Dokumente erfasst sind, siehst du hier Jahre, Monate und Kategorien.</p></div>` : `
+  const TOP = 8;
+  const mcell = (m, i) => `<button class="cell${i >= TOP ? " more-m hidden" : ""}" data-h="${esc(m.name)}"><span class="grow ellipsis">${esc(m.name)}</span><span class="value">${m.count}${Number(m.total) ? ` · ${fmtAmount(m.total, "EUR")}` : ""}</span>${icon("chev", "chev")}</button>`;
+  const merchantBar = state.ovMerchant ? `<div class="chips wrap"><button class="chip on" id="mclear">${esc(ov.merchant)} ${icon("x")}</button></div>
+    <div class="group"><button class="cell" id="mlist"><span class="grow">Alle Belege von ${esc(ov.merchant)}</span>${icon("chev", "chev")}</button></div>` : "";
+  const merchantSec = !state.ovMerchant && ov.merchants.length ? `<div class="section-title">Händler</div><div class="group" id="mgroup">
+      ${ov.merchants.map(mcell).join("")}
+      ${ov.merchants.length > TOP ? `<button class="cell action" id="mmore"><span class="grow">Alle ${ov.merchants.length} Händler anzeigen</span></button>` : ""}</div>
+      <div class="section-foot">Tippen zeigt die Übersicht nur für diesen Händler.</div>` : "";
+  $("#ov").innerHTML = state.ovMerchant && !ov.summary.count ? merchantBar : !ov.summary.count ? `<div class="empty">${icon("chart", "big")}<h2>Noch nichts da</h2><p>Sobald Dokumente erfasst sind, siehst du hier Jahre, Monate und Kategorien.</p></div>` : `
+    ${merchantBar}
     <div class="stats"><div><b>${ov.summary.count}</b><span>Dokumente</span></div><div><b>${fmtAmount(ov.summary.total, "EUR") || "–"}</b><span>Summe</span></div></div>
     ${other ? `<div class="section-foot">Nur Dokumente, die ${esc(other.name)} für alle freigegeben hat. Private Dokumente anderer sind nicht sichtbar.</div>` : ""}
     ${!state.ovOwner && ov.owners.length > 1 ? `<div class="section-title">Pro Person</div><div class="group">
       ${ov.owners.map((o) => cell(`data-o="${o.id}"`, `<span class="grow">${esc(o.name)}${o.is_me ? ' <span class="sub">(ich)</span>' : ""}</span>`, o.count, o.total)).join("")}</div>` : ""}
-    <div class="group"><a class="cell indent" href="#/trends"><span class="badge-ico bg-orange">${icon("chart")}</span><span class="grow">Ausgaben-Trends</span><span class="value sub">Vorjahresvergleich</span>${icon("chev", "chev")}</a></div>
+    ${state.ovMerchant ? "" : `<div class="group"><a class="cell indent" href="#/trends"><span class="badge-ico bg-orange">${icon("chart")}</span><span class="grow">Ausgaben-Trends</span><span class="value sub">Vorjahresvergleich</span>${icon("chev", "chev")}</a></div>`}
+    ${merchantSec}
     <div class="section-title">Jahre und Monate</div>
     ${ov.years.map((y) => `<div class="group year">
       ${cell(`data-y="${y.year}"`, `<span class="grow"><b>${y.year}</b></span>`, y.count, y.total)}
@@ -741,6 +756,13 @@ async function viewOverview() {
   $$("[data-g]").forEach((b) => (b.onclick = () => go({ tag: b.dataset.g })));
   $$("[data-p]").forEach((b) => (b.onclick = () => { go({}); state.query = b.dataset.p; }));
   $$("#ov [data-o]").forEach((b) => (b.onclick = () => { state.ovOwner = b.dataset.o; viewOverview(); }));
+  $$("#ov [data-h]").forEach((b) => (b.onclick = () => { state.ovMerchant = b.dataset.h; scrollTo(0, 0); viewOverview(); }));
+  const more = $("#mmore");
+  if (more) more.onclick = () => { $$(".more-m").forEach((x) => x.classList.remove("hidden")); more.remove(); };
+  const clr = $("#mclear");
+  if (clr) clr.onclick = () => { state.ovMerchant = ""; viewOverview(); };
+  const ml = $("#mlist");
+  if (ml) ml.onclick = () => go({});
 }
 
 // ---------------------------------------------------------------- Ausgaben-Trends
