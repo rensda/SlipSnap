@@ -21,7 +21,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng poppler-utils fonts-dejavu-core
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng poppler-utils libheif-examples libheif-plugin-libde265 fonts-dejavu-core
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest -q
       - name: Abhängigkeiten auf bekannte Sicherheitslücken prüfen
@@ -41,6 +41,10 @@ jobs:
           load: true
           tags: slipsnap:scan
           cache-from: type=gha
+      - name: HEIC im Image prüfen (ohne GPL-Encoder x265)
+        run: |
+          docker run --rm --entrypoint sh slipsnap:scan -c '! dpkg -l | grep -i x265'
+          docker run --rm -v "$PWD/tests/fixtures:/fx:ro" slipsnap:scan python -c "from app.storage import normalize_upload; d, m, t = normalize_upload(open('/fx/sample.heic', 'rb').read(), 'image/heic'); assert m == 'image/jpeg' and d[:2] == bytes([255, 216]); print('HEIC ok')"
       # Auf Commit festgelegt (v0.35.0) – Tags dieser Action wurden im März 2026 kompromittiert
       - uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
         with:
