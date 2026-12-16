@@ -343,7 +343,7 @@ async function route() {
   if (hash === "/passkeys") return viewPasskeys();
   if (hash === "/teilen") return viewShareSetup();
   if (hash === "/email-import" && state.user.is_admin) return viewMailImport();
-  if (hash === "/virenscan" && state.user.is_admin) return viewVirusScan();
+  if (hash === "/virenscan") return viewVirusScan();
   if (hash.split("?")[0] === "/backup" && state.user.is_admin) return viewBackup(new URLSearchParams(hash.split("?")[1] || ""));
   app.innerHTML = ""; location.hash = "#/";
 }
@@ -1256,7 +1256,8 @@ function viewSettings() {
     <div class="section-title">Ordnung</div><div class="group">
       <a class="cell indent" href="#/kategorien"><span class="badge-ico bg-orange">${icon("folderTag")}</span><span class="grow">Kategorien</span>${icon("chev", "chev")}</a>
       <a class="cell indent" href="#/arten"><span class="badge-ico bg-indigo">${icon("doc")}</span><span class="grow">Arten</span>${icon("chev", "chev")}</a>
-      <a class="cell indent" href="#/papierkorb"><span class="badge-ico bg-gray">${icon("trash")}</span><span class="grow">Papierkorb</span>${icon("chev", "chev")}</a></div>
+      <a class="cell indent" href="#/papierkorb"><span class="badge-ico bg-gray">${icon("trash")}</span><span class="grow">Papierkorb</span>${icon("chev", "chev")}</a>
+      ${u.is_admin ? "" : `<a class="cell indent" href="#/virenscan"><span class="badge-ico bg-green">${icon("shield")}</span><span class="grow">Virenscan</span>${icon("chev", "chev")}</a>`}</div>
     ${u.is_admin ? `<div class="section-title">Verwaltung</div><div class="group">
       <a class="cell indent" href="#/benutzer"><span class="badge-ico bg-orange">${icon("people")}</span><span class="grow">Benutzer</span>${icon("chev", "chev")}</a>
       <a class="cell indent" href="#/backup"><span class="badge-ico bg-blue">${icon("cloud")}</span><span class="grow">Backup</span>${icon("chev", "chev")}</a>
@@ -1316,28 +1317,69 @@ async function viewMailImport() {
   });
 }
 
-// ---------------------------------------------------------------- Virenscan (Admin)
+// ---------------------------------------------------------------- Virenscan
+function scanAllSection(st) {
+  const j = st.job;
+  let status = "Noch nicht geprüft";
+  if (j && j.running) status = `Läuft … ${j.done} von ${j.total || "?"} Dokumenten`;
+  else if (j && j.error) status = j.error;
+  else if (j) status = j.found.length ? `${j.found.length} Fund(e) in ${j.done} Dokumenten` : `Keine Funde in ${j.done} Dokumenten (${j.pages} Dateien)`;
+  const when = j && j.finished_at && !j.running ? `${fmtDate(j.finished_at)} ${new Date(j.finished_at).toLocaleTimeString("de-AT", { hour: "2-digit", minute: "2-digit" })}` : "";
+  return `<div class="section-title">Bestand prüfen</div><div class="group">
+      <div class="cell"><span class="grow">${esc(status)}</span><span class="value">${esc(when)}</span></div>
+      ${j && !j.running ? j.found.map((f) => `<a class="cell" href="${f.in_trash ? "#/papierkorb" : `#/dokument/${esc(f.id)}`}"><div class="grow"><div class="ellipsis">${esc(f.title)}${f.in_trash ? " (Papierkorb)" : ""}</div>
+        <div class="sub ellipsis">${esc(fmtDate(f.date))} · Seite ${f.page} · ${esc(f.signature)}</div></div>${icon("chev", "chev")}</a>`).join("") : ""}
+      <button class="cell action" id="scanall" ${!st.enabled || (j && j.running) ? "disabled" : ""}>Alle Dokumente prüfen</button></div>
+    <div class="section-foot">${st.enabled ? `Prüft alle Dokumente, die du sehen kannst, auch im Papierkorb.${j && j.others_private ? ` ${j.others_private} private Dokument(e) anderer Benutzer kann nur der jeweilige Besitzer selbst prüfen, weil nur er sie entschlüsseln kann.` : " Private Dokumente anderer Benutzer kann nur der jeweilige Besitzer selbst prüfen."} Funde werden nicht automatisch gelöscht.` : "Der Virenscan ist nicht eingeschaltet."}${j && j.unreadable ? ` ${j.unreadable} Datei(en) konnten nicht gelesen werden.` : ""}</div>`;
+}
+
+function wireScanAll(reload) {
+  const b = $("#scanall");
+  if (b) b.onclick = (e) => busy(e.currentTarget, async () => { await api("/api/virus-scan/all", { method: "POST" }); reload(); });
+}
+
+function pollScanAll(st, reload) {
+  clearTimeout(pollScanAll._t);
+  if (st.job && st.job.running) pollScanAll._t = setTimeout(() => { if (location.hash === "#/virenscan") reload(); }, 1000);
+}
+
 async function viewVirusScan() {
   setTabs("settings");
-  const cfg = await api("/api/virus-scan");
+  if (!state.user.is_admin) {
+    const st = await api("/api/virus-scan/all");
+    render(`<div class="navbar"><div class="row"><a class="navbtn" href="#/einstellungen">${icon("back")} Einstellungen</a><div class="title-inline">Virenscan</div></div></div><main>
+      <p class="section-foot">Neue Dokumente werden beim Erfassen mit ClamAV geprüft. Hier kannst du alle bestehenden Dokumente nachträglich prüfen lassen.</p>
+      ${scanAllSection(st)}</main>`);
+    wireScanAll(viewVirusScan); pollScanAll(st, viewVirusScan);
+    return;
+  }
+  const [cfg, st] = await Promise.all([api("/api/virus-scan"), api("/api/virus-scan/all")]);
+  const sw = (id, label, on) => `<div class="cell"><span class="grow">${label}</span><label class="switch"><input type="checkbox" id="${id}" ${on ? "checked" : ""}><span></span></label></div>`;
   render(`<div class="navbar"><div class="row"><a class="navbtn" href="#/einstellungen">${icon("back")} Einstellungen</a><div class="title-inline">Virenscan</div><button class="navbtn right" id="save">Sichern</button></div></div><main>
-    <p class="section-foot">Neue Dokumente werden beim Erfassen und beim E-Mail-Import mit ClamAV geprüft. Funde werden nicht gespeichert. Anzeigen, Suchen und Blättern bleiben unverändert schnell.</p>
-    <div class="section-title"></div><div class="group">
-      <div class="cell"><span class="grow">Virenscan</span><label class="switch"><input type="checkbox" id="en" ${cfg.enabled ? "checked" : ""}><span></span></label></div></div>
+    <p class="section-foot">Neue Dokumente werden mit ClamAV geprüft, bevor sie gespeichert werden. Funde werden nicht gespeichert. Anzeigen, Suchen und Blättern bleiben unverändert schnell.</p>
+    <div class="section-title"></div><div class="group">${sw("en", "Virenscan", cfg.enabled)}</div>
+    <div class="section-title">Prüfen beim</div><div class="group">
+      ${sw("sa", "Erfassen in der App", cfg.scan_app)}
+      ${sw("ss", "Teilen vom iPhone", cfg.scan_share)}
+      ${sw("sm", "E-Mail-Import", cfg.scan_mail)}</div>
+    <div class="section-foot">Beim E-Mail-Import gilt: Ist ClamAV nicht erreichbar, wird nichts abgeholt. Die E-Mails bleiben ungelesen und werden beim nächsten Abruf geprüft. Aus Spam/Junk wird nur mit eingeschalteter Prüfung übernommen.</div>
     <div class="section-title">ClamAV-Dienst</div><div class="group">
       <div class="cell"><label for="ho">Server</label><input id="ho" autocapitalize="none" placeholder="z. B. 192.168.1.10" value="${esc(cfg.host)}"></div>
       <div class="cell"><label for="po">Port</label><input id="po" inputmode="numeric" value="${esc(cfg.port)}"></div>
       <button class="cell action" id="test">Verbindung testen</button></div>
-    <div class="section-foot">In Unraid den Container „clamav/clamav“ installieren (Port 3310) und hier die Adresse des Unraid-Servers eintragen. Ist der Dienst nicht erreichbar, nimmt SlipSnap keine neuen Dokumente an. E-Mails bleiben dann ungelesen und werden später nochmals versucht.</div>
+    <div class="section-foot">In Unraid den Container „clamav/clamav“ installieren (Port 3310) und hier die Adresse des Unraid-Servers eintragen. Ist der Dienst nicht erreichbar, nimmt SlipSnap bei eingeschalteter Prüfung keine neuen Dokumente an.</div>
+    ${scanAllSection(st)}
     <div class="section-title">Immer aktiv</div><div class="group">
       <div class="cell stack"><div>PDFs entschärfen</div><div class="sub">JavaScript, automatische Aktionen, Programmstarts, eingebettete Dateien und Multimedia werden aus PDFs entfernt. PDFs ohne solche Inhalte bleiben unverändert, digitale Signaturen bleiben gültig.</div></div>
-      <div class="cell stack"><div>Spam-Ordner</div><div class="sub">Aus Spam/Junk werden nur PDFs übernommen, nur mit eingeschaltetem Virenscan, mit dem Schlagwort „Spam“.</div></div></div></main>`);
-  const body = () => ({ enabled: $("#en").checked, host: $("#ho").value.trim(), port: Number($("#po").value) || 3310 });
+      <div class="cell stack"><div>Spam-Ordner</div><div class="sub">Aus Spam/Junk werden nur PDFs übernommen, nur mit Prüfung beim E-Mail-Import, mit dem Schlagwort „Spam“.</div></div></div></main>`);
+  const body = () => ({ enabled: $("#en").checked, host: $("#ho").value.trim(), port: Number($("#po").value) || 3310,
+    scan_app: $("#sa").checked, scan_share: $("#ss").checked, scan_mail: $("#sm").checked });
   $("#save").onclick = (e) => busy(e.currentTarget, async () => { await api("/api/virus-scan", { method: "POST", json: body() }); toast("Gesichert"); viewVirusScan(); });
   $("#test").onclick = (e) => busy(e.currentTarget, async () => {
     const r = await api("/api/virus-scan/test", { method: "POST", json: body() });
     toast(r.ok ? `Funktioniert: ${r.version.split("/")[0]}` : r.error);
   });
+  wireScanAll(viewVirusScan); pollScanAll(st, viewVirusScan);
 }
 
 // ---------------------------------------------------------------- Teilen vom iPhone (Kurzbefehl)

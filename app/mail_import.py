@@ -164,6 +164,13 @@ class MailImporter:
             skipped_log[:] = [e for e in skipped_log if any(e.get(k) != entry[k] for k in same)]
             skipped_log.insert(0, entry)
 
+        blocked = self.ctx.virus.blocker()  # Anhänge werden immer zuerst auf Viren geprüft
+        if blocked:
+            # Ohne Virenscan wird nichts abgeholt: E-Mails bleiben ungelesen und kommen beim nächsten Abruf dran.
+            result.update(ok=False, error=blocked)
+            self.save(last_run=datetime.now().isoformat(timespec="seconds"),
+                      last_result={k: result[k] for k in ("ok", "imported", "skipped", "error")})
+            return result
         try:
             owner = self._owner(cfg.get("owner_id"))
             conn = self._connect(cfg)
@@ -225,7 +232,7 @@ class MailImporter:
         msg = email.message_from_bytes(raw)
         files = attachments(msg)
         if junk and files:
-            if not self.ctx.virus.enabled:
+            if not self.ctx.virus.on("mail"):
                 note_skip(msg, "Spam-Ordner: wird nur mit eingeschaltetem Virenscan übernommen", folder)
                 conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
                 return
@@ -241,7 +248,7 @@ class MailImporter:
         else:
             removed: list[str] = []
             try:
-                pages = docs.prepare_pages(files, self.ctx, removed)
+                pages = docs.prepare_pages(files, self.ctx, removed, source="mail")
             except HTTPException as exc:
                 note_skip(msg, str(exc.detail), folder)
                 if exc.status_code == 503:

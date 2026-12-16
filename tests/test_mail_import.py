@@ -198,7 +198,11 @@ def test_more_folders_and_junk(app, admin):
     # Mit Virenscan: PDF aus dem Spam-Ordner wird übernommen und als „Spam“ markiert, Bilder nicht
     class Scanner:
         enabled = True
-        def check(self, files):
+        def on(self, source):
+            return True
+        def blocker(self):
+            return None
+        def check(self, files, source="app"):
             pass
     ctx.virus = Scanner()
     fake.folders["Junk"][b"8"] = message("ASFINAG Rechnung 2", parts=[(pdf_bytes("yellow"), "application", "pdf", "RE.pdf", False)])
@@ -228,10 +232,14 @@ def test_virus_found_is_reported(app, admin):
     class Scanner:
         enabled = True
         error = virusscan.Infected("Eicar-Test-Signature")
-        def check(self, files):
+        def on(self, source):
+            return True
+        def blocker(self):
+            return None
+        def check(self, files, source="app"):
             raise self.error
     ctx.virus = Scanner()
-    # Dienst nicht erreichbar: Mail bleibt ungelesen, Grund wird angezeigt
+    # Dienst bricht während des Abrufs weg: Mail bleibt ungelesen, Grund wird angezeigt
     Scanner.error = virusscan.Unavailable("Virenscan nicht erreichbar (clamav:3310)")
     assert ctx.mail.run()["imported"] == 0 and fake.seen == set()
     assert admin.client.get("/api/mail-import").json()["skipped_log"][0]["reason"].startswith("Virenscan nicht erreichbar")
@@ -245,3 +253,20 @@ def test_virus_found_is_reported(app, admin):
     # Upload in der App ebenso
     r = admin.client.post("/api/docs", data={"visibility": "shared"}, files=[("files", ("r.pdf", pdf_bytes("red"), "application/pdf"))])
     assert r.status_code == 422 and "Eicar" in r.json()["detail"]
+
+
+def test_mail_waits_while_scanner_is_down(app, admin):
+    """Prüfung beim E-Mail-Import an, ClamAV weg: nichts wird abgeholt, E-Mails bleiben ungelesen."""
+    calls = []
+    fake = FolderImap({"INBOX": {b"1": message("Rechnung", parts=[(pdf_bytes(), "application", "pdf", "r.pdf", False)])}})
+    ctx = app.state.ctx
+    ctx.mail = MailImporter(ctx, connect_fn=lambda cfg: calls.append(1) or fake)
+    me = next(u["id"] for u in admin.client.get("/api/users").json()["users"])
+    ctx.mail.save(owner_id=me, host="imap.example.com", username="x", password="y")
+    ctx.virus.save(enabled=True, host="127.0.0.1", port=1)
+    r = ctx.mail.run()
+    assert r["ok"] is False and r["error"].startswith("Virenscan nicht erreichbar") and calls == []
+    assert admin.client.get("/api/mail-import").json()["last_result"]["error"].startswith("Virenscan nicht erreichbar")
+    # Schalter „Beim E-Mail-Import“ aus: wird ohne Prüfung abgeholt
+    ctx.virus.save(scan_mail=False)
+    assert ctx.mail.run()["imported"] == 1 and calls == [1]

@@ -36,8 +36,8 @@ Belege und Dokumente mit dem Handy erfassen und verschlüsselt archivieren – e
 ### Schutz vor Schadsoftware
 
 * **PDFs entschärfen** (immer aktiv): JavaScript, automatische Aktionen, Programmstarts, eingebettete Dateien und Multimedia werden beim Erfassen und Importieren entfernt. PDFs ohne solche Inhalte bleiben byte-gleich, digitale Signaturen bleiben gültig. Beschädigte oder passwortgeschützte PDFs werden abgelehnt.
-* **Virenscan (optional):** In Unraid den Container `clamav/clamav:stable` installieren (Port 3310, braucht rund 1 GB RAM), dann in SlipSnap unter *Einstellungen → Virenscan* die IP des Unraid-Servers eintragen. Geprüft wird nur beim Erfassen und beim E-Mail-Import.
-* **Spam/Junk** im E-Mail-Import: nur PDFs, nur mit eingeschaltetem Virenscan, Schlagwort „Spam“.
+* **Virenscan (optional):** In Unraid den Container `clamav/clamav:stable` installieren (Port 3310, braucht rund 1 GB RAM), dann in SlipSnap unter *Einstellungen → Virenscan* die IP des Unraid-Servers eintragen. Mit eigenen Schaltern pro Quelle (Erfassen in der App, Teilen vom iPhone, E-Mail-Import). Ist die Prüfung beim E-Mail-Import an und ClamAV nicht erreichbar, wird nichts abgeholt; die E-Mails bleiben ungelesen. „Alle Dokumente prüfen“ scannt den Bestand nachträglich, jeweils mit dem Schlüssel des angemeldeten Benutzers (private Dokumente anderer bleiben unlesbar).
+* **Spam/Junk** im E-Mail-Import: nur PDFs, nur mit Prüfung beim E-Mail-Import, Schlagwort „Spam“.
 * **Container gehärtet:** Das Template startet mit schreibgeschütztem Dateisystem (`--read-only`, `/tmp` im RAM, max. 2 GB, belegt nur, was gerade gebraucht wird, z. B. für ZIP-Export und Texterkennung), ohne zusätzliche Rechte (`no-new-privileges`) und nur mit den Linux-Rechten, die für den Wechsel auf 99:100 nötig sind. Bei bestehenden Containern unter *Erweiterte Ansicht → Extra Parameters* eintragen:
   `--read-only --tmpfs /tmp:rw,nosuid,nodev,size=2g --security-opt no-new-privileges:true --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE --cap-add FOWNER`
 
