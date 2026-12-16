@@ -341,6 +341,7 @@ async function route() {
   if (hash === "/passkeys") return viewPasskeys();
   if (hash === "/teilen") return viewShareSetup();
   if (hash === "/email-import" && state.user.is_admin) return viewMailImport();
+  if (hash === "/virenscan" && state.user.is_admin) return viewVirusScan();
   if (hash.split("?")[0] === "/backup" && state.user.is_admin) return viewBackup(new URLSearchParams(hash.split("?")[1] || ""));
   app.innerHTML = ""; location.hash = "#/";
 }
@@ -1253,6 +1254,7 @@ function viewSettings() {
       <a class="cell indent" href="#/benutzer"><span class="badge-ico bg-orange">${icon("people")}</span><span class="grow">Benutzer</span>${icon("chev", "chev")}</a>
       <a class="cell indent" href="#/backup"><span class="badge-ico bg-blue">${icon("cloud")}</span><span class="grow">Backup</span>${icon("chev", "chev")}</a>
       <a class="cell indent" href="#/email-import"><span class="badge-ico bg-indigo">${icon("mail")}</span><span class="grow">E-Mail-Import</span>${icon("chev", "chev")}</a>
+      <a class="cell indent" href="#/virenscan"><span class="badge-ico bg-green">${icon("shield")}</span><span class="grow">Virenscan</span>${icon("chev", "chev")}</a>
       <a class="cell indent" href="#/protokoll"><span class="badge-ico bg-gray">${icon("list")}</span><span class="grow">Protokoll</span>${icon("chev", "chev")}</a></div>` : ""}
     <div class="section-title"></div><div class="group"><button class="cell destructive" id="lo">Abmelden</button></div>
     <div class="footer-note">SlipSnap ${esc(state.version)}</div></main>`);
@@ -1304,6 +1306,30 @@ async function viewMailImport() {
     await api("/api/mail-import", { method: "POST", json: body() });
     const r = await api("/api/mail-import/run", { method: "POST" });
     toast(r.ok ? `${r.imported} Dokument(e) übernommen` : r.error); state.docs = null; viewMailImport();
+  });
+}
+
+// ---------------------------------------------------------------- Virenscan (Admin)
+async function viewVirusScan() {
+  setTabs("settings");
+  const cfg = await api("/api/virus-scan");
+  render(`<div class="navbar"><div class="row"><a class="navbtn" href="#/einstellungen">${icon("back")} Einstellungen</a><div class="title-inline">Virenscan</div><button class="navbtn right" id="save">Sichern</button></div></div><main>
+    <p class="section-foot">Neue Dokumente werden beim Erfassen und beim E-Mail-Import mit ClamAV geprüft. Funde werden nicht gespeichert. Anzeigen, Suchen und Blättern bleiben unverändert schnell.</p>
+    <div class="section-title"></div><div class="group">
+      <div class="cell"><span class="grow">Virenscan</span><label class="switch"><input type="checkbox" id="en" ${cfg.enabled ? "checked" : ""}><span></span></label></div></div>
+    <div class="section-title">ClamAV-Dienst</div><div class="group">
+      <div class="cell"><label for="ho">Server</label><input id="ho" autocapitalize="none" placeholder="z. B. 192.168.1.10" value="${esc(cfg.host)}"></div>
+      <div class="cell"><label for="po">Port</label><input id="po" inputmode="numeric" value="${esc(cfg.port)}"></div>
+      <button class="cell action" id="test">Verbindung testen</button></div>
+    <div class="section-foot">In Unraid den Container „clamav/clamav“ installieren (Port 3310) und hier die Adresse des Unraid-Servers eintragen. Ist der Dienst nicht erreichbar, nimmt SlipSnap keine neuen Dokumente an. E-Mails bleiben dann ungelesen und werden später nochmals versucht.</div>
+    <div class="section-title">Immer aktiv</div><div class="group">
+      <div class="cell stack"><div>PDFs entschärfen</div><div class="sub">JavaScript, automatische Aktionen, Programmstarts, eingebettete Dateien und Multimedia werden aus PDFs entfernt. PDFs ohne solche Inhalte bleiben unverändert, digitale Signaturen bleiben gültig.</div></div>
+      <div class="cell stack"><div>Spam-Ordner</div><div class="sub">Aus Spam/Junk werden nur PDFs übernommen, nur mit eingeschaltetem Virenscan, mit dem Schlagwort „Spam“.</div></div></div></main>`);
+  const body = () => ({ enabled: $("#en").checked, host: $("#ho").value.trim(), port: Number($("#po").value) || 3310 });
+  $("#save").onclick = (e) => busy(e.currentTarget, async () => { await api("/api/virus-scan", { method: "POST", json: body() }); toast("Gesichert"); viewVirusScan(); });
+  $("#test").onclick = (e) => busy(e.currentTarget, async () => {
+    const r = await api("/api/virus-scan/test", { method: "POST", json: body() });
+    toast(r.ok ? `Funktioniert: ${r.version.split("/")[0]}` : r.error);
   });
 }
 

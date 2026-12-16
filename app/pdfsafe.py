@@ -1,0 +1,161 @@
+"""PDFs entschärfen: aktive Inhalte entfernen, bevor ein PDF gespeichert wird.
+
+Ein PDF darf Seiten, Text, Bilder und Links enthalten. Entfernt werden Dinge, die ein
+PDF-Betrachter beim Öffnen ausführen oder starten könnte: JavaScript, automatische Aktionen,
+Programmstarts, eingebettete Dateien, Multimedia und XFA-Formulare.
+
+Enthält ein PDF nichts davon, bleibt es Byte für Byte unverändert (digitale Signaturen
+bleiben dann gültig). Nur wenn etwas gefunden wird, wird das PDF neu geschrieben.
+"""
+from __future__ import annotations
+
+import io
+import logging
+
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject, NameObject
+
+log = logging.getLogger("slipsnap.pdfsafe")
+
+# Aktionen, die etwas ausführen, starten, nachladen oder Daten senden
+BAD_ACTIONS = {"/JavaScript", "/Launch", "/ImportData", "/SubmitForm", "/GoToE", "/GoToR",
+               "/RichMediaExecute", "/Rendition", "/Movie", "/Sound"}
+# Schlüssel, die immer entfernt werden
+BAD_KEYS = {"/JS": "JavaScript", "/JavaScript": "JavaScript", "/OpenAction": "Automatische Aktion",
+            "/AA": "Automatische Aktion", "/EmbeddedFiles": "Eingebettete Datei", "/EF": "Eingebettete Datei",
+            "/XFA": "XFA-Formular", "/RichMediaContent": "Multimedia"}
+BAD_ANNOTS = {"/FileAttachment": "Eingebettete Datei", "/RichMedia": "Multimedia", "/Screen": "Multimedia",
+              "/Movie": "Multimedia", "/Sound": "Multimedia", "/3D": "Multimedia"}
+ACTION_LABEL = {"/JavaScript": "JavaScript", "/Launch": "Programmstart", "/ImportData": "Datenimport",
+                "/SubmitForm": "Formular-Versand", "/GoToE": "Eingebettete Datei", "/GoToR": "Verweis auf andere Datei"}
+MAX_NODES = 500_000  # Schutz gegen absichtlich riesige Objektbäume
+
+
+class Unreadable(Exception):
+    """PDF lässt sich nicht prüfen (beschädigt oder mit Passwort geschützt)."""
+
+
+def _deref(obj):
+    return obj.get_object() if isinstance(obj, IndirectObject) else obj
+
+
+def _bad_action(obj) -> str | None:
+    obj = _deref(obj)
+    if isinstance(obj, DictionaryObject):
+        s = obj.get("/S")
+        if s in BAD_ACTIONS:
+            return ACTION_LABEL.get(s, "Aktive Aktion")
+    return None
+
+
+def _labels(obj, seen) -> set[str]:
+    """Art der Aktionen in einem /OpenAction- oder /AA-Eintrag (nur für die Meldung)."""
+    obj = _deref(obj)
+    out = set()
+    if (label := _bad_action(obj)):
+        out.add(label)
+    elif isinstance(obj, DictionaryObject):
+        out |= {lab for v in obj.values() if (lab := _bad_action(v))}
+    return out
+
+
+def _walk(root, fix: bool) -> set[str]:
+    """Findet aktive Inhalte; mit fix=True werden sie dabei entfernt."""
+    found: set[str] = set()
+    seen: set[int] = set()
+    stack = [root]
+    nodes = 0
+    while stack:
+        item = stack.pop()
+        if isinstance(item, IndirectObject):
+            key = (item.idnum, item.generation)
+            if key in seen:
+                continue
+            seen.add(key)
+            item = item.get_object()
+        nodes += 1
+        if nodes > MAX_NODES:
+            raise Unreadable("PDF ist zu komplex")
+        if isinstance(item, DictionaryObject):
+            for k in list(item.keys()):
+                if k in BAD_KEYS:
+                    found.add(BAD_KEYS[k])
+                    if k in ("/OpenAction", "/AA"):
+                        found |= _labels(item[k], seen)
+                    if fix:
+                        del item[k]
+                    continue
+                if k in ("/A", "/Next") and (label := _bad_action(item[k])):
+                    found.add(label)
+                    if fix:
+                        del item[k]
+                    continue
+                if k == "/Annots":
+                    annots = _deref(item[k])
+                    if isinstance(annots, ArrayObject):
+                        keep = ArrayObject()
+                        for a in annots:
+                            sub = _deref(a).get("/Subtype") if isinstance(_deref(a), DictionaryObject) else None
+                            if sub in BAD_ANNOTS:
+                                found.add(BAD_ANNOTS[sub])
+                            else:
+                                keep.append(a)
+                        if fix and len(keep) != len(annots):
+                            item[NameObject("/Annots")] = keep
+                            annots = keep
+                        stack.extend(annots)
+                    continue
+                if k in ("/Parent", "/P"):
+                    continue  # Rückverweise: Ziel wird ohnehin über den Baum erreicht
+                stack.append(item[k])
+            if item.get("/Type") == "/Filespec" or item.get("/Subtype") == "/EmbeddedFile":
+                found.add("Eingebettete Datei")
+        elif isinstance(item, ArrayObject):
+            stack.extend(item)
+    return found
+
+
+def _reader(data: bytes) -> PdfReader:
+    try:
+        reader = PdfReader(io.BytesIO(data), strict=False)
+        if reader.is_encrypted and not reader.decrypt(""):
+            raise Unreadable("PDF ist mit einem Passwort geschützt")
+        _ = len(reader.pages)
+        return reader
+    except Unreadable:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise Unreadable("PDF ist beschädigt") from exc
+
+
+def inspect(data: bytes) -> set[str]:
+    """Welche aktiven Inhalte enthält das PDF? (leer = keine)"""
+    reader = _reader(data)
+    return _walk(reader.trailer["/Root"], fix=False)
+
+
+def sanitize(data: bytes) -> tuple[bytes, list[str]]:
+    """Gibt (PDF, entfernte Inhalte) zurück. Ohne Fund kommt das Original unverändert zurück."""
+    reader = _reader(data)
+    found = _walk(reader.trailer["/Root"], fix=False)
+    if not found:
+        return data, []
+    writer = PdfWriter(clone_from=reader)
+    _walk(writer.root_object, fix=True)
+    for obj in list(writer._objects):  # auch nicht mehr verknüpfte Objekte bereinigen
+        if obj is not None:
+            _walk(obj, fix=True)
+    writer.compress_identical_objects(remove_duplicates=False, remove_unreferenced=True)
+    # Namensbaum ohne JavaScript/Dateien zurücklassen
+    names = _deref(writer.root_object.get("/Names"))
+    if isinstance(names, DictionaryObject):
+        for k in ("/JavaScript", "/EmbeddedFiles"):
+            names.pop(k, None)
+    out = io.BytesIO()
+    writer.write(out)
+    clean = out.getvalue()
+    check = _reader(clean)
+    if len(check.pages) != len(reader.pages) or _walk(check.trailer["/Root"], fix=False):
+        raise Unreadable("PDF konnte nicht entschärft werden")
+    log.info("PDF entschärft: %s", ", ".join(sorted(found)))
+    return clean, sorted(found)
