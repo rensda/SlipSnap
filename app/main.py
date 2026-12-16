@@ -28,6 +28,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
     if start_scheduler:
         app.state.ctx.backup.start_scheduler()
         app.state.ctx.mail.start()
+        app.state.ctx.trash.start()
 
     @app.middleware("http")
     async def security(request: Request, call_next):

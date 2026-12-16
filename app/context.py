@@ -21,6 +21,7 @@ class AppContext:
     settings_store: "object" = None
     backup: "object" = None
     mail: "object" = None
+    trash: "object" = None
 
     @classmethod
     def create(cls, settings: Settings) -> "AppContext":
@@ -47,4 +48,7 @@ class AppContext:
         from .mail_import import MailImporter
 
         ctx.mail = MailImporter(ctx)
+        from .trash import TrashJanitor
+
+        ctx.trash = TrashJanitor(ctx)
         return ctx

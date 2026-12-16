@@ -11,7 +11,7 @@ import re
 import secrets
 import tempfile
 import zipfile
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Literal
 
@@ -22,6 +22,7 @@ from starlette.background import BackgroundTask
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from . import crypto, export, ocr
+from . import trash as trash_mod
 from . import routes_doc_types as dt
 from .context import AppContext
 from .deps import CurrentUser, ctx, current_user
@@ -44,9 +45,12 @@ def _wrapping_key(c: AppContext, user: CurrentUser, row) -> bytes:
     raise HTTPException(404, "Nicht gefunden")
 
 
-def _load(c: AppContext, user: CurrentUser, conn, doc_id: str):
+def _load(c: AppContext, user: CurrentUser, conn, doc_id: str, deleted: bool | None = False):
+    """deleted: False = nur aktive, True = nur Papierkorb, None = beides."""
     row = conn.execute("SELECT * FROM documents WHERE id=?", (doc_id,)).fetchone()
     if row is None or (row["visibility"] == "private" and row["owner_id"] != user.id):
+        raise HTTPException(404, "Nicht gefunden")
+    if deleted is not None and (row["deleted_at"] is not None) != deleted:
         raise HTTPException(404, "Nicht gefunden")
     dek = crypto.decrypt(_wrapping_key(c, user, row), row["wrapped_key"], _aad(doc_id, "key"))
     return row, dek
@@ -116,7 +120,8 @@ def _visible(c: AppContext, user: CurrentUser, conn):
     cats = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, color FROM categories")}
     types = dt.names(conn)
     rows = conn.execute(
-        "SELECT * FROM documents WHERE visibility='shared' OR owner_id=? ORDER BY created_at DESC", (user.id,)
+        "SELECT * FROM documents WHERE deleted_at IS NULL AND (visibility='shared' OR owner_id=?) "
+        "ORDER BY created_at DESC", (user.id,)
     ).fetchall()
     for row in rows:
         try:
@@ -340,6 +345,36 @@ def overview(owner: int | None = None, c: AppContext = Depends(ctx), user: Curre
         "owners": owners,
         "owner": owner,
     }
+
+
+def _may_delete(user: CurrentUser, row) -> bool:
+    return row["owner_id"] == user.id or (user.is_admin and row["visibility"] == "shared")
+
+
+@router.get("/trash")
+def trash(c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
+    """Papierkorb: eigene Dokumente, für Admins zusätzlich alle „für alle“-Dokumente."""
+    keep = timedelta(days=trash_mod.KEEP_DAYS)
+    out = []
+    with c.db.connect() as conn:
+        cats = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, color FROM categories")}
+        types = dt.names(conn)
+        rows = conn.execute(
+            "SELECT d.*, u.display_name AS deleted_by_name FROM documents d LEFT JOIN users u ON u.id=d.deleted_by "
+            "WHERE d.deleted_at IS NOT NULL AND (d.owner_id=? OR (d.visibility='shared' AND ?)) "
+            "ORDER BY d.deleted_at DESC", (user.id, 1 if user.is_admin else 0)).fetchall()
+        for row in rows:
+            try:
+                _, dek = _load(c, user, conn, row["id"], deleted=True)
+                doc = _serialize(conn, row, dek, user, cats=cats, types=types)
+            except (crypto.DecryptionError, HTTPException):
+                continue
+            deleted = datetime.strptime(row["deleted_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+            doc["deleted_at"] = row["deleted_at"]
+            doc["deleted_by"] = row["deleted_by_name"]
+            doc["purge_at"] = (deleted + keep).strftime("%Y-%m-%dT%H:%M:%SZ")
+            out.append(doc)
+    return {"docs": out, "keep_days": trash_mod.KEEP_DAYS}
 
 
 @router.get("/trends")
@@ -580,7 +615,7 @@ def get_doc(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = Depen
 def get_page(doc_id: str, page_no: int, thumb: bool = False, c: AppContext = Depends(ctx),
              user: CurrentUser = Depends(current_user)):
     with c.db.connect() as conn:
-        _, dek = _load(c, user, conn, doc_id)
+        _, dek = _load(c, user, conn, doc_id, deleted=None)
         page = conn.execute(
             "SELECT mime, has_thumb FROM document_pages WHERE document_id=? AND page_no=?", (doc_id, page_no)
         ).fetchone()
@@ -684,9 +719,32 @@ def rerun_ocr(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = Dep
 
 @router.delete("/{doc_id}")
 def delete_doc(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
+    """Verschiebt in den Papierkorb (KEEP_DAYS Tage wiederherstellbar)."""
     with c.db.transaction() as conn:
         row, _ = _load(c, user, conn, doc_id)
-        if row["owner_id"] != user.id and not user.is_admin:
+        if not _may_delete(user, row):
+            raise HTTPException(403, "Nur der Besitzer oder ein Admin kann löschen")
+        conn.execute("UPDATE documents SET deleted_at=strftime('%Y-%m-%dT%H:%M:%SZ','now'), deleted_by=? WHERE id=?",
+                     (user.id, doc_id))
+    return {"ok": True, "trash": True}
+
+
+@router.post("/{doc_id}/restore")
+def restore_doc(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
+    with c.db.transaction() as conn:
+        row, _ = _load(c, user, conn, doc_id, deleted=True)
+        if not _may_delete(user, row):
+            raise HTTPException(403, "Nur der Besitzer oder ein Admin kann wiederherstellen")
+        conn.execute("UPDATE documents SET deleted_at=NULL, deleted_by=NULL WHERE id=?", (doc_id,))
+    return {"ok": True}
+
+
+@router.delete("/{doc_id}/purge")
+def purge_doc(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
+    """Endgültig löschen (nur aus dem Papierkorb)."""
+    with c.db.transaction() as conn:
+        row, _ = _load(c, user, conn, doc_id, deleted=True)
+        if not _may_delete(user, row):
             raise HTTPException(403, "Nur der Besitzer oder ein Admin kann löschen")
         conn.execute("DELETE FROM documents WHERE id=?", (doc_id,))
     c.files.delete_document(doc_id)

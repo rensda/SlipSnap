@@ -302,6 +302,7 @@ async function route() {
   if (hash.split("?")[0] === "/trends") return viewTrends(new URLSearchParams(hash.split("?")[1] || ""));
   if (hash === "/kategorien") return viewCategories();
   if (hash === "/arten") return viewDocTypes();
+  if (hash === "/papierkorb") return viewTrash();
   if (hash === "/einstellungen") return viewSettings();
   if (hash === "/benutzer") return viewUsers();
   if (hash === "/passkeys") return viewPasskeys();
@@ -631,6 +632,34 @@ async function viewCategories() {
 }
 
 // ---------------------------------------------------------------- Arten verwalten
+async function viewTrash() {
+  setTabs("settings");
+  const { docs, keep_days } = await api("/api/docs/trash");
+  const daysLeft = (d) => Math.max(0, Math.ceil((new Date(d.purge_at) - Date.now()) / 86400000));
+  render(`<div class="navbar"><div class="row"><a class="navbtn" href="#/einstellungen">${icon("back")} Einstellungen</a><div class="title-inline">Papierkorb</div></div></div><main>
+    ${docs.length ? `<div class="section-title"></div><div class="group">${docs.map((d) => `
+      <button class="cell doc-cell indent" data-id="${d.id}">${thumbHtml(d)}
+        <div class="grow"><div class="row-between"><span class="title ellipsis">${esc(docTitle(d))}</span><span class="amount">${fmtAmount(d.meta.amount, d.meta.currency)}</span></div>
+        <div class="meta">${d.visibility === "private" ? icon("lock") : icon("people")}<span class="ellipsis">${daysLeft(d) === 1 ? "noch 1 Tag" : `noch ${daysLeft(d)} Tage`}${d.deleted_by ? ` · gelöscht von ${esc(d.deleted_by)}` : ""}</span></div></div></button>`).join("")}</div>`
+      : `<div class="empty">${icon("trash")}<div>Der Papierkorb ist leer.</div></div>`}
+    <div class="section-foot">Gelöschte Dokumente werden nach ${keep_days} Tagen endgültig entfernt. Du siehst deine eigenen${state.user.is_admin ? " und als Admin alle Dokumente „für alle“" : ""}.</div></main>`);
+  $$("[data-id]").forEach((b) => (b.onclick = () => {
+    const d = docs.find((x) => x.id === b.dataset.id);
+    openSheet(`<main><p></p><div class="group"><div class="cell sub">${esc(docTitle(d))}</div>
+        <button class="cell action" id="rs">Wiederherstellen</button><button class="cell destructive" id="pg">Endgültig löschen</button></div>
+        <p></p><div class="group"><button class="cell action" data-close>Abbrechen</button></div></main>`, (el, close) => {
+      $("#rs", el).onclick = (e) => busy(e.currentTarget, async () => {
+        await api(`/api/docs/${d.id}/restore`, { method: "POST" }); state.docs = null; close(); toast("Wiederhergestellt"); viewTrash();
+      });
+      const pg = $("#pg", el);
+      pg.onclick = () => {
+        if (pg.dataset.confirm !== "1") { pg.dataset.confirm = "1"; pg.textContent = "Wirklich endgültig löschen?"; return; }
+        busy(pg, async () => { await api(`/api/docs/${d.id}/purge`, { method: "DELETE" }); close(); toast("Endgültig gelöscht"); viewTrash(); });
+      };
+    });
+  }));
+}
+
 async function viewDocTypes() {
   setTabs("settings");
   const { types } = await api("/api/doctypes");
@@ -768,9 +797,9 @@ async function viewDoc(id) {
     viewDoc._t = setTimeout(poll, 3000);
   }
   const del = $("#del");
-  if (del) del.onclick = () => openSheet(`<main><p></p><div class="group"><div class="cell sub">Das Dokument wird endgültig gelöscht.</div>
+  if (del) del.onclick = () => openSheet(`<main><p></p><div class="group"><div class="cell sub">Das Dokument kommt in den Papierkorb und kann 30 Tage lang wiederhergestellt werden.</div>
       <button class="cell destructive" id="really">Löschen</button></div><p></p><div class="group"><button class="cell action" data-close>Abbrechen</button></div></main>`,
-    (el, close) => { $("#really", el).onclick = async () => { try { await api(`/api/docs/${id}`, { method: "DELETE" }); close(); toast("Gelöscht"); location.hash = "#/"; } catch (err) { toast(err.message); } }; });
+    (el, close) => { $("#really", el).onclick = async () => { try { await api(`/api/docs/${id}`, { method: "DELETE" }); close(); state.docs = null; toast("In den Papierkorb verschoben"); location.hash = "#/"; } catch (err) { toast(err.message); } }; });
   // Seiten laden
   const pages = $$("#pages .page");
   d.pages.forEach(async (p, i) => {
@@ -951,7 +980,8 @@ function viewSettings() {
       <a class="cell indent" href="#/teilen"><span class="badge-ico bg-green">${icon("share")}</span><span class="grow">Vom iPhone teilen</span>${icon("chev", "chev")}</a></div>
     <div class="section-title">Ordnung</div><div class="group">
       <a class="cell indent" href="#/kategorien"><span class="badge-ico bg-orange">${icon("folderTag")}</span><span class="grow">Kategorien</span>${icon("chev", "chev")}</a>
-      <a class="cell indent" href="#/arten"><span class="badge-ico bg-indigo">${icon("doc")}</span><span class="grow">Arten</span>${icon("chev", "chev")}</a></div>
+      <a class="cell indent" href="#/arten"><span class="badge-ico bg-indigo">${icon("doc")}</span><span class="grow">Arten</span>${icon("chev", "chev")}</a>
+      <a class="cell indent" href="#/papierkorb"><span class="badge-ico bg-gray">${icon("trash")}</span><span class="grow">Papierkorb</span>${icon("chev", "chev")}</a></div>
     ${u.is_admin ? `<div class="section-title">Verwaltung</div><div class="group">
       <a class="cell indent" href="#/benutzer"><span class="badge-ico bg-orange">${icon("people")}</span><span class="grow">Benutzer</span>${icon("chev", "chev")}</a>
       <a class="cell indent" href="#/backup"><span class="badge-ico bg-blue">${icon("cloud")}</span><span class="grow">Backup</span>${icon("chev", "chev")}</a>
