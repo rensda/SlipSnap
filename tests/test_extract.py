@@ -41,7 +41,7 @@ def test_invoice():
 
 def test_nothing_found():
     r = extract.extract("")
-    assert r == {"merchant": None, "date": None, "amount": None, "currency": None, "doc_type": None}
+    assert r == {"merchant": None, "date": None, "amount": None, "currency": None, "doc_type": None, "items": []}
 
 
 def test_amount_fallback_euro():
@@ -105,3 +105,49 @@ def test_merchant_from_subdomain_and_not_currency_header():
     text = "EUR\nKassier 123456 Kassa 001\nTANN R.HUFTSTEAK 15,00\nhttps://rksv.spar.at/Beispiel_01"
     assert find_merchant(text) == "SPAR"
     assert find_merchant("EUR\nTischlerei Huber\n") == "Tischlerei Huber"
+
+
+SPAR = """EUROSPAR
+Erika Muster Str 2
+UID ATU12345678
+Milch Vollmilch 1L 1,49 A
+2 x 0,99
+Semmel 1,98 A
+Bananen
+0,812 kg x 1,99 1,62
+3 Stk x 0,50 1,50
+Joghurt 1,50 B
+Rabatt -0,50 A
+Pfand 0,25 C
+ZWISCHENSUMME 6,34
+SUMME EUR 6,34
+BAR 10,00
+RÜCKGELD 3,87
+MwSt 20% 0,80
+"""
+
+
+def test_items():
+    items = extract.find_items(SPAR)
+    assert [(i["name"], i["qty"], i["price"]) for i in items] == [
+        ("Milch Vollmilch 1L", 1, "1.49"), ("Semmel", 2, "1.98"), ("Bananen", 0.812, "1.62"),
+        ("Joghurt", 3, "1.50"), ("Rabatt", 1, "-0.50"), ("Pfand", 1, "0.25"),
+    ]
+    assert sum(extract.Decimal(i["price"]) for i in items) == extract.Decimal("6.34")
+    assert [i["name"] for i in extract.find_items(BILLA)] == ["Milch", "Brot", "Kaffee"]
+    assert extract.extract(BILLA)["items"][0] == {"name": "Milch", "qty": 1.0, "price": "1.29"}
+    assert extract.extract(RECHNUNG)["items"] == []
+
+
+def test_product_stats():
+    from app.routes_docs import _products
+    docs = [
+        {"created_at": "2026-12-01T00:00:00Z", "meta": {"doc_date": "2026-12-01", "items": [
+            {"name": "Milch", "qty": 1, "price": "1.29"}, {"name": "Rabatt", "qty": 1, "price": "-0.50"}]}},
+        {"created_at": "2026-12-05T00:00:00Z", "meta": {"doc_date": "2026-12-05", "items": [
+            {"name": "milch ", "qty": 2, "price": "2.98"}, {"name": "Brot", "qty": 1, "price": "2.49"}]}},
+    ]
+    assert _products(docs) == [
+        {"name": "Milch", "count": 2, "total": "4.27", "last_price": "1.49"},
+        {"name": "Brot", "count": 1, "total": "2.49", "last_price": "2.49"},
+    ]

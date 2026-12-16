@@ -323,6 +323,7 @@ def overview(owner: int | None = None, c: AppContext = Depends(ctx), user: Curre
         for t in d["meta"].get("tags") or []:
             by_tag.setdefault(t, []).append(d)
     return {
+        "products": _products(docs),
         "years": [
             {"year": y, "count": sum(len(v) for v in months.values()), "total": _total([x for v in months.values() for x in v]),
              "months": [{"month": m, "count": len(v), "total": _total(v)} for m, v in sorted(months.items(), reverse=True)]}
@@ -339,6 +340,30 @@ def overview(owner: int | None = None, c: AppContext = Depends(ctx), user: Curre
         "owners": owners,
         "owner": owner,
     }
+
+
+def _products(docs: list[dict], limit: int = 15) -> list[dict]:
+    """Einzelposten der Kassenbons zusammengefasst: wie oft gekauft, wie viel ausgegeben."""
+    agg: dict[str, dict] = {}
+    for d in docs:
+        for it in d["meta"].get("items") or []:
+            try:
+                price = Decimal(it["price"])
+            except (KeyError, InvalidOperation, TypeError):
+                continue
+            if price <= 0:
+                continue  # Rabatte, Pfandrückgabe
+            key = re.sub(r"\s+", " ", str(it.get("name", ""))).strip().lower()
+            if not key:
+                continue
+            p = agg.setdefault(key, {"name": it["name"], "count": 0, "total": Decimal(0), "last": None, "_day": ""})
+            p["count"] += 1
+            p["total"] += price
+            day = doc_day(d)
+            if day >= p["_day"]:
+                p["_day"], p["last"] = day, f"{price / Decimal(str(it.get('qty') or 1)):.2f}"
+    top = sorted(agg.values(), key=lambda p: (-p["total"], p["name"].lower()))[:limit]
+    return [{"name": p["name"], "count": p["count"], "total": f"{p['total']:.2f}", "last_price": p["last"]} for p in top]
 
 
 @router.post("")
