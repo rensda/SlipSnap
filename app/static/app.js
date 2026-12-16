@@ -870,7 +870,8 @@ function userSheet(u) {
   openSheet(`${sheetNav(u.display_name, "Fertig")}<main>
     <div class="section-title"></div><div class="group">
       <div class="cell"><span class="grow">Benutzername</span><span class="value">${esc(u.username)}</span></div>
-      <div class="cell"><span class="grow">Passkeys</span><span class="value">${u.passkeys}</span></div>
+      ${u.status === "invited" ? `<div class="cell"><span class="grow">Passkeys</span><span class="value">${u.passkeys}</span></div>`
+        : `<button class="cell" id="pks"><span class="grow">Passkeys</span><span class="value">${u.passkeys}</span>${icon("chev", "chev")}</button>`}
       <div class="cell"><span class="grow">Administrator</span><label class="switch"><input type="checkbox" id="adm" ${u.is_admin ? "checked" : ""}><span></span></label></div>
     </div>
     ${u.status === "invited" ? `<div class="section-title"></div><div class="group"><button class="cell action" id="inv">Neuen Einladungslink erstellen</button></div>` : ""}
@@ -879,6 +880,7 @@ function userSheet(u) {
     <div class="section-foot">Beim Löschen werden die privaten Dokumente dieses Benutzers endgültig gelöscht. Dokumente „für alle“ bleiben erhalten und gehören dann dir.</div>` : ""}
     </main>`, (el, close) => {
     $("#adm", el).onchange = async (e) => { try { await api(`/api/users/${u.id}`, { method: "PATCH", json: { is_admin: e.target.checked } }); viewUsers(); } catch (err) { e.target.checked = !e.target.checked; toast(err.message); } };
+    const pks = $("#pks", el); if (pks) pks.onclick = () => { close(); userPasskeysSheet(u); };
     const inv = $("#inv", el); if (inv) inv.onclick = async () => { try { const r = await api(`/api/users/${u.id}/invite`, { method: "POST" }); close(); inviteSheet(r.invite_url, r.invite_days); } catch (e) { toast(e.message); } };
     const dis = $("#dis", el); if (dis) dis.onclick = async () => { try { await api(`/api/users/${u.id}`, { method: "PATCH", json: { disabled: u.status !== "disabled" } }); close(); viewUsers(); } catch (e) { toast(e.message); } };
     const del = $("#del", el); if (del) del.onclick = async () => {
@@ -888,6 +890,34 @@ function userSheet(u) {
   });
 }
 
+
+async function userPasskeysSheet(u) {
+  const me = u.id === state.user.id;
+  let data;
+  try { data = await api(`/api/users/${u.id}/passkeys`); } catch (e) { toast(e.message); return; }
+  const n = data.passkeys.length;
+  const foot = me
+    ? "Deinen letzten Passkey kannst du hier nicht entfernen."
+    : `Entfernte Passkeys funktionieren sofort nicht mehr, ${esc(u.display_name)} wird auf allen Geräten abgemeldet. Private Dokumente bleiben verschlüsselt erhalten – auch du kannst sie nicht öffnen. `
+      + (data.has_recovery
+        ? `Ohne Passkey meldet sich ${esc(u.display_name)} mit dem Wiederherstellungsschlüssel an und legt einen neuen Passkey an.`
+        : `Achtung: ${esc(u.display_name)} hat keinen Wiederherstellungsschlüssel. Ohne Passkey sind die privaten Dokumente nicht mehr erreichbar.`);
+  openSheet(`${sheetNav(`Passkeys von ${u.display_name}`, "Fertig")}<main>
+    <div class="section-title"></div><div class="group">${n ? data.passkeys.map((p) => `
+      <div class="cell"><div class="grow"><div>${esc(p.name)}</div><div class="sub">Erstellt ${esc(fmtDate(p.created_at))}${p.last_used_at ? ` · zuletzt ${esc(fmtDate(p.last_used_at))}` : ""}</div></div>
+      ${me && n <= 1 ? "" : `<button class="navbtn right destructive-text" data-del="${esc(p.id)}">Entfernen</button>`}</div>`).join("")
+      : `<div class="cell sub">Keine Passkeys</div>`}</div>
+    <div class="section-foot">${foot}</div></main>`, (el, close) => {
+    $$("[data-del]", el).forEach((b) => (b.onclick = async () => {
+      if (b.dataset.confirm !== "1") { b.dataset.confirm = "1"; b.textContent = "Wirklich?"; return; }
+      try {
+        const r = await api(`/api/users/${u.id}/passkeys/${b.dataset.del}`, { method: "DELETE" });
+        toast(r.remaining ? "Passkey entfernt" : `Letzter Passkey von ${u.display_name} entfernt`);
+        close(); userPasskeysSheet({ ...u, passkeys: r.remaining }); viewUsers();
+      } catch (e) { toast(e.message); }
+    }));
+  });
+}
 
 // ---------------------------------------------------------------- Dateien teilen / herunterladen
 // Als Home-Bildschirm-App gibt es keine Zurück-Taste: Downloads dürfen die App nicht verlassen.
