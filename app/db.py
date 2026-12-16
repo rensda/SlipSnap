@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import shutil
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from importlib import resources
@@ -12,6 +13,13 @@ from typing import Iterator
 import sqlcipher3
 
 from . import crypto
+
+
+# SQLCipher: Öffnen und Schließen von Verbindungen nie gleichzeitig. Auf dem Unraid-Server
+# blieben ein close() und ein connect() aus zwei Threads gegenseitig hängen (alle Threads in
+# futex_wait, Python-Stacks in Database._connect bzw. connection.close). Die eigentlichen
+# Abfragen laufen weiter parallel – nur Auf- und Abbau der Verbindung ist serialisiert.
+_OPEN_CLOSE = threading.Lock()
 
 
 def _migrations() -> list[tuple[int, str]]:
@@ -30,12 +38,22 @@ class Database:
         self._key_hex = crypto.hkdf(master_key, "slipsnap/sqlcipher").hex()
 
     def _connect(self):
-        conn = sqlcipher3.connect(str(self.path), timeout=30, isolation_level=None)
-        conn.execute(f"PRAGMA key = \"x'{self._key_hex}'\"")
-        conn.row_factory = sqlcipher3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
-        conn.execute("PRAGMA journal_mode = WAL")
+        with _OPEN_CLOSE:
+            conn = sqlcipher3.connect(str(self.path), timeout=30, isolation_level=None)
+            try:
+                conn.execute(f"PRAGMA key = \"x'{self._key_hex}'\"")
+                conn.row_factory = sqlcipher3.Row
+                conn.execute("PRAGMA foreign_keys = ON")
+                conn.execute("PRAGMA journal_mode = WAL")
+            except BaseException:
+                conn.close()
+                raise
         return conn
+
+    @staticmethod
+    def _close(conn) -> None:
+        with _OPEN_CLOSE:
+            conn.close()
 
     @contextmanager
     def connect(self) -> Iterator["sqlcipher3.Connection"]:
@@ -43,7 +61,7 @@ class Database:
         try:
             yield conn
         finally:
-            conn.close()
+            self._close(conn)
 
     @contextmanager
     def transaction(self):

@@ -1,7 +1,9 @@
 """Startpunkt im Container: HTTPS mit dem eingebundenen Zertifikat."""
 from __future__ import annotations
 
+import faulthandler
 import os
+import signal
 import shutil
 import sys
 import tempfile
@@ -54,6 +56,8 @@ def drop_privileges(cert: Path | None, key: Path | None) -> tuple[Path | None, P
 
 def main() -> None:
     os.umask(0o077)
+    # Diagnose: `docker kill -s USR1 SlipSnap` schreibt die Stacks aller Threads ins Log
+    faulthandler.register(signal.SIGUSR1, all_threads=True)
     cert = Path(os.environ.get("SLIPSNAP_TLS_CERT", "/certs/fullchain.pem"))
     key = Path(os.environ.get("SLIPSNAP_TLS_KEY", "/certs/privkey.pem"))
     port = int(os.environ.get("SLIPSNAP_PORT", "8443"))
