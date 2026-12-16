@@ -7,6 +7,7 @@ Zugangsdaten liegen verschlüsselt im SettingsStore (Schlüssel ``target.<id>``)
 from __future__ import annotations
 
 import base64
+import errno
 import hashlib
 import io
 import os
@@ -371,13 +372,16 @@ class SmbTarget(Target):
     def upload(self, path: Path) -> None:
         def go(smb):
             tmp, final = self._unc(path.name + ".part"), self._unc(path.name)
-            with open(path, "rb") as src, smb.open_file(tmp, mode="wb") as dst:
-                shutil.copyfileobj(src, dst, 4 * 1024 * 1024)
             try:
-                smb.remove(final)
-            except FileNotFoundError:
-                pass
-            smb.rename(tmp, final)
+                with open(path, "rb") as src, smb.open_file(tmp, mode="wb") as dst:
+                    shutil.copyfileobj(src, dst, 4 * 1024 * 1024)
+                smb.replace(tmp, final)  # überschreibt, falls schon vorhanden
+            except Exception:
+                try:
+                    smb.remove(tmp)
+                except OSError:
+                    pass
+                raise
         self._with(go)
 
     def download(self, file_id: str, dest: Path) -> None:
@@ -396,9 +400,15 @@ class SmbTarget(Target):
         def go(smb):
             try:
                 smb.remove(self._unc(name))
-            except FileNotFoundError:
-                pass
+            except OSError as exc:
+                if not _missing(exc):
+                    raise
         self._with(go)
+
+
+def _missing(exc: OSError) -> bool:
+    """smbclient meldet „nicht gefunden“ als SMBOSError mit errno ENOENT, nicht als FileNotFoundError."""
+    return isinstance(exc, FileNotFoundError) or getattr(exc, "errno", None) == errno.ENOENT
 
 
 TARGETS = {t.id: t for t in (SmbTarget, SftpTarget, FolderTarget)}
