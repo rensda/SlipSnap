@@ -14,6 +14,7 @@ MAX_ANGLE = 10.0      # Grad
 STEP = 0.25
 MIN_ANGLE = 0.5
 MARGIN = 0.02
+MIN_SIDE = 400       # kleinere Bilder (Grafiken, Vorschauen) bleiben unverändert
 
 
 def _otsu(a: np.ndarray) -> int:
@@ -104,6 +105,8 @@ def _angle(gray: np.ndarray) -> float:
 
 def tidy(img: Image.Image) -> Image.Image:
     """Begradigt und schneidet zu, wenn sicher erkennbar; sonst unverändert."""
+    if min(img.size) < MIN_SIDE:
+        return img
     small = img.convert("L")
     small.thumbnail((WORK, WORK))
     scale = img.width / small.width

@@ -41,3 +41,9 @@ def test_upload_is_tidied():
     data, mime, thumb = normalize_upload(buf.getvalue(), "image/jpeg")
     img = Image.open(io.BytesIO(data))
     assert mime == "image/jpeg" and img.width < 700 and img.height < 1000
+
+
+def test_small_images_unchanged():
+    img = Image.new("RGB", (64, 48), "black")
+    img.paste((255, 255, 255), (10, 5, 40, 45))
+    assert tidy.tidy(img) is img
