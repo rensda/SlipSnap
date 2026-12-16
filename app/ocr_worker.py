@@ -11,7 +11,7 @@ import logging
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 
-from . import crypto, extract, ocr
+from . import crypto, extract, ocr, rksv
 
 log = logging.getLogger("slipsnap.ocr")
 
@@ -73,6 +73,11 @@ class OcrWorker:
 
         text = ocr.recognize(contents)
         found = extract.extract(text)
+        receipt = rksv.scan(contents)
+        if receipt:
+            # Der QR-Code der Registrierkasse ist exakter als die Texterkennung
+            found.update(date=receipt["date"], amount=receipt["amount"], currency="EUR",
+                         doc_type=found["doc_type"] or "Kassenbon")
 
         with c.db.transaction() as conn:
             row = conn.execute("SELECT meta FROM documents WHERE id=?", (doc_id,)).fetchone()
@@ -80,6 +85,8 @@ class OcrWorker:
                 return  # inzwischen gelöscht
             meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(doc_id, "meta")))
             meta["extracted"] = found
+            if receipt:
+                meta["rksv"] = receipt
             # Nur leere bzw. nicht vom Benutzer gesetzte Felder befüllen
             if not meta.get("title") and found["merchant"]:
                 meta["title"] = found["merchant"]

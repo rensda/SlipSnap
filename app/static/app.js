@@ -647,6 +647,7 @@ async function viewDoc(id) {
       <div class="cell stack"><label for="n" class="sub">Notizen</label><textarea id="n" placeholder="Optional">${esc(d.meta.notes)}</textarea></div>
     </div>
     ${suggestionsHtml(d)}
+    ${rksvHtml(d.meta.rksv)}
     <div class="section-title">Erkannter Text</div><div class="group">
       ${d.ocr_status === "pending" ? '<div class="cell sub"><span class="spinner dark"></span> Text wird erkannt…</div>'
         : d.ocr_status === "failed" ? '<div class="cell sub warn">Texterkennung fehlgeschlagen</div>'
@@ -747,6 +748,19 @@ function suggestionsHtml(d) {
   return `<div class="section-title">Erkannt</div><div class="group">${rows.map(([f, label, v, , shown]) => `
     <div class="cell"><span class="grow"><span class="sub">${label}</span><br>${esc(shown)}</span>
     <button class="navbtn right" data-apply="${f}" data-value="${esc(v)}">Übernehmen</button></div>`).join("")}</div>`;
+}
+
+// QR-Code der Registrierkasse (RKSV): exakte Werte vom Beleg
+function rksvHtml(r) {
+  if (!r) return "";
+  const t = r.datetime ? new Date(r.datetime).toLocaleTimeString("de-AT", { hour: "2-digit", minute: "2-digit" }) : "";
+  return `<div class="section-title">QR-Code der Registrierkasse</div><div class="group">
+    <div class="cell"><span class="grow">Datum, Uhrzeit</span><span class="value">${esc(fmtDate(r.date))}${t ? `, ${esc(t)}` : ""}</span></div>
+    <div class="cell"><span class="grow">Gesamt</span><span class="value">${fmtAmount(r.amount, "EUR")}</span></div>
+    ${Object.entries(r.vat || {}).map(([k, v]) => `<div class="cell indent"><span class="grow sub">MwSt-Satz ${esc(k)}</span><span class="value">${fmtAmount(v, "EUR")}</span></div>`).join("")}
+    <div class="cell"><span class="grow">Belegnummer</span><span class="value">${esc(r.receipt_no)}</span></div>
+    <div class="cell"><span class="grow">Kasse</span><span class="value ellipsis">${esc(r.cash_register)}</span></div></div>
+    <div class="section-foot">Datum und Betrag stammen aus dem QR-Code und sind genauer als die Texterkennung. Beträge sind brutto je Steuersatz.</div>`;
 }
 
 function typeOptions(types, current) {
