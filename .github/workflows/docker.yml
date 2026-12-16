@@ -41,6 +41,8 @@ jobs:
           load: true
           tags: slipsnap:scan
           cache-from: type=gha
+      - name: Python-Pakete im Image auflisten
+        run: docker run --rm --entrypoint sh slipsnap:scan -c 'find / -xdev \( -name "urllib3*" -o -name "msgpack*" -o -name "setuptools*" \) 2>/dev/null' || true
       # Auf Commit festgelegt (v0.35.0) – Tags dieser Action wurden im März 2026 kompromittiert
       - uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
         with:

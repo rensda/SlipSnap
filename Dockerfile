@@ -20,7 +20,10 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# pip und setuptools werden zur Laufzeit nicht gebraucht (weniger Angriffsfläche, keine veralteten Pakete im Image)
+RUN pip install --no-cache-dir -r requirements.txt \
+ && pip uninstall -y pip setuptools wheel \
+ && rm -rf /usr/local/lib/python3.13/ensurepip/_bundled
 COPY app ./app
 
 LABEL org.opencontainers.image.title="SlipSnap" \
