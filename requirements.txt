@@ -8,6 +8,7 @@ pillow==13.0.0
 sqlcipher3-wheels==0.5.7
 pypdf==7.4.0
 zxing-cpp==3.2.2
+numpy==2.5.5
 httpx==0.29.0
 paramiko==5.1.0
 smbprotocol==1.17.0

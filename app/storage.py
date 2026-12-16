@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import logging
 import os
 import shutil
 import subprocess
@@ -12,7 +13,9 @@ import warnings
 
 from PIL import Image, ImageOps
 
-from . import crypto
+from . import crypto, tidy
+
+log = logging.getLogger("slipsnap.storage")
 
 THUMB_SIZE = (480, 480)
 IMAGE_MIMES = {"image/jpeg", "image/png", "image/webp", "image/heic", "image/heif", "image/gif"}
@@ -101,6 +104,10 @@ def normalize_upload(data: bytes, mime: str) -> tuple[bytes, str, bytes | None]:
         img = ImageOps.exif_transpose(img)
     if img.mode not in ("RGB", "L"):
         img = img.convert("RGB")
+    try:
+        img = tidy.tidy(img)  # Bonfoto begradigen und zuschneiden, wenn eindeutig erkennbar
+    except Exception:  # noqa: BLE001 – im Zweifel das Foto unverändert lassen
+        log.exception("Begradigen fehlgeschlagen")
     if max(img.size) > STORE_MAX_SIDE:
         img.thumbnail((STORE_MAX_SIDE, STORE_MAX_SIDE), Image.LANCZOS)
     out = io.BytesIO()
