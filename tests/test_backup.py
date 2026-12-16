@@ -60,7 +60,8 @@ def test_backup_requires_admin_and_passphrase(family):
     assert admin.client.post("/api/backup/passphrase", json={"passphrase": "kurz"}).status_code == 422
     assert admin.client.post("/api/backup/passphrase", json={"passphrase": PASS}).status_code == 200
     st = admin.client.get("/api/backup/status").json()
-    assert st["passphrase_set"] and "key" not in json.dumps(st).replace("keep", "")
+    key = backup.backup_config(admin.client.app.state.ctx)["key"]
+    assert st["passphrase_set"] and key not in json.dumps(st) and '"key"' not in json.dumps(st)
 
 
 def test_backup_download_and_restore(app, settings, family):
@@ -214,7 +215,8 @@ def test_scheduler_tick(app, admin):
     c.backup.run = lambda targets=None: calls.append(1)
     admin.client.post("/api/backup/passphrase", json={"passphrase": PASS})
     assert not c.backup.tick(datetime(2026, 12, 16, 3, 5))  # ausgeschaltet
-    admin.client.post("/api/backup/schedule", json={"enabled": True, "hour": 3, "keep": 5})
+    r = admin.client.post("/api/backup/targets/server/schedule", json={"enabled": True, "hour": 3, "keep": 5})
+    assert r.status_code == 200, r.text
     assert not c.backup.tick(datetime(2026, 12, 16, 2, 59))
     assert c.backup.tick(datetime(2026, 12, 16, 3, 1))
     assert not c.backup.tick(datetime(2026, 12, 16, 3, 30))  # nur einmal am Tag
