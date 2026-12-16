@@ -66,10 +66,18 @@ def test_delete_user_keeps_shared_docs(family):
 
 
 def test_pdf_upload_and_rejects_garbage(admin):
-    pdf = b"%PDF-1.4\n%test\n"
+    import io
+
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (200, 300), "white").save(buf, "PDF")
     r = admin.client.post("/api/docs", data={"visibility": "private"},
-                          files=[("files", ("a.pdf", pdf, "application/pdf"))])
+                          files=[("files", ("a.pdf", buf.getvalue(), "application/pdf"))])
     assert r.status_code == 200 and r.json()["pages"][0]["mime"] == "application/pdf"
+    # kaputtes PDF lässt sich nicht auf Schadcode prüfen
+    r = admin.client.post("/api/docs", data={"visibility": "private"},
+                          files=[("files", ("a.pdf", b"%PDF-1.4\n%test\n", "application/pdf"))])
+    assert r.status_code == 415 and "geprüft" in r.json()["detail"]
     r = admin.client.post("/api/docs", data={"visibility": "private"},
                           files=[("files", ("a.txt", b"hallo", "text/plain"))])
     assert r.status_code == 415

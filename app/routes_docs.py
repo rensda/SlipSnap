@@ -22,7 +22,7 @@ from starlette.background import BackgroundTask
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from . import crypto, export, extract, ocr
-from . import audit, smart_search
+from . import audit, pdfsafe, smart_search, virusscan
 from . import trash as trash_mod
 from . import routes_doc_types as dt
 from .context import AppContext
@@ -506,7 +506,10 @@ async def create_doc(
         if len(data) > limit:
             raise HTTPException(413, f"Datei zu groß (max. {c.settings.max_upload_mb} MB)")
         raw.append((data, f.content_type or "", f.filename or ""))
-    pages = prepare_pages(raw)
+    removed: list[str] = []
+    pages = prepare_pages(raw, c, removed)
+    if removed:
+        notes = "\n".join(x for x in (notes.strip(), security_note(removed)) if x)
 
     if doc_type.strip():
         with c.db.connect() as conn:
@@ -549,22 +552,48 @@ async def inbox(request: Request, visibility: Literal["private", "shared"] = "sh
             raw.append((data, f.content_type or "", f.filename or ""))
     if not raw:
         raise HTTPException(400, "Keine Datei erhalten")
-    pages = prepare_pages(raw)
-    meta = _clean_meta({"tags": []})
+    removed: list[str] = []
+    pages = prepare_pages(raw, c, removed)
+    meta = _clean_meta({"tags": [], "notes": security_note(removed)})
     wrap_key = c.family_key if visibility == "shared" else user_key
     doc_id, _ = store_document(c, user_id, visibility, wrap_key, pages, meta, source="share")
     return {"ok": True, "id": doc_id, "message": "In SlipSnap gesichert"}
 
 
-def prepare_pages(raw: list[tuple[bytes, str, str]]) -> list:
-    """(Daten, MIME, Dateiname) → normalisierte Seiten mit Prüfsumme des Originals."""
+def prepare_pages(raw: list[tuple[bytes, str, str]], c: AppContext | None = None,
+                  removed: list[str] | None = None) -> list:
+    """(Daten, MIME, Dateiname) → geprüfte, normalisierte Seiten mit Prüfsumme des Originals.
+
+    Sicherheit (nur hier, also nur beim Erfassen und Importieren):
+    - Virenscan aller Dateien, wenn eingerichtet (422 bei Fund, 503 wenn der Dienst fehlt)
+    - PDFs werden entschärft; was entfernt wurde, landet in `removed`
+    """
+    if c is not None:
+        try:
+            c.virus.check(raw)
+        except virusscan.Infected as exc:
+            raise HTTPException(422, f"{exc} – nicht gespeichert") from exc
+        except virusscan.Unavailable as exc:
+            raise HTTPException(503, str(exc)) from exc
     pages = []
     for data, mime, name in raw:
+        content = data
+        if data[:5] == b"%PDF-":
+            try:
+                content, found = pdfsafe.sanitize(data)
+            except pdfsafe.Unreadable as exc:
+                raise HTTPException(415, f"{exc}, kann nicht auf Schadcode geprüft werden") from exc
+            if removed is not None:
+                removed.extend(f for f in found if f not in removed)
         try:
-            pages.append((normalize_upload(data, mime), name, hashlib.sha256(data).hexdigest()))
+            pages.append((normalize_upload(content, mime), name, hashlib.sha256(data).hexdigest()))
         except UnsupportedFile as exc:
             raise HTTPException(415, str(exc)) from exc
     return pages
+
+
+def security_note(removed: list[str]) -> str:
+    return f"Sicherheit: aus dem PDF entfernt: {', '.join(removed)}" if removed else ""
 
 
 def store_document(c: AppContext, owner_id: int, visibility: str, wrap_key: bytes, pages: list, meta: dict,
