@@ -1,10 +1,11 @@
 """FastAPI-Anwendung."""
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import (routes_admin, routes_audit, routes_auth, routes_backup, routes_categories, routes_doc_types,
@@ -43,6 +44,10 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
         if request.url.path.startswith("/api/") and "Cache-Control" not in response.headers:
             response.headers["Cache-Control"] = "no-store"
+        # App-Dateien immer beim Server nachfragen (ETag), damit Handys nach einem Update
+        # nicht die alte Version aus dem Browser-Cache weiterverwenden
+        if request.url.path.startswith("/static/") and "Cache-Control" not in response.headers:
+            response.headers["Cache-Control"] = "no-cache"
         return response
 
     app.include_router(routes_auth.router)
@@ -76,8 +81,14 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
+    # index.html mit Versions-Kennung an app.js/styles.css: jede neue Version hat eine neue URL
+    build = hashlib.sha256(b"".join((STATIC / f).read_bytes() for f in ("app.js", "styles.css"))).hexdigest()[:12]
+    index_html = (STATIC / "index.html").read_text(encoding="utf-8") \
+        .replace('/static/styles.css"', f'/static/styles.css?v={build}"') \
+        .replace('/static/app.js"', f'/static/app.js?v={build}"')
+
     @app.get("/", include_in_schema=False)
     def index():
-        return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+        return HTMLResponse(index_html, headers={"Cache-Control": "no-cache"})
 
     return app
