@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
-from . import crypto, export, ocr
+from . import crypto, export, extract, ocr
 from . import audit, smart_search
 from . import trash as trash_mod
 from . import routes_doc_types as dt
@@ -67,6 +67,8 @@ def _serialize(conn, row, dek: bytes, user: CurrentUser, with_text: bool = False
                types: dict | None = None) -> dict:
     meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(row["id"], "meta")))
     meta.pop("doc_type_auto", None)
+    if meta.get("items"):  # ältere Erkennung hielt „alter Preis: …“ für einen Artikel
+        meta["items"] = [it for it in meta["items"] if extract.is_item_name(str(it.get("name", "")))]
     meta.pop("category_auto", None)
     if cats is None:
         cats = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, color FROM categories")}
