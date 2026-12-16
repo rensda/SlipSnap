@@ -9,3 +9,5 @@ pillow-heif==1.9.0
 sqlcipher3-wheels==0.5.7
 pypdf==7.4.0
 httpx==0.29.0
+paramiko==5.1.0
+smbprotocol==1.17.0

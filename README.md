@@ -56,7 +56,9 @@ Einstellungen → Backup (nur Administratoren).
 * **Verschlüsselung:** Jedes Backup ist mit einer eigenen Backup-Passphrase verschlüsselt (Argon2id + AES-256-GCM, in Blöcken authentifiziert). Ohne Passphrase ist ein Backup nicht lesbar.
 * **Inhalt:** Datenbank, alle verschlüsselten Dateien und der Master-Schlüssel. Dokumente „nur für mich“ bleiben auch im Backup zusätzlich mit dem persönlichen Schlüssel verschlüsselt; sie sind nach dem Wiederherstellen nur mit dem eigenen Passkey bzw. Wiederherstellungsschlüssel lesbar.
 * **iCloud Drive:** Apple bietet keine Schnittstelle für Server. „Backup herunterladen“ am iPhone und in der Dateien-App unter iCloud Drive sichern. Zum Wiederherstellen die Datei wieder auswählen.
-* **OneDrive / Google Drive:** Einmal einrichten (siehe unten), dann „Jetzt in die Cloud sichern“ oder täglich automatisch. Es werden nur die letzten *n* SlipSnap-Backups behalten.
+* **OneDrive / Google Drive:** Einmal einrichten (siehe unten), dann „Jetzt zu allen Zielen sichern“ oder nach Zeitplan.
+* **Im Heimnetz (SMB, SFTP, NFS):** siehe „Backup ins Heimnetz“ unten.
+* **Zeitplan und Aufbewahrung pro Ziel:** täglich, wöchentlich (Wochentag) oder monatlich (Tag 1–28) zu einer Uhrzeit; dazu, wie viele SlipSnap-Backups am Ziel bleiben. Ältere werden nach jedem Lauf gelöscht, andere Dateien nie. „Kopie im Datenordner“ (`/data/backups/auto`) hat einen eigenen Zeitplan. Ein früher eingestellter täglicher Zeitplan gilt weiter, bis er pro Ziel geändert wird.
 * **Wiederherstellen:** Ersetzt alle Daten. Der alte Stand wird vorher nach `/data/backups/pre-restore-<Zeit>` verschoben, der alte Schlüssel nach `/keys/master.key.pre-restore-<Zeit>`. Auf einer frischen Installation gibt es auf dem Einrichtungsbildschirm „Stattdessen ein Backup wiederherstellen“.
 
 Die Weiterleitungs-URI wird in der App angezeigt, z. B. `https://belege.example.com:8443/api/backup/oauth/callback`. Der Rückruf läuft über den Browser – der Server muss dafür nicht aus dem Internet erreichbar sein.
@@ -77,6 +79,15 @@ Die Weiterleitungs-URI wird in der App angezeigt, z. B. `https://belege.example.
 3. **Veröffentlichungsstatus auf „In Produktion“ setzen.** Im Status „Testen“ laufen die Zugriffe nach 7 Tagen ab.
 4. „Anmeldedaten“ → OAuth-Client-ID, Typ **Webanwendung**, autorisierte Weiterleitungs-URI aus der App.
 5. Client-ID und Clientschlüssel in SlipSnap eintragen → „Mit Google Drive verbinden“. Backups landen im Ordner *SlipSnap Backups*.
+
+
+### Backup ins Heimnetz
+
+* **SMB (Windows/NAS):** Server, Freigabe, optional Unterordner, Benutzer und Passwort. SMB 2/3 mit NTLM.
+* **SFTP:** Server, Port, Benutzer und Passwort *oder* privater Schlüssel (Ed25519, ECDSA, RSA, ohne Passphrase). Der Host-Schlüssel wird beim ersten Verbinden gemerkt (TOFU) und in der App angezeigt; ändert er sich, bricht SlipSnap ab.
+* **Ordner / NFS:** SlipSnap verbindet sich nicht selbst mit NFS (dafür bräuchte der Container Root-Rechte). Stattdessen in Unraid die NFS-Freigabe einbinden (Plugin *Unassigned Devices* → „Add Remote SMB/NFS Share“, ergibt z. B. `/mnt/remotes/NAS_backup`), im Container-Template „Add another Path“ mit Container-Pfad `/backup` und diesem Host-Pfad anlegen, und in SlipSnap `/backup` eintragen. Der Ordner muss für Benutzer 99:100 beschreibbar sein.
+
+Nach dem Sichern der Einstellungen schreibt, liest und löscht SlipSnap eine Testdatei. Zugangsdaten liegen verschlüsselt in der Datenbank. Übertragen wird immer zuerst als `.part`-Datei, dann umbenannt.
 
 ## Texterkennung
 

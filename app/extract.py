@@ -27,6 +27,10 @@ ADDRESS = re.compile(
     r"|^\s*(a-|d-|at-|de-)?\d{4,5}\s+[a-zäöü]",
     re.I,
 )
+# Eigenmarken, die eindeutig auf eine Kette hinweisen (wenn das Logo nicht lesbar ist)
+HOUSE_BRANDS = [
+    (re.compile(r"\bS[- ]?BUDGET\b|\bSPAR ?(NATUR|BIO|PREMIUM|VITAL|VEGGIE|ENJOY)", re.I), "SPAR"),
+]
 WEB_DOMAIN = re.compile(r"(?:www\.|@|https?://)([a-z0-9äöü-]+)\.(?:at|de|com|eu|ch)\b", re.I)
 
 TOTAL_WORDS = re.compile(
@@ -123,21 +127,43 @@ def find_date(text: str) -> date | None:
     return (plain or [found[0][1]])[0]
 
 
+def known_merchant(lines: list[str]) -> str | None:
+    """Bekannte Kette in den Zeilen finden – auch wenn die Texterkennung beim Logo
+    Zeichen anhängt ("EUROSPARIQ"), Ziffern statt Buchstaben liest ("EUR0SPAR")
+    oder gesperrte Schrift trennt ("E U R O S P A R")."""
+    best = None
+    for i, line in enumerate(lines):
+        up = line.upper()
+        fixed = re.sub(r"(?<=[A-ZÄÖÜ])0|0(?=[A-ZÄÖÜ])", "O", up)
+        compact = re.sub(r"[\s.]", "", fixed)
+        for name in KNOWN_MERCHANTS:
+            n = re.escape(name.upper())
+            # kürzere Namen (BILLA, OBI, dm …) nur als ganzes Wort, lange dürfen bis zu 2 Zeichen Rest haben
+            tail = r"(?![A-ZÄÖÜ])" if len(name) < 7 else r"(?![A-ZÄÖÜ]{3})"
+            pat = r"(?<![A-ZÄÖÜ])" + n + tail
+            pos = re.search(pat, fixed)
+            if not pos and len(name) >= 5:
+                pos = re.search(pat, compact)
+            if pos:
+                key = (i, pos.start(), -len(name))
+                if best is None or key < best[0]:
+                    best = (key, name)
+    return best[1] if best else None
+
+
 def find_merchant(text: str) -> str | None:
     head = [l for l in text.splitlines() if l.strip()][:8]  # Händler steht oben
-    upper = "\n".join(head[:4]).upper()
-    best = None
-    for name in KNOWN_MERCHANTS:
-        pos = re.search(r"(?<![A-ZÄÖÜ])" + re.escape(name.upper()) + r"(?![A-ZÄÖÜ])", upper)
-        if pos and (best is None or pos.start() < best[0] or (pos.start() == best[0] and len(name) > len(best[1]))):
-            best = (pos.start(), name)
-    if best:
-        return best[1] if best[1] != "dm" else "dm"
+    found = known_merchant(head[:4])
+    if found:
+        return found
     # Logo oft nur als Bild: dann verrät die Web- oder Mail-Adresse den Händler (z. B. www.spar.at)
     domains = {d.lower() for d in WEB_DOMAIN.findall(text)}
     for name in KNOWN_MERCHANTS:
         slug = re.sub(r"[^a-z0-9]", "", name.lower().replace("ö", "oe").replace("ü", "ue").replace("ä", "ae"))
         if len(slug) >= 3 and slug in domains:
+            return name
+    for pattern, name in HOUSE_BRANDS:
+        if pattern.search(text):
             return name
     for line in head:
         clean = line.strip(" *-_=|.:")

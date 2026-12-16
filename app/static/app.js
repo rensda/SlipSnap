@@ -990,6 +990,74 @@ function viewRestoreFresh() {
   $("#go").onclick = () => restoreSheet({ fresh: true });
 }
 
+const LAN_HELP = {
+  smb: "Freigabe auf einem NAS oder Windows-PC. Der Benutzer braucht Schreibrechte. SlipSnap legt nur Dateien „SlipSnap-Backup-…“ an und löscht nur solche.",
+  sftp: "Ein SSH-Server, z. B. ein NAS. Anmeldung mit Passwort oder privatem Schlüssel (Ed25519, ECDSA oder RSA ohne Passphrase). Der Host-Schlüssel wird beim ersten Verbinden gemerkt.",
+  folder: "Für NFS: Die Freigabe in Unraid einbinden (Plugin „Unassigned Devices“) und im Container-Template als Pfad, z. B. /backup, zuordnen. Hier dann diesen Pfad eintragen.",
+};
+const WEEKDAYS = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"];
+
+function describeSchedule(s) {
+  if (!s || !s.enabled) return "Kein Zeitplan";
+  const h = `${String(s.hour).padStart(2, "0")}:00`;
+  const when = s.freq === "weekly" ? `jeden ${WEEKDAYS[s.weekday]}` : s.freq === "monthly" ? `am ${s.day}. jedes Monats` : "täglich";
+  return `${when} um ${h} · ${s.keep} behalten`;
+}
+
+function lanSetupSheet(pid, t, onDone) {
+  const val = (f) => (t.settings && t.settings[f.name] != null ? t.settings[f.name] : "");
+  const field = (f) => f.type === "textarea"
+    ? `<div class="cell stack"><label for="f-${f.name}" class="sub">${esc(f.label)}</label><textarea id="f-${f.name}" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="${esc(f.placeholder || "")}">${esc(val(f))}</textarea></div>`
+    : `<div class="cell"><label for="f-${f.name}">${esc(f.label)}</label><input id="f-${f.name}" ${f.type === "password" ? 'type="password"' : f.type === "number" ? 'inputmode="numeric"' : ""} autocomplete="off" autocapitalize="none" spellcheck="false"
+        placeholder="${esc(f.type === "password" && t.secrets_set && t.secrets_set[f.name] ? "unverändert" : ((f.placeholder || "") + (f.required ? "" : " (optional)")).trim())}" value="${f.type === "password" ? "" : esc(val(f))}"></div>`;
+  openSheet(`${sheetNav(`${t.name}`, "Abbrechen", '<button class="navbtn right" id="ok">Sichern</button>')}<main>
+    <p class="section-foot">${esc(LAN_HELP[pid] || "")}</p>
+    <div class="section-title">Verbindung</div><div class="group">${t.fields.map(field).join("")}</div>
+    <div class="section-foot">Zugangsdaten werden verschlüsselt auf deinem Server gespeichert. Nach dem Sichern prüft SlipSnap die Verbindung mit einer Testdatei.${t.host_key ? `<br>Gemerkter Host-Schlüssel: ${esc(t.host_key)}` : ""}</div></main>`, (el, close) => {
+    $("#ok", el).onclick = (e) => busy(e.currentTarget, async () => {
+      const body = {};
+      t.fields.forEach((f) => { body[f.name] = $(`#f-${f.name}`, el).value; });
+      await api(`/api/backup/targets/${pid}/settings`, { method: "POST", json: body });
+      close(); onDone();
+      try {
+        const r = await api(`/api/backup/targets/${pid}/test`, { method: "POST" });
+        toast(r.host_key ? `Verbindung OK · Host-Schlüssel ${r.host_key.slice(0, 20)}…` : "Verbindung OK");
+      } catch (err) { toast(err.message); }
+      onDone();
+    });
+  });
+}
+
+function scheduleSheet(pid, name, s, onDone) {
+  const opt = (v, label, cur) => `<option value="${v}" ${v === cur ? "selected" : ""}>${label}</option>`;
+  const hours = Array.from({ length: 24 }, (_, h) => opt(h, `${String(h).padStart(2, "0")}:00`, s.hour)).join("");
+  const days = Array.from({ length: 28 }, (_, i) => opt(i + 1, `${i + 1}.`, s.day)).join("");
+  const keeps = [1, 2, 3, 5, 7, 10, 14, 30, 60, 90, 365];
+  if (!keeps.includes(s.keep)) keeps.push(s.keep);
+  openSheet(`${sheetNav(`Zeitplan · ${name}`, "Abbrechen", '<button class="navbtn right" id="ok">Sichern</button>')}<main>
+    <div class="section-title"></div><div class="group">
+      <div class="cell"><span class="grow">Automatisch sichern</span><label class="switch"><input type="checkbox" id="sen" ${s.enabled ? "checked" : ""}><span></span></label></div>
+      <div class="cell"><label for="sf">Häufigkeit</label><select id="sf">${opt("daily", "Täglich", s.freq)}${opt("weekly", "Wöchentlich", s.freq)}${opt("monthly", "Monatlich", s.freq)}</select></div>
+      <div class="cell" id="rw"><label for="sw">Wochentag</label><select id="sw">${WEEKDAYS.map((d, i) => opt(i, d, s.weekday)).join("")}</select></div>
+      <div class="cell" id="rd"><label for="sd">Tag im Monat</label><select id="sd">${days}</select></div>
+      <div class="cell"><label for="sh">Uhrzeit</label><select id="sh">${hours}</select></div></div>
+    <div class="section-title">Aufbewahrung</div><div class="group">
+      <div class="cell"><label for="sk">Behalten</label><select id="sk">${keeps.sort((a, b) => a - b).map((k) => opt(k, String(k), s.keep)).join("")}</select><span class="value">Backups</span></div></div>
+    <div class="section-foot">Nach jedem Backup löscht SlipSnap an diesem Ziel die ältesten SlipSnap-Backups, bis nur noch so viele übrig sind. Andere Dateien bleiben unberührt.</div></main>`, (el, close) => {
+    const sync = () => {
+      $("#rw", el).style.display = $("#sf", el).value === "weekly" ? "" : "none";
+      $("#rd", el).style.display = $("#sf", el).value === "monthly" ? "" : "none";
+    };
+    $("#sf", el).onchange = sync; sync();
+    $("#ok", el).onclick = (e) => busy(e.currentTarget, async () => {
+      await api(`/api/backup/targets/${pid}/schedule`, { method: "POST", json: {
+        enabled: $("#sen", el).checked, freq: $("#sf", el).value, weekday: +$("#sw", el).value,
+        day: +$("#sd", el).value, hour: +$("#sh", el).value, keep: +$("#sk", el).value } });
+      close(); toast("Gespeichert"); onDone();
+    });
+  });
+}
+
 function targetSetupSheet(pid, t, redirect, onDone) {
   openSheet(`${sheetNav(`${t.name} einrichten`, "Abbrechen", '<button class="navbtn right" id="ok">Sichern</button>')}<main>
     <p class="section-foot">${TARGET_HELP[pid]}</p>
@@ -1026,14 +1094,21 @@ async function viewBackup(params) {
   }
   const st = await api("/api/backup/status");
   const last = st.last_run;
-  const hours = Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${h === st.schedule.hour ? "selected" : ""}>${String(h).padStart(2, "0")}:00</option>`).join("");
-  const keeps = [3, 5, 7, 10, 14, 30].map((k) => `<option value="${k}" ${k === st.schedule.keep ? "selected" : ""}>${k}</option>`).join("");
   const targetRow = ([pid, t]) => {
-    const status = t.connected ? `Verbunden${t.account ? ` · ${esc(t.account)}` : ""}` : t.configured ? "Nicht verbunden" : "Nicht eingerichtet";
+    const lan = t.kind === "lan";
+    const status = t.connected ? `${lan ? "Eingerichtet" : "Verbunden"}${t.account ? ` · ${esc(t.account)}` : ""}` : t.configured ? "Nicht verbunden" : "Nicht eingerichtet";
     const lastT = t.last ? (t.last.ok ? `Zuletzt ${esc(fmtDateTime(t.last.at))}` : `Fehler ${esc(fmtDateTime(t.last.at))}: ${esc(t.last.error)}`) : "";
-    return `<div class="cell indent"><span class="badge-ico ${t.connected ? "bg-blue" : "bg-gray"}">${icon("cloud")}</span>
-      <div class="grow"><div>${esc(t.name)}</div><div class="sub ${t.last && !t.last.ok ? "warn" : ""}">${status}${lastT ? ` · ${lastT}` : ""}</div></div></div>
-      ${t.connected ? `<button class="cell action" data-files="${pid}">Backups anzeigen / wiederherstellen</button>
+    const sched = t.connected ? `<div class="sub">${esc(describeSchedule(t.schedule))}</div>` : "";
+    return `<div class="cell indent"><span class="badge-ico ${t.connected ? "bg-blue" : "bg-gray"}">${icon(lan ? "folder" : "cloud")}</span>
+      <div class="grow"><div>${esc(t.name)}</div><div class="sub ${t.last && !t.last.ok ? "warn" : ""}">${status}${lastT ? ` · ${lastT}` : ""}</div>${sched}</div></div>
+      ${lan ? (t.connected ? `<button class="cell action" data-sched="${pid}">Zeitplan und Aufbewahrung…</button>
+        <button class="cell action" data-runone="${pid}">Jetzt hierhin sichern</button>
+        <button class="cell action" data-files="${pid}">Backups anzeigen / wiederherstellen</button>
+        <button class="cell action" data-lan="${pid}">Verbindung ändern…</button>
+        <button class="cell destructive" data-disc="${pid}">Entfernen</button>`
+        : `<button class="cell action" data-lan="${pid}">Einrichten</button>`)
+      : t.connected ? `<button class="cell action" data-sched="${pid}">Zeitplan und Aufbewahrung…</button>
+        <button class="cell action" data-files="${pid}">Backups anzeigen / wiederherstellen</button>
         <button class="cell destructive" data-disc="${pid}">Trennen</button>`
       : t.configured ? `<button class="cell action" data-conn="${pid}">Mit ${esc(t.name)} verbinden</button><button class="cell action" data-setup="${pid}">Zugangsdaten ändern</button>`
       : `<button class="cell action" data-setup="${pid}">Einrichten</button>`}`;
@@ -1046,14 +1121,15 @@ async function viewBackup(params) {
     ${st.passphrase_set ? `
     <div class="section-title">Jetzt sichern</div><div class="group">
       <a class="cell indent" href="/api/backup/download" data-file id="dl"><span class="badge-ico bg-gray">${icon("download")}</span><span class="grow">Backup herunterladen</span></a>
-      <button class="cell indent" id="run" ${Object.values(st.targets).some((t) => t.connected) ? "" : "disabled"}><span class="badge-ico bg-blue">${icon("cloud")}</span><span class="grow">${st.running ? "Backup läuft…" : "Jetzt in die Cloud sichern"}</span></button></div>
+      <button class="cell indent" id="run" ${Object.values(st.targets).some((t) => t.connected) ? "" : "disabled"}><span class="badge-ico bg-blue">${icon("cloud")}</span><span class="grow">${st.running ? "Backup läuft…" : "Jetzt zu allen Zielen sichern"}</span></button></div>
     <div class="section-foot">iCloud Drive: „Backup herunterladen“ und in der Dateien-App unter iCloud Drive sichern.${last ? ` Letztes Backup: ${esc(fmtDateTime(last.started))}${last.ok ? "" : ` – <span class="warn">${esc(last.error || "nicht alle Ziele erreicht")}</span>`}.` : ""}</div>
-    <div class="section-title">Cloud-Ziele</div><div class="group">${Object.entries(st.targets).map(targetRow).join("")}</div>
-    <div class="section-title">Automatisch</div><div class="group">
-      <div class="cell"><span class="grow">Tägliches Backup</span><label class="switch"><input type="checkbox" id="sen" ${st.schedule.enabled ? "checked" : ""}><span></span></label></div>
-      <div class="cell"><label for="sh">Uhrzeit</label><select id="sh">${hours}</select></div>
-      <div class="cell"><label for="sk">Behalten</label><select id="sk">${keeps}</select><span class="value">Backups</span></div></div>
-    <div class="section-foot">Sichert täglich in alle verbundenen Cloud-Ziele und löscht dort ältere SlipSnap-Backups. Auf dem Server bleiben die letzten 3.</div>` : ""}
+    <div class="section-title">Im Heimnetz</div><div class="group">${Object.entries(st.targets).filter(([, t]) => t.kind === "lan").map(targetRow).join("")}</div>
+    <div class="section-foot">SMB-Freigabe, SFTP-Server oder ein eingebundener Ordner (z. B. NFS über Unraid).</div>
+    <div class="section-title">Cloud</div><div class="group">${Object.entries(st.targets).filter(([, t]) => t.kind !== "lan").map(targetRow).join("")}</div>
+    <div class="section-title">Auf dem Server</div><div class="group">
+      <button class="cell indent" data-sched="server"><span class="badge-ico bg-gray">${icon("download")}</span>
+      <div class="grow"><div>Kopie im Datenordner</div><div class="sub">${esc(describeSchedule(st.server_schedule))}</div></div>${icon("chev", "chev")}</button></div>
+    <div class="section-foot">Jedes Ziel hat einen eigenen Zeitplan und eine eigene Aufbewahrung. Fällig gewordene Ziele werden gemeinsam in einem Lauf gesichert.</div>` : ""}
     <div class="section-title">Wiederherstellen</div><div class="group"><button class="cell action" id="rest">Aus Backup-Datei wiederherstellen…</button></div>
     </main>`);
   const reload = () => viewBackup();
@@ -1070,11 +1146,21 @@ async function viewBackup(params) {
     };
     setTimeout(poll, 1500);
   });
-  const saveSched = async () => {
-    try { await api("/api/backup/schedule", { method: "POST", json: { enabled: $("#sen").checked, hour: +$("#sh").value, keep: +$("#sk").value } }); toast("Gespeichert"); }
-    catch (e) { toast(e.message); }
-  };
-  ["#sen", "#sh", "#sk"].forEach((s) => { if ($(s)) $(s).onchange = saveSched; });
+  $$("[data-sched]").forEach((b) => (b.onclick = () => {
+    const pid = b.dataset.sched;
+    scheduleSheet(pid, pid === "server" ? "Server" : st.targets[pid].name, pid === "server" ? st.server_schedule : st.targets[pid].schedule, reload);
+  }));
+  $$("[data-lan]").forEach((b) => (b.onclick = () => lanSetupSheet(b.dataset.lan, st.targets[b.dataset.lan], reload)));
+  $$("[data-runone]").forEach((b) => (b.onclick = () => busy(b, async () => {
+    await api("/api/backup/run", { method: "POST", json: { target: b.dataset.runone } });
+    toast("Backup gestartet");
+    const poll = async () => {
+      if (location.hash !== "#/backup") return;
+      const s = await api("/api/backup/status");
+      if (s.running) setTimeout(poll, 2000); else { const r = s.targets[b.dataset.runone].last; toast(r && r.ok ? "Backup fertig" : `Fehler: ${r ? r.error : "unbekannt"}`); reload(); }
+    };
+    setTimeout(poll, 1500);
+  })));
   $$("[data-setup]").forEach((b) => (b.onclick = () => targetSetupSheet(b.dataset.setup, st.targets[b.dataset.setup], st.redirect_uri, reload)));
   $$("[data-conn]").forEach((b) => (b.onclick = () => busy(b, async () => {
     const { url } = await api(`/api/backup/targets/${b.dataset.conn}/connect`, { method: "POST" });

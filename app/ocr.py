@@ -64,9 +64,28 @@ def ocr_image(data: bytes) -> str:
         block = _tesseract(src, "6")
         tall = img.height > 1.6 * img.width
         a, b = _amount_count(auto), _amount_count(block)
-        if b > a or (b == a and tall):
-            return block
-        return auto
+        text = block if b > a or (b == a and tall) else auto
+        logo = _inverted_logo(img, Path(tmp), text)
+        return f"{logo}\n{text}" if logo else text
+
+
+def _inverted_logo(img: Image.Image, tmp: Path, text: str) -> str | None:
+    """Logos sind oft weiße Schrift auf schwarzem Balken, die Tesseract übersieht.
+    Fehlt oben eine bekannte Kette, wird der obere Teil invertiert noch einmal gelesen.
+    Übernommen wird nur ein bekannter Händlername, sonst nichts."""
+    from .extract import known_merchant
+
+    head = [l for l in text.splitlines() if l.strip()][:4]
+    if known_merchant(head):
+        return None
+    top = ImageOps.invert(img.crop((0, 0, img.width, max(1, int(img.height * 0.3)))))
+    src = tmp / "top.png"
+    top.save(src)
+    try:
+        found = _tesseract(src, "11")
+    except (subprocess.SubprocessError, OSError):
+        return None
+    return known_merchant([l for l in found.splitlines() if l.strip()])
 
 
 def pdf_text(data: bytes) -> str:
