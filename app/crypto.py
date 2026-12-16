@@ -74,6 +74,11 @@ def wrap_key_from_recovery(code: str, salt: bytes) -> bytes:
     return hkdf(normalize_recovery_code(code).encode(), "slipsnap/user-key-wrap/recovery", salt)
 
 
+def wrap_key_from_token(token: str, salt: bytes) -> bytes:
+    """Upload-Schlüssel (zufällig, 256 Bit) → Hüllschlüssel. Kein langsamer KDF nötig."""
+    return hkdf(token.encode(), "slipsnap/user-key-wrap/upload", salt)
+
+
 # --- Wiederherstellungsschlüssel ------------------------------------------
 
 def new_recovery_code() -> str:
