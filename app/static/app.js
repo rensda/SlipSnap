@@ -27,6 +27,10 @@ const ICONS = {
   filter: '<path d="M4 6h16M7 12h10M10 18h4"/>',
   tag: '<path d="M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9z"/><circle cx="8" cy="8" r="1.5"/>',
   folderTag: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M8 13h8"/>',
+  printer: '<path d="M7 9V3h10v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M7 14h10v7H7z"/>',
+  cloud: '<path d="M7 18a4.5 4.5 0 0 1-.6-9A6 6 0 0 1 18 9.5a4.2 4.2 0 0 1-.5 8.5z"/>',
+  download: '<path d="M12 3v12M8 11l4 4 4-4M5 21h14"/>',
+  archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
 };
 function icon(name, cls = "") {
@@ -285,6 +289,7 @@ async function route() {
   if (!state.user) {
     if (state.setupRequired) return viewSetup();
     if (hash === "/wiederherstellen") return viewRecover();
+    if (hash === "/backup-einspielen") return viewRestoreFresh();
     return viewLogin();
   }
   if (hash === "/" || hash === "") return viewDocs();
@@ -295,6 +300,7 @@ async function route() {
   if (hash === "/einstellungen") return viewSettings();
   if (hash === "/benutzer") return viewUsers();
   if (hash === "/passkeys") return viewPasskeys();
+  if (hash.split("?")[0] === "/backup" && state.user.is_admin) return viewBackup(new URLSearchParams(hash.split("?")[1] || ""));
   app.innerHTML = ""; location.hash = "#/";
 }
 window.addEventListener("hashchange", route);
@@ -321,7 +327,8 @@ function viewSetup() {
       <div class="cell"><label for="dn">Name</label><input id="dn" autocomplete="name" placeholder="Rene"></div>
       <div class="cell"><label for="un">Benutzername</label><input id="un" autocomplete="username" autocapitalize="none" placeholder="rene"></div>
     </div><div class="section-foot">Benutzername: Buchstaben, Ziffern, Punkt, Binde- oder Unterstrich.</div>
-    <div class="stack-gap"><p></p><button class="btn" id="go">${icon("key")} Passkey erstellen</button></div></main>`);
+    <div class="stack-gap"><p></p><button class="btn" id="go">${icon("key")} Passkey erstellen</button>
+    <a class="linkbtn" href="#/backup-einspielen">Stattdessen ein Backup wiederherstellen</a></div></main>`);
   $("#dn").oninput = () => { if (!$("#un").dataset.touched) $("#un").value = $("#dn").value.toLowerCase().replace(/[^a-z0-9._-]/g, ""); };
   $("#un").oninput = () => ($("#un").dataset.touched = "1");
   $("#go").onclick = (e) => busy(e.currentTarget, async () => {
@@ -394,12 +401,17 @@ async function viewDocs() {
   await loadDocs();
 }
 
+function docParams() {
+  const params = new URLSearchParams();
+  if (state.query.trim()) params.set("q", state.query.trim());
+  if (state.filter !== "all") params.set("visibility", state.filter);
+  for (const [k, v] of Object.entries(state.filters)) if (v !== "" && v != null) params.set(k, v);
+  return params;
+}
+
 async function loadDocs() {
   try {
-    const params = new URLSearchParams();
-    if (state.query.trim()) params.set("q", state.query.trim());
-    if (state.filter !== "all") params.set("visibility", state.filter);
-    for (const [k, v] of Object.entries(state.filters)) if (v !== "" && v != null) params.set(k === "category" ? "category" : k, v);
+    const params = docParams();
     const res = await api("/api/docs" + (params.toString() ? `?${params}` : ""));
     state.docs = res.documents; state.summary = res.summary;
   } catch (e) { toast(e.message); state.docs = []; }
@@ -428,7 +440,9 @@ function drawList() {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(d);
   }
-  const sum = state.summary ? `<div class="summary">${state.summary.count} ${state.summary.count === 1 ? "Dokument" : "Dokumente"}${Number(state.summary.total) ? ` · ${fmtAmount(state.summary.total, "EUR")}` : ""}</div>` : "";
+  const qs = docParams().toString();
+  const sum = state.summary ? `<div class="summary row-between"><span>${state.summary.count} ${state.summary.count === 1 ? "Dokument" : "Dokumente"}${Number(state.summary.total) ? ` · ${fmtAmount(state.summary.total, "EUR")}` : ""}</span>
+    <a class="inline-link" href="${esc(`/api/docs/export.zip${qs ? `?${qs}` : ""}`)}" download>${icon("archive")} Als ZIP</a></div>` : "";
   list.innerHTML = sum + [...groups].map(([k, items]) => `<div class="section-title">${esc(k)}</div><div class="group">${items.map((d) => `
     <a class="cell doc-cell indent" href="#/dokument/${d.id}">${thumbHtml(d)}
       <div class="grow"><div class="row-between"><span class="title ellipsis">${esc(docTitle(d))}</span><span class="amount">${fmtAmount(d.meta.amount, d.meta.currency)}</span></div>
@@ -580,6 +594,10 @@ async function viewDoc(id) {
         : d.text && d.text.trim() ? `<details class="cell stack"><summary>${esc(d.text.trim().split("\n").length)} Zeilen anzeigen</summary><pre class="ocr">${esc(d.text.trim())}</pre></details>`
         : '<div class="cell sub">Kein Text gefunden</div>'}
       ${d.ocr_status !== "pending" ? '<button class="cell action" id="reocr">Text neu erkennen</button>' : ""}</div>
+    <div class="section-title">Exportieren</div><div class="group">
+      <a class="cell indent" href="/api/docs/${esc(id)}/export.pdf?download=true" download><span class="badge-ico bg-red">${icon("pdf")}</span><span class="grow">Als PDF sichern</span></a>
+      <a class="cell indent" href="/api/docs/${esc(id)}/export.pdf" target="_blank" rel="noopener"><span class="badge-ico bg-gray">${icon("printer")}</span><span class="grow">Drucken</span>${icon("chev", "chev")}</a></div>
+    <div class="section-foot">Das PDF enthält alle Seiten und den erkannten Text, es ist also durchsuchbar. Zum Drucken öffnet sich das PDF; dort über „Teilen“ → „Drucken“.</div>
     <div class="section-title">Sichtbarkeit</div><div class="group">
       <div class="cell">${d.is_owner ? `<div class="segmented grow" id="vis"><button data-v="private">${"Nur für mich"}</button><button data-v="shared">Für alle</button></div>`
         : `<span class="grow">Für alle</span><span class="value">von ${esc(d.owner.name)}</span>`}</div></div>
@@ -741,7 +759,8 @@ function viewSettings() {
     <div class="section-title">Ordnung</div><div class="group">
       <a class="cell indent" href="#/kategorien"><span class="badge-ico bg-orange">${icon("folderTag")}</span><span class="grow">Kategorien</span>${icon("chev", "chev")}</a></div>
     ${u.is_admin ? `<div class="section-title">Verwaltung</div><div class="group">
-      <a class="cell indent" href="#/benutzer"><span class="badge-ico bg-orange">${icon("people")}</span><span class="grow">Benutzer</span>${icon("chev", "chev")}</a></div>` : ""}
+      <a class="cell indent" href="#/benutzer"><span class="badge-ico bg-orange">${icon("people")}</span><span class="grow">Benutzer</span>${icon("chev", "chev")}</a>
+      <a class="cell indent" href="#/backup"><span class="badge-ico bg-blue">${icon("cloud")}</span><span class="grow">Backup</span>${icon("chev", "chev")}</a></div>` : ""}
     <div class="section-title"></div><div class="group"><button class="cell destructive" id="lo">Abmelden</button></div>
     <div class="footer-note">SlipSnap ${esc(state.version)}</div></main>`);
   $("#rc").onclick = () => openSheet(`<main><p></p><div class="group"><div class="cell sub">Der bisherige Wiederherstellungsschlüssel wird ungültig.</div>
@@ -828,6 +847,167 @@ function userSheet(u) {
       try { const r = await api(`/api/users/${u.id}`, { method: "DELETE" }); close(); toast(`Gelöscht (${r.deleted_private_documents} private Dokumente)`); viewUsers(); } catch (e) { toast(e.message); }
     };
   });
+}
+
+// ---------------------------------------------------------------- Backup
+const fmtSize = (n) => n > 1048576 ? `${(n / 1048576).toLocaleString("de-AT", { maximumFractionDigits: 1 })} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+const fmtDateTime = (iso) => iso ? `${fmtDate(iso)} ${iso.slice(11, 16)}` : "";
+const TARGET_HELP = {
+  onedrive: `Im <b>Azure-Portal</b> (portal.azure.com) → „App-Registrierungen“ → „Neue Registrierung“. Kontotypen: „Persönliche Microsoft-Konten“ (bzw. „Alle“). Umleitungs-URI: Plattform „Web“ mit der Adresse unten. Danach unter „Zertifikate &amp; Geheimnisse“ einen geheimen Clientschlüssel erstellen. Berechtigungen: Files.ReadWrite.AppFolder, User.Read, offline_access.`,
+  gdrive: `In der <b>Google Cloud Console</b> (console.cloud.google.com) ein Projekt anlegen, „Google Drive API“ aktivieren, den OAuth-Zustimmungsbildschirm einrichten (Bereich …/auth/drive.file) und unter „Anmeldedaten“ eine OAuth-Client-ID vom Typ „Webanwendung“ mit der Weiterleitungs-URI unten erstellen.`,
+};
+
+function backupPassphraseSheet(onDone) {
+  openSheet(`${sheetNav("Backup-Passphrase")}<main>
+    <p class="section-foot">Backups werden mit dieser Passphrase verschlüsselt (AES-256). Ohne sie lässt sich ein Backup nicht wiederherstellen – auch nicht von uns. Bewahre sie getrennt vom Backup auf, z.&nbsp;B. im Passwort-Manager.</p>
+    <div class="section-title">Passphrase (mind. 12 Zeichen)</div>
+    <div class="group"><div class="cell"><input id="b1" class="left" type="password" autocomplete="new-password" placeholder="Passphrase"></div>
+    <div class="cell"><input id="b2" class="left" type="password" autocomplete="new-password" placeholder="Wiederholen"></div></div>
+    <div class="section-foot">Ändern wirkt nur auf neue Backups. Ältere Backups brauchen weiterhin ihre alte Passphrase.</div>
+    <div class="stack-gap"><p></p><button class="btn" id="bok">Festlegen</button></div></main>`, (el, close) => {
+    $("#bok", el).onclick = (e) => busy(e.currentTarget, async () => {
+      const a = $("#b1", el).value, b = $("#b2", el).value;
+      if (a.length < 12) throw new Error("Mindestens 12 Zeichen");
+      if (a !== b) throw new Error("Die Eingaben stimmen nicht überein");
+      await api("/api/backup/passphrase", { method: "POST", json: { passphrase: a } });
+      close(); toast("Passphrase gespeichert"); onDone();
+    });
+  });
+}
+
+function restoreSheet({ file = null, target = null, fresh = false, onDone }) {
+  openSheet(`${sheetNav("Wiederherstellen")}<main>
+    <p class="section-foot">${fresh ? "Spielt ein SlipSnap-Backup auf diese neue Installation ein. Danach meldest du dich mit deinem bisherigen Passkey an."
+      : "<b>Achtung:</b> Alle aktuellen Daten werden durch den Stand des Backups ersetzt. Die bisherigen Daten werden vorher auf dem Server zur Seite gelegt. Danach müssen sich alle neu anmelden."}</p>
+    ${file ? `<div class="section-title">Backup</div><div class="group"><div class="cell sub ellipsis">${esc(file.name)}</div></div>`
+      : `<div class="section-title">Backup-Datei</div><div class="group"><div class="cell"><input id="rf" type="file" accept=".slipsnap,application/octet-stream" class="left"></div></div>`}
+    <div class="section-title">Backup-Passphrase</div><div class="group"><div class="cell"><input id="rp" class="left" type="password" autocomplete="off" placeholder="Passphrase"></div></div>
+    <div class="stack-gap"><p></p><button class="btn ${fresh ? "" : "danger"}" id="rok">Wiederherstellen</button></div></main>`, (el, close) => {
+    $("#rok", el).onclick = (e) => busy(e.currentTarget, async () => {
+      const pass = $("#rp", el).value;
+      if (!pass) throw new Error("Bitte die Passphrase eingeben");
+      if (target) {
+        await api(`/api/backup/targets/${target}/restore`, { method: "POST", json: { file_id: file.id, passphrase: pass }, allow401: true });
+      } else {
+        const f = $("#rf", el).files[0];
+        if (!f) throw new Error("Bitte eine Backup-Datei wählen");
+        const form = new FormData(); form.append("file", f); form.append("passphrase", pass);
+        await api("/api/backup/restore", { method: "POST", form, allow401: true });
+      }
+      close();
+      toast("Wiederhergestellt – bitte neu anmelden");
+      onDone && onDone();
+      state.user = null; state.docs = null; state.categories = null;
+      await refreshStatus(); location.hash = "#/"; route();
+    });
+  });
+}
+
+function viewRestoreFresh() {
+  setTabs(null);
+  render(`<div class="navbar"><div class="row"><a class="navbtn" href="#/">${icon("back")} Zurück</a><div class="title-inline">Backup einspielen</div><span class="navbtn"></span></div></div>
+    <main>${hero("Stelle SlipSnap aus einem verschlüsselten Backup wieder her – z. B. aus iCloud Drive, OneDrive oder Google Drive.")}
+    <div class="stack-gap"><button class="btn" id="go">${icon("folder")} Backup-Datei wählen</button></div></main>`);
+  $("#go").onclick = () => restoreSheet({ fresh: true });
+}
+
+function targetSetupSheet(pid, t, redirect, onDone) {
+  openSheet(`${sheetNav(`${t.name} einrichten`, "Abbrechen", '<button class="navbtn right" id="ok">Sichern</button>')}<main>
+    <p class="section-foot">${TARGET_HELP[pid]}</p>
+    <div class="section-title">Weiterleitungs-URI</div><div class="group"><button class="cell sub wrap" id="cpy">${esc(redirect)}</button></div>
+    <div class="section-foot">Antippen zum Kopieren. Die Adresse muss exakt so eingetragen werden.</div>
+    <div class="section-title">Zugangsdaten der App</div><div class="group">
+      <div class="cell"><input id="cid" class="left" autocomplete="off" autocapitalize="none" placeholder="Client-ID (Anwendungs-ID)"></div>
+      <div class="cell"><input id="sec" class="left" type="password" autocomplete="off" placeholder="Geheimer Clientschlüssel"></div></div>
+    <div class="section-foot">Wird verschlüsselt auf deinem Server gespeichert.</div></main>`, (el, close) => {
+    $("#cpy", el).onclick = async () => { try { await navigator.clipboard.writeText(redirect); toast("Kopiert"); } catch { toast("Kopieren nicht möglich"); } };
+    $("#ok", el).onclick = (e) => busy(e.currentTarget, async () => {
+      await api(`/api/backup/targets/${pid}/config`, { method: "POST", json: { client_id: $("#cid", el).value.trim(), client_secret: $("#sec", el).value.trim() } });
+      close(); toast("Gespeichert"); onDone();
+    });
+  });
+}
+
+async function targetFilesSheet(pid, t) {
+  const { files } = await api(`/api/backup/targets/${pid}/files`);
+  openSheet(`${sheetNav(`Backups in ${t.name}`, "Fertig")}<main>
+    <div class="section-title"></div><div class="group">${files.length ? files.map((f, i) => `
+      <button class="cell" data-i="${i}"><div class="grow"><div class="ellipsis">${esc(f.name.replace("SlipSnap-Backup-", "").replace(".slipsnap", "").replace("_", " "))}</div>
+      <div class="sub">${fmtSize(f.size)}</div></div>${icon("chev", "chev")}</button>`).join("") : '<div class="cell sub">Noch keine Backups vorhanden</div>'}</div>
+    <div class="section-foot">Zum Wiederherstellen ein Backup antippen.</div></main>`, (el, close) => {
+    $$("[data-i]", el).forEach((b) => (b.onclick = () => { close(); restoreSheet({ file: files[+b.dataset.i], target: pid }); }));
+  });
+}
+
+async function viewBackup(params) {
+  setTabs("settings");
+  if (params && (params.get("verbunden") || params.get("fehler"))) {
+    toast(params.get("verbunden") ? "Verbunden" : `Nicht verbunden: ${params.get("fehler")}`);
+    history.replaceState(null, "", "#/backup");
+  }
+  const st = await api("/api/backup/status");
+  const last = st.last_run;
+  const hours = Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${h === st.schedule.hour ? "selected" : ""}>${String(h).padStart(2, "0")}:00</option>`).join("");
+  const keeps = [3, 5, 7, 10, 14, 30].map((k) => `<option value="${k}" ${k === st.schedule.keep ? "selected" : ""}>${k}</option>`).join("");
+  const targetRow = ([pid, t]) => {
+    const status = t.connected ? `Verbunden${t.account ? ` · ${esc(t.account)}` : ""}` : t.configured ? "Nicht verbunden" : "Nicht eingerichtet";
+    const lastT = t.last ? (t.last.ok ? `Zuletzt ${esc(fmtDateTime(t.last.at))}` : `Fehler ${esc(fmtDateTime(t.last.at))}: ${esc(t.last.error)}`) : "";
+    return `<div class="cell indent"><span class="badge-ico ${t.connected ? "bg-blue" : "bg-gray"}">${icon("cloud")}</span>
+      <div class="grow"><div>${esc(t.name)}</div><div class="sub ${t.last && !t.last.ok ? "warn" : ""}">${status}${lastT ? ` · ${lastT}` : ""}</div></div></div>
+      ${t.connected ? `<button class="cell action" data-files="${pid}">Backups anzeigen / wiederherstellen</button>
+        <button class="cell destructive" data-disc="${pid}">Trennen</button>`
+      : t.configured ? `<button class="cell action" data-conn="${pid}">Mit ${esc(t.name)} verbinden</button><button class="cell action" data-setup="${pid}">Zugangsdaten ändern</button>`
+      : `<button class="cell action" data-setup="${pid}">Einrichten</button>`}`;
+  };
+  render(`<div class="navbar"><div class="row"><a class="navbtn" href="#/einstellungen">${icon("back")} Einstellungen</a><div class="title-inline">Backup</div><span class="navbtn"></span></div></div><main>
+    <div class="section-title">Verschlüsselung</div><div class="group">
+      <button class="cell indent" id="pp"><span class="badge-ico ${st.passphrase_set ? "bg-green" : "bg-red"}">${icon("lock")}</span>
+      <div class="grow"><div>Backup-Passphrase</div><div class="sub">${st.passphrase_set ? `Festgelegt am ${esc(fmtDate(st.passphrase_set_at))}` : "Noch nicht festgelegt"}</div></div>${icon("chev", "chev")}</button></div>
+    <div class="section-foot">Backups verlassen den Server nur verschlüsselt. Sie enthalten alle Dokumente, Benutzer und den Hauptschlüssel.</div>
+    ${st.passphrase_set ? `
+    <div class="section-title">Jetzt sichern</div><div class="group">
+      <a class="cell indent" href="/api/backup/download" download id="dl"><span class="badge-ico bg-gray">${icon("download")}</span><span class="grow">Backup herunterladen</span></a>
+      <button class="cell indent" id="run" ${Object.values(st.targets).some((t) => t.connected) ? "" : "disabled"}><span class="badge-ico bg-blue">${icon("cloud")}</span><span class="grow">${st.running ? "Backup läuft…" : "Jetzt in die Cloud sichern"}</span></button></div>
+    <div class="section-foot">iCloud Drive: „Backup herunterladen“ und in der Dateien-App unter iCloud Drive sichern.${last ? ` Letztes Backup: ${esc(fmtDateTime(last.started))}${last.ok ? "" : ` – <span class="warn">${esc(last.error || "nicht alle Ziele erreicht")}</span>`}.` : ""}</div>
+    <div class="section-title">Cloud-Ziele</div><div class="group">${Object.entries(st.targets).map(targetRow).join("")}</div>
+    <div class="section-title">Automatisch</div><div class="group">
+      <div class="cell"><span class="grow">Tägliches Backup</span><label class="switch"><input type="checkbox" id="sen" ${st.schedule.enabled ? "checked" : ""}><span></span></label></div>
+      <div class="cell"><label for="sh">Uhrzeit</label><select id="sh">${hours}</select></div>
+      <div class="cell"><label for="sk">Behalten</label><select id="sk">${keeps}</select><span class="value">Backups</span></div></div>
+    <div class="section-foot">Sichert täglich in alle verbundenen Cloud-Ziele und löscht dort ältere SlipSnap-Backups. Auf dem Server bleiben die letzten 3.</div>` : ""}
+    <div class="section-title">Wiederherstellen</div><div class="group"><button class="cell action" id="rest">Aus Backup-Datei wiederherstellen…</button></div>
+    </main>`);
+  const reload = () => viewBackup();
+  $("#pp").onclick = () => backupPassphraseSheet(reload);
+  $("#rest").onclick = () => restoreSheet({});
+  const run = $("#run");
+  if (run) run.onclick = () => busy(run, async () => {
+    await api("/api/backup/run", { method: "POST" });
+    toast("Backup gestartet");
+    const poll = async () => {
+      if (location.hash !== "#/backup") return;
+      const s = await api("/api/backup/status");
+      if (s.running) setTimeout(poll, 2000); else { toast(s.last_run && s.last_run.ok ? "Backup fertig" : "Backup mit Fehlern"); reload(); }
+    };
+    setTimeout(poll, 1500);
+  });
+  const dl = $("#dl");
+  if (dl) dl.onclick = () => toast("Backup wird erstellt…");
+  const saveSched = async () => {
+    try { await api("/api/backup/schedule", { method: "POST", json: { enabled: $("#sen").checked, hour: +$("#sh").value, keep: +$("#sk").value } }); toast("Gespeichert"); }
+    catch (e) { toast(e.message); }
+  };
+  ["#sen", "#sh", "#sk"].forEach((s) => { if ($(s)) $(s).onchange = saveSched; });
+  $$("[data-setup]").forEach((b) => (b.onclick = () => targetSetupSheet(b.dataset.setup, st.targets[b.dataset.setup], st.redirect_uri, reload)));
+  $$("[data-conn]").forEach((b) => (b.onclick = () => busy(b, async () => {
+    const { url } = await api(`/api/backup/targets/${b.dataset.conn}/connect`, { method: "POST" });
+    location.href = url;
+  })));
+  $$("[data-disc]").forEach((b) => (b.onclick = () => {
+    if (b.dataset.confirm !== "1") { b.dataset.confirm = "1"; b.textContent = "Wirklich trennen?"; return; }
+    busy(b, async () => { await api(`/api/backup/targets/${b.dataset.disc}/disconnect`, { method: "POST" }); reload(); });
+  }));
+  $$("[data-files]").forEach((b) => (b.onclick = () => busy(b, () => targetFilesSheet(b.dataset.files, st.targets[b.dataset.files]))));
 }
 
 // ---------------------------------------------------------------- Start

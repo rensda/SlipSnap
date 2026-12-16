@@ -7,7 +7,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import routes_admin, routes_auth, routes_categories, routes_docs
+from . import routes_admin, routes_auth, routes_backup, routes_categories, routes_docs
 from .config import Settings, load_settings
 from .context import AppContext
 
@@ -20,10 +20,12 @@ CSP = (
 )
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, start_scheduler: bool = True) -> FastAPI:
     settings = settings or load_settings()
     app = FastAPI(title="SlipSnap", version=settings.version, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.ctx = AppContext.create(settings)
+    if start_scheduler:
+        app.state.ctx.backup.start_scheduler()
 
     @app.middleware("http")
     async def security(request: Request, call_next):
@@ -44,6 +46,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(routes_admin.router)
     app.include_router(routes_categories.router)
     app.include_router(routes_docs.router)
+    app.include_router(routes_backup.router)
 
     @app.get("/healthz", include_in_schema=False)
     def healthz():

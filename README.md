@@ -9,7 +9,7 @@ Belege und Dokumente mit dem Handy erfassen und verschlüsselt archivieren – e
 | 1 | Grundgerüst, Benutzer, Passkeys, Verschlüsselung, PWA, Erfassen | ✅ |
 | 2 | OCR (Tesseract, lokal), Händler/Datum/Betrag erkennen | ✅ |
 | 3 | Kategorien, Schlagwörter, Jahr/Monat, Filter, Übersicht mit Summen | ✅ |
-| 4 | PDF-Export, Druck, verschlüsseltes Backup (OneDrive, Google Drive, iCloud) | geplant |
+| 4 | PDF-Export, Druck, verschlüsseltes Backup (OneDrive, Google Drive, iCloud) | ✅ |
 
 ## Sicherheit
 
@@ -40,6 +40,40 @@ Das Image ist derzeit öffentlich und braucht keine Anmeldung. Wird es privat ge
 docker login ghcr.io -u rensda
 # Passwort: GitHub-Token (classic) mit dem Recht "read:packages"
 ```
+
+## Export und Druck
+
+* **PDF pro Dokument:** Detailansicht → „Als PDF sichern“ oder „Drucken“. Fotos werden mit dem erkannten Text als durchsuchbares PDF ausgegeben, PDFs unverändert übernommen.
+* **Sammel-Export:** In der Liste „Als ZIP“ – exportiert alle gerade gefilterten Dokumente als PDFs plus `Übersicht.csv` (für Excel, Semikolon-getrennt).
+
+## Backup
+
+Einstellungen → Backup (nur Administratoren).
+
+* **Verschlüsselung:** Jedes Backup ist mit einer eigenen Backup-Passphrase verschlüsselt (Argon2id + AES-256-GCM, in Blöcken authentifiziert). Ohne Passphrase ist ein Backup nicht lesbar.
+* **Inhalt:** Datenbank, alle verschlüsselten Dateien und der Master-Schlüssel. Dokumente „nur für mich“ bleiben auch im Backup zusätzlich mit dem persönlichen Schlüssel verschlüsselt; sie sind nach dem Wiederherstellen nur mit dem eigenen Passkey bzw. Wiederherstellungsschlüssel lesbar.
+* **iCloud Drive:** Apple bietet keine Schnittstelle für Server. „Backup herunterladen“ am iPhone und in der Dateien-App unter iCloud Drive sichern. Zum Wiederherstellen die Datei wieder auswählen.
+* **OneDrive / Google Drive:** Einmal einrichten (siehe unten), dann „Jetzt in die Cloud sichern“ oder täglich automatisch. Es werden nur die letzten *n* SlipSnap-Backups behalten.
+* **Wiederherstellen:** Ersetzt alle Daten. Der alte Stand wird vorher nach `/data/backups/pre-restore-<Zeit>` verschoben, der alte Schlüssel nach `/keys/master.key.pre-restore-<Zeit>`. Auf einer frischen Installation gibt es auf dem Einrichtungsbildschirm „Stattdessen ein Backup wiederherstellen“.
+
+Die Weiterleitungs-URI wird in der App angezeigt, z. B. `https://belege.example.com:8443/api/backup/oauth/callback`. Der Rückruf läuft über den Browser – der Server muss dafür nicht aus dem Internet erreichbar sein.
+
+### OneDrive einrichten
+
+1. [portal.azure.com](https://portal.azure.com) → „App-Registrierungen“ → „Neue Registrierung“.
+2. Unterstützte Kontotypen: persönliche Microsoft-Konten (oder „Alle“).
+3. Umleitungs-URI: Plattform **Web**, Adresse aus der App.
+4. „Zertifikate & Geheimnisse“ → neuen geheimen Clientschlüssel erstellen (Wert kopieren, nicht die ID).
+5. „API-Berechtigungen“: Microsoft Graph, delegiert: `Files.ReadWrite.AppFolder`, `User.Read`, `offline_access`.
+6. Anwendungs-ID (Client-ID) und Geheimnis in SlipSnap eintragen → „Mit OneDrive verbinden“. Backups landen im Ordner *Apps/<App-Name>*. Der Clientschlüssel läuft ab (max. 24 Monate) und muss dann erneuert werden.
+
+### Google Drive einrichten
+
+1. [console.cloud.google.com](https://console.cloud.google.com) → Projekt anlegen → „Google Drive API“ aktivieren.
+2. OAuth-Zustimmungsbildschirm: Typ „Extern“, Bereich `…/auth/drive.file` (nicht sensibel; SlipSnap sieht nur Dateien, die es selbst angelegt hat).
+3. **Veröffentlichungsstatus auf „In Produktion“ setzen.** Im Status „Testen“ laufen die Zugriffe nach 7 Tagen ab.
+4. „Anmeldedaten“ → OAuth-Client-ID, Typ **Webanwendung**, autorisierte Weiterleitungs-URI aus der App.
+5. Client-ID und Clientschlüssel in SlipSnap eintragen → „Mit Google Drive verbinden“. Backups landen im Ordner *SlipSnap Backups*.
 
 ## Texterkennung
 
