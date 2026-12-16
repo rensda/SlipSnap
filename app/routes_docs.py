@@ -1,16 +1,23 @@
 """Dokumente erfassen, ansehen, bearbeiten und löschen."""
 from __future__ import annotations
 
+import csv
+import io
 import json
+import os
 import secrets
+import tempfile
+import zipfile
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 
-from . import crypto
+from . import crypto, export
 from .context import AppContext
 from .deps import CurrentUser, ctx, current_user
 from .storage import UnsupportedFile, normalize_upload
@@ -116,42 +123,100 @@ def _total(docs: list[dict]) -> str:
     return f"{total:.2f}"
 
 
+class Filters:
+    def __init__(
+        self,
+        q: str = "",
+        year: int | None = None,
+        month: int | None = Query(default=None, ge=1, le=12),
+        category: str | None = None,
+        doc_type: str | None = None,
+        tag: str | None = None,
+        visibility: Literal["private", "shared"] | None = None,
+    ):
+        self.terms = [t for t in q.lower().split() if t][:10]
+        self.year, self.month, self.category = year, month, category
+        self.doc_type, self.tag, self.visibility = doc_type, tag, visibility
+
+    def match(self, row, dek, doc) -> bool:
+        day = doc_day(doc)
+        if self.year and int(day[:4]) != self.year:
+            return False
+        if self.month and int(day[5:7]) != self.month:
+            return False
+        if self.category is not None and self.category != "":
+            cid = (doc.get("category") or {}).get("id")
+            if (self.category == "none" and cid is not None) or (self.category != "none" and str(cid) != self.category):
+                return False
+        if self.doc_type and doc["meta"].get("doc_type") != self.doc_type:
+            return False
+        if self.tag and self.tag.lower() not in [t.lower() for t in doc["meta"].get("tags") or []]:
+            return False
+        if self.visibility and doc["visibility"] != self.visibility:
+            return False
+        if self.terms and not _matches(doc, _text(row, dek), self.terms):
+            return False
+        return True
+
+
+def _filtered(c: AppContext, user: CurrentUser, conn, f: Filters) -> list[tuple]:
+    out = [(row, dek, doc) for row, dek, doc in _visible(c, user, conn) if f.match(row, dek, doc)]
+    out.sort(key=lambda t: (doc_day(t[2]), t[2]["created_at"]), reverse=True)
+    return out
+
+
 @router.get("")
-def list_docs(
-    q: str = "",
-    year: int | None = None,
-    month: int | None = Query(default=None, ge=1, le=12),
-    category: str | None = None,
-    doc_type: str | None = None,
-    tag: str | None = None,
-    visibility: Literal["private", "shared"] | None = None,
-    c: AppContext = Depends(ctx),
-    user: CurrentUser = Depends(current_user),
-):
-    terms = [t for t in q.lower().split() if t][:10]
-    out = []
+def list_docs(f: Filters = Depends(), c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     with c.db.connect() as conn:
-        for row, dek, doc in _visible(c, user, conn):
-            day = doc_day(doc)
-            if year and int(day[:4]) != year:
-                continue
-            if month and int(day[5:7]) != month:
-                continue
-            if category is not None:
-                cid = (doc.get("category") or {}).get("id")
-                if (category == "none" and cid is not None) or (category != "none" and str(cid) != category):
-                    continue
-            if doc_type and doc["meta"].get("doc_type") != doc_type:
-                continue
-            if tag and tag.lower() not in [t.lower() for t in doc["meta"].get("tags") or []]:
-                continue
-            if visibility and doc["visibility"] != visibility:
-                continue
-            if terms and not _matches(doc, _text(row, dek), terms):
-                continue
-            out.append(doc)
-    out.sort(key=lambda d: (doc_day(d), d["created_at"]), reverse=True)
+        out = [doc for _, _, doc in _filtered(c, user, conn, f)]
     return {"documents": out, "summary": {"count": len(out), "total": _total(out)}}
+
+
+def _export_name(doc: dict) -> str:
+    title = doc["meta"].get("title") or doc["meta"].get("doc_type") or "Dokument"
+    return export.safe_filename(f"{doc_day(doc)} {title}")
+
+
+def _doc_pdf(c: AppContext, conn, row, dek, doc) -> bytes:
+    pages = conn.execute(
+        "SELECT page_no, mime FROM document_pages WHERE document_id=? ORDER BY page_no", (row["id"],)
+    ).fetchall()
+    contents = [(p["mime"], c.files.read_page(row["id"], p["page_no"], dek)) for p in pages]
+    m = doc["meta"]
+    return export.build_pdf(
+        contents, title=m.get("title") or m.get("doc_type") or "Dokument",
+        subject=" · ".join(x for x in (m.get("doc_type"), (doc.get("category") or {}).get("name"), doc_day(doc)) if x),
+        keywords=", ".join(m.get("tags") or []),
+    )
+
+
+@router.get("/export.zip")
+def export_zip(f: Filters = Depends(), c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
+    """Alle gefilterten Dokumente als ZIP mit PDFs und einer CSV-Übersicht."""
+    tmp = tempfile.NamedTemporaryFile(prefix="slipsnap-export-", suffix=".zip", delete=False)
+    used: set[str] = set()
+    rows_csv = io.StringIO()
+    w = csv.writer(rows_csv, delimiter=";")
+    w.writerow(["Datei", "Datum", "Titel", "Art", "Kategorie", "Betrag", "Währung", "Schlagwörter", "Sichtbarkeit", "Besitzer", "Notizen"])
+    with c.db.connect() as conn, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+        for row, dek, doc in _filtered(c, user, conn, f):
+            name = _export_name(doc)
+            fn, n = f"{name}.pdf", 2
+            while fn.lower() in used:
+                fn, n = f"{name} ({n}).pdf", n + 1
+            used.add(fn.lower())
+            z.writestr(fn, _doc_pdf(c, conn, row, dek, doc))
+            m = doc["meta"]
+            w.writerow([fn, doc_day(doc), m.get("title") or "", m.get("doc_type") or "",
+                         (doc.get("category") or {}).get("name") or "",
+                         (m.get("amount") or "").replace(".", ","), m.get("currency") or "",
+                         ", ".join(m.get("tags") or []), "nur für mich" if doc["visibility"] == "private" else "für alle",
+                         doc["owner"]["name"], (m.get("notes") or "").replace("\n", " ")])
+        z.writestr("Übersicht.csv", "\ufeff" + rows_csv.getvalue())
+    tmp.close()
+    label = "-".join(str(x) for x in (f.year, f"{f.month:02d}" if f.month else None) if x) or "alle"
+    return FileResponse(tmp.name, media_type="application/zip", filename=f"SlipSnap-{label}.zip",
+                        background=BackgroundTask(os.unlink, tmp.name))
 
 
 @router.get("/overview")
@@ -306,6 +371,23 @@ def get_page(doc_id: str, page_no: int, thumb: bool = False, c: AppContext = Dep
     data = c.files.read_page(doc_id, page_no, dek, thumb=thumb)
     return Response(data, media_type="image/jpeg" if thumb else page["mime"],
                     headers={"Cache-Control": "private, max-age=3600"})
+
+
+@router.get("/{doc_id}/export.pdf")
+def export_pdf(doc_id: str, download: bool = False, c: AppContext = Depends(ctx),
+               user: CurrentUser = Depends(current_user)):
+    with c.db.connect() as conn:
+        row, dek = _load(c, user, conn, doc_id)
+        doc = _serialize(conn, row, dek, user)
+        pdf = _doc_pdf(c, conn, row, dek, doc)
+    from urllib.parse import quote
+
+    fn = f"{_export_name(doc)}.pdf"
+    disp = "attachment" if download else "inline"
+    return Response(pdf, media_type="application/pdf", headers={
+        "Content-Disposition": f"{disp}; filename=\"export.pdf\"; filename*=UTF-8''{quote(fn)}",
+        "Cache-Control": "private, no-store",
+    })
 
 
 class UpdateDoc(BaseModel):

@@ -18,6 +18,8 @@ class AppContext:
     sessions: SessionStore
     family_key: bytes
     ocr: "object" = None
+    settings_store: "object" = None
+    backup: "object" = None
 
     @classmethod
     def create(cls, settings: Settings) -> "AppContext":
@@ -33,6 +35,12 @@ class AppContext:
             family_key=crypto.hkdf(master, "slipsnap/family-key"),
         )
         from .ocr_worker import OcrWorker
+        from .settings_store import SettingsStore
+
+        ctx.settings_store = SettingsStore(db, crypto.hkdf(master, "slipsnap/settings"))
 
         ctx.ocr = OcrWorker(ctx)
+        from .backup_service import BackupService
+
+        ctx.backup = BackupService(ctx)
         return ctx

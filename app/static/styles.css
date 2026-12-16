@@ -200,3 +200,9 @@ pre.ocr { white-space: pre-wrap; word-break: break-word; font: 13px/1.45 ui-mono
 .cell input.left { text-align: left; }
 .doc-cell .meta .dot { width: 8px; height: 8px; }
 .navbtn svg { width: 22px; height: 22px; }
+.summary.row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.inline-link { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); text-decoration: none; font-size: 13px; }
+.inline-link svg { width: 16px; height: 16px; }
+.btn.danger { background: #FF3B30; }
+.cell.wrap { word-break: break-all; text-align: left; }
+button.cell:disabled { opacity: .45; }

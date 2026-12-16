@@ -1,0 +1,228 @@
+"""Backup und Wiederherstellung (nur Administratoren)."""
+from __future__ import annotations
+
+import os
+import secrets
+import shutil
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, RedirectResponse
+from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
+
+from . import backup, backup_crypto, cloud
+from .context import AppContext
+from .deps import CurrentUser, admin_user, ctx
+from .sessions import COOKIE
+
+router = APIRouter(prefix="/api/backup")
+_oauth_states: dict[str, dict] = {}
+_restore_lock = threading.Lock()
+
+
+def redirect_uri(c: AppContext) -> str:
+    return f"{c.settings.origin}/api/backup/oauth/callback"
+
+
+def _provider(c: AppContext, pid: str) -> cloud.Provider:
+    try:
+        return c.backup.provider(pid)
+    except KeyError:
+        raise HTTPException(404, "Unbekanntes Ziel") from None
+
+
+@router.get("/status")
+def status(c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+    cfg = backup.backup_config(c)
+    local = sorted(c.backup.local_dir().glob("SlipSnap-Backup-*.slipsnap"), reverse=True) if c.backup.local_dir().exists() else []
+    return {
+        "passphrase_set": bool(cfg.get("key")),
+        "passphrase_set_at": cfg.get("passphrase_set_at"),
+        "schedule": c.backup.schedule(),
+        "running": c.backup.running,
+        "last_run": cfg.get("last_run"),
+        "redirect_uri": redirect_uri(c),
+        "targets": {pid: {"name": P.name, **c.backup.provider(pid).status()} for pid, P in cloud.PROVIDERS.items()},
+        "local": [{"name": f.name, "size": f.stat().st_size} for f in local],
+    }
+
+
+class Passphrase(BaseModel):
+    passphrase: str = Field(min_length=backup.MIN_PASSPHRASE, max_length=500)
+
+
+@router.post("/passphrase")
+def set_passphrase(body: Passphrase, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+    backup.set_passphrase(c, body.passphrase)
+    return {"ok": True}
+
+
+class Schedule(BaseModel):
+    enabled: bool
+    hour: int = Field(ge=0, le=23)
+    keep: int = Field(ge=1, le=100)
+
+
+@router.post("/schedule")
+def set_schedule(body: Schedule, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+    c.settings_store.update(backup.SETTINGS_KEY, schedule_enabled=body.enabled, schedule_hour=body.hour, keep=body.keep)
+    return {"ok": True}
+
+
+@router.post("/run")
+def run_now(c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+    if not backup.backup_config(c).get("key"):
+        raise HTTPException(400, "Bitte zuerst eine Backup-Passphrase festlegen")
+    if c.backup.running:
+        raise HTTPException(409, "Es läuft bereits ein Backup")
+    c.backup.run_async()
+    return {"ok": True}
+
+
+@router.get("/download")
+def download(c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+    """Erstellt ein Backup und lädt es herunter (z. B. zum Ablegen in iCloud Drive)."""
+    if not backup.backup_config(c).get("key"):
+        raise HTTPException(400, "Bitte zuerst eine Backup-Passphrase festlegen")
+    tmpdir = Path(tempfile.mkdtemp(prefix="slipsnap-dl-", dir=c.settings.data_dir))
+    path = backup.create_backup(c, tmpdir)
+    return FileResponse(path, media_type="application/octet-stream", filename=path.name,
+                        background=BackgroundTask(shutil.rmtree, tmpdir, True))
+
+
+# --- Cloud-Ziele ---------------------------------------------------------------
+
+class ClientConfig(BaseModel):
+    client_id: str = Field(min_length=5, max_length=200)
+    client_secret: str = Field(default="", max_length=300)
+
+
+@router.post("/targets/{pid}/config")
+def target_config(pid: str, body: ClientConfig, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+    prov = _provider(c, pid)
+    prov.store.set(prov.key, {"client_id": body.client_id.strip(), "client_secret": body.client_secret.strip()})
+    return {"ok": True}
+
+
+@router.post("/targets/{pid}/connect")
+def target_connect(pid: str, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+    prov = _provider(c, pid)
+    verifier, challenge = cloud.pkce_pair()
+    state = secrets.token_urlsafe(24)
+    now = time.time()
+    for k in [k for k, v in _oauth_states.items() if v["at"] < now - 900]:
+        _oauth_states.pop(k, None)
+    _oauth_states[state] = {"pid": pid, "verifier": verifier, "at": now}
+    try:
+        return {"url": prov.authorize_url(redirect_uri(c), state, challenge)}
+    except cloud.CloudError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.get("/oauth/callback")
+def oauth_callback(state: str = "", code: str = "", error: str = "", c: AppContext = Depends(ctx)):
+    """Rücksprung vom Anbieter. Die Sitzung wird hier nicht gebraucht: der Zustand ist einmalig und kurzlebig."""
+    info = _oauth_states.pop(state, None)
+    if info is None or info["at"] < time.time() - 900:
+        return RedirectResponse("/#/backup?fehler=Anmeldung%20abgelaufen", status_code=303)
+    if error or not code:
+        return RedirectResponse(f"/#/backup?fehler={error or 'abgebrochen'}", status_code=303)
+    try:
+        c.backup.provider(info["pid"]).exchange_code(code, redirect_uri(c), info["verifier"])
+    except cloud.CloudError:
+        return RedirectResponse("/#/backup?fehler=Anmeldung%20fehlgeschlagen", status_code=303)
+    return RedirectResponse(f"/#/backup?verbunden={info['pid']}", status_code=303)
+
+
+@router.post("/targets/{pid}/disconnect")
+def target_disconnect(pid: str, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+    _provider(c, pid).disconnect()
+    return {"ok": True}
+
+
+@router.get("/targets/{pid}/files")
+def target_files(pid: str, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+    try:
+        return {"files": sorted(_provider(c, pid).list(), key=lambda f: f["name"], reverse=True)}
+    except cloud.CloudError as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+# --- Wiederherstellen ------------------------------------------------------------
+
+def _may_restore(request: Request, c: AppContext) -> None:
+    """Admins dürfen immer; ohne eingerichtete Benutzer (Neuinstallation) darf jeder."""
+    with c.db.connect() as conn:
+        fresh = conn.execute("SELECT 1 FROM users WHERE status='active' LIMIT 1").fetchone() is None
+    if fresh:
+        return
+    s = c.sessions.get(request.cookies.get(COOKIE))
+    if s is None or not s.authenticated:
+        raise HTTPException(401, "Nicht angemeldet")
+    with c.db.connect() as conn:
+        row = conn.execute("SELECT is_admin FROM users WHERE id=? AND status='active'", (s.user_id,)).fetchone()
+    if not row or not row["is_admin"]:
+        raise HTTPException(403, "Nur für Administratoren")
+
+
+def _restore_from(request: Request, c: AppContext, src_path: Path, passphrase: str) -> dict:
+    if not _restore_lock.acquire(blocking=False):
+        raise HTTPException(409, "Es läuft bereits eine Wiederherstellung")
+    try:
+        staging = c.settings.data_dir / ".restore-staging"
+        try:
+            with open(src_path, "rb") as f:
+                manifest = backup.extract(f, passphrase, staging)
+        except backup_crypto.BackupError as exc:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise HTTPException(400, f"Backup konnte nicht gelesen werden: {exc}") from exc
+        c.ocr.wait(300)
+        c.backup.stop()
+        backup.apply(c.settings, staging)
+        new_ctx = AppContext.create(c.settings)
+        request.app.state.ctx = new_ctx
+        new_ctx.backup.start_scheduler()
+        return {"ok": True, "manifest": manifest}
+    finally:
+        _restore_lock.release()
+
+
+@router.post("/restore")
+async def restore_upload(request: Request, file: UploadFile = File(...), passphrase: str = Form(...),
+                         c: AppContext = Depends(ctx)):
+    _may_restore(request, c)
+    fd, tmp = tempfile.mkstemp(prefix="slipsnap-restore-", dir=c.settings.data_dir)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            while chunk := await file.read(1024 * 1024):
+                out.write(chunk)
+        return _restore_from(request, c, Path(tmp), passphrase)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+class CloudRestore(BaseModel):
+    file_id: str = Field(min_length=1, max_length=300)
+    passphrase: str = Field(min_length=1, max_length=500)
+
+
+@router.post("/targets/{pid}/restore")
+def restore_cloud(pid: str, body: CloudRestore, request: Request, c: AppContext = Depends(ctx),
+                  _: CurrentUser = Depends(admin_user)):
+    fd, tmp = tempfile.mkstemp(prefix="slipsnap-restore-", dir=c.settings.data_dir)
+    os.close(fd)
+    try:
+        try:
+            _provider(c, pid).download(body.file_id, Path(tmp))
+        except cloud.CloudError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        return _restore_from(request, c, Path(tmp), body.passphrase)
+    finally:
+        Path(tmp).unlink(missing_ok=True)

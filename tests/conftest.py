@@ -29,7 +29,7 @@ def settings(tmp_path) -> Settings:
 
 @pytest.fixture
 def app(settings):
-    application = create_app(settings)
+    application = create_app(settings, start_scheduler=False)
     yield application
     # Hintergrundaufträge dieses Tests abschließen, bevor das Verzeichnis verschwindet
     application.state.ctx.ocr.wait(120)
