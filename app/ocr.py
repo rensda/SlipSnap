@@ -1,0 +1,114 @@
+"""Texterkennung mit Tesseract (lokal) und PDF-Werkzeugen von Poppler."""
+from __future__ import annotations
+
+import io
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+from PIL import Image, ImageOps
+
+LANGS = "deu+eng"
+TIMEOUT = 180
+MIN_PDF_TEXT = 40  # Zeichen; darunter gilt ein PDF als gescannt
+MAX_PDF_PAGES = 30
+
+
+class OcrUnavailable(Exception):
+    pass
+
+
+def available() -> bool:
+    return shutil.which("tesseract") is not None
+
+
+def _prepare(img: Image.Image) -> Image.Image:
+    img = ImageOps.exif_transpose(img).convert("L")
+    # Kleine Fotos vergrößern, große verkleinern – Tesseract mag ca. 300 dpi
+    longest = max(img.size)
+    if longest < 1800:
+        f = 1800 / longest
+        img = img.resize((int(img.width * f), int(img.height * f)), Image.LANCZOS)
+    elif longest > 4200:
+        f = 4200 / longest
+        img = img.resize((int(img.width * f), int(img.height * f)), Image.LANCZOS)
+    return ImageOps.autocontrast(img, cutoff=1)
+
+
+def _tesseract(path: Path, psm: str) -> str:
+    out = subprocess.run(
+        ["tesseract", str(path), "stdout", "-l", LANGS, "--psm", psm],
+        capture_output=True, timeout=TIMEOUT, check=True,
+    )
+    return out.stdout.decode("utf-8", "replace")
+
+
+def _amount_count(text: str) -> int:
+    from .extract import AMOUNT
+
+    return len(AMOUNT.findall(text))
+
+
+def ocr_image(data: bytes) -> str:
+    if not available():
+        raise OcrUnavailable("Tesseract ist nicht installiert")
+    img = _prepare(Image.open(io.BytesIO(data)))
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "page.png"
+        img.save(src)
+        # Zwei Lesarten: automatische Seitenaufteilung (gut für Briefe) und
+        # ein einzelner Textblock (hält bei Kassenbons Betrag und Zeile
+        # zusammen). Genommen wird die Lesart mit mehr erkannten Beträgen.
+        auto = _tesseract(src, "3")
+        block = _tesseract(src, "6")
+        tall = img.height > 1.6 * img.width
+        a, b = _amount_count(auto), _amount_count(block)
+        if b > a or (b == a and tall):
+            return block
+        return auto
+
+
+def pdf_text(data: bytes) -> str:
+    """Eingebetteter Text eines PDFs; bei Scans per OCR der gerenderten Seiten."""
+    with tempfile.TemporaryDirectory() as tmp:
+        pdf = Path(tmp) / "doc.pdf"
+        pdf.write_bytes(data)
+        text = ""
+        if shutil.which("pdftotext"):
+            res = subprocess.run(["pdftotext", "-layout", "-l", str(MAX_PDF_PAGES), str(pdf), "-"],
+                                 capture_output=True, timeout=TIMEOUT)
+            text = res.stdout.decode("utf-8", "replace") if res.returncode == 0 else ""
+        if len(text.strip()) >= MIN_PDF_TEXT:
+            return text
+        if not shutil.which("pdftoppm"):
+            return text
+        subprocess.run(["pdftoppm", "-r", "300", "-gray", "-png", "-l", str(MAX_PDF_PAGES), str(pdf), str(Path(tmp) / "p")],
+                       capture_output=True, timeout=TIMEOUT * 2, check=True)
+        parts = [ocr_image(p.read_bytes()) for p in sorted(Path(tmp).glob("p-*.png"))]
+        return "\n\f\n".join(parts)
+
+
+def pdf_thumbnail(data: bytes, size=(480, 480)) -> bytes | None:
+    if not shutil.which("pdftoppm"):
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        pdf = Path(tmp) / "doc.pdf"
+        pdf.write_bytes(data)
+        res = subprocess.run(["pdftoppm", "-r", "60", "-png", "-f", "1", "-l", "1", "-singlefile", str(pdf), str(Path(tmp) / "t")],
+                             capture_output=True, timeout=60)
+        out = Path(tmp) / "t.png"
+        if res.returncode != 0 or not out.exists():
+            return None
+        img = Image.open(out).convert("RGB")
+        img.thumbnail(size)
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", quality=80)
+        return buf.getvalue()
+
+
+def recognize(pages: list[tuple[str, bytes]]) -> str:
+    texts = []
+    for mime, data in pages:
+        texts.append(pdf_text(data) if mime == "application/pdf" else ocr_image(data))
+    return "\n\f\n".join(t.strip() for t in texts)

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import secrets
 from datetime import date
+from decimal import Decimal, InvalidOperation
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
@@ -41,8 +42,15 @@ def _load(c: AppContext, user: CurrentUser, conn, doc_id: str):
     return row, dek
 
 
-def _serialize(conn, row, dek: bytes, user: CurrentUser) -> dict:
+def _text(row, dek: bytes) -> str:
+    if row["ocr_text"] is None:
+        return ""
+    return crypto.decrypt(dek, row["ocr_text"], _aad(row["id"], "text")).decode()
+
+
+def _serialize(conn, row, dek: bytes, user: CurrentUser, with_text: bool = False) -> dict:
     meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(row["id"], "meta")))
+    meta.pop("doc_type_auto", None)
     owner = conn.execute("SELECT display_name FROM users WHERE id=?", (row["owner_id"],)).fetchone()
     pages = conn.execute(
         "SELECT page_no, mime, size, has_thumb FROM document_pages WHERE document_id=? ORDER BY page_no", (row["id"],)
@@ -55,6 +63,8 @@ def _serialize(conn, row, dek: bytes, user: CurrentUser) -> dict:
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "meta": meta,
+        "ocr_status": row["ocr_status"],
+        **({"text": _text(row, dek)} if with_text else {}),
         "pages": [dict(p) | {"has_thumb": bool(p["has_thumb"])} for p in pages],
     }
 
@@ -64,8 +74,18 @@ def doc_types(_: CurrentUser = Depends(current_user)):
     return {"types": DOC_TYPES}
 
 
+def _matches(doc: dict, text: str, terms: list[str]) -> bool:
+    m = doc["meta"]
+    hay = " ".join(str(x or "") for x in (
+        m.get("title"), m.get("doc_type"), m.get("notes"), m.get("amount"), doc["owner"]["name"],
+        " ".join(m.get("original_names") or []), text,
+    )).lower()
+    return all(t in hay for t in terms)
+
+
 @router.get("")
-def list_docs(c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
+def list_docs(q: str = "", c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
+    terms = [t for t in q.lower().split() if t][:10]
     out = []
     with c.db.connect() as conn:
         rows = conn.execute(
@@ -74,7 +94,12 @@ def list_docs(c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_
         for row in rows:
             try:
                 _, dek = _load(c, user, conn, row["id"])
-                out.append(_serialize(conn, row, dek, user))
+                doc = _serialize(conn, row, dek, user)
+                if row["ocr_status"] == "pending":
+                    c.ocr.enqueue(row["id"], dek)
+                if terms and not _matches(doc, _text(row, dek), terms):
+                    continue
+                out.append(doc)
             except (crypto.DecryptionError, HTTPException):
                 continue
     out.sort(key=lambda d: (d["meta"].get("doc_date") or d["created_at"][:10], d["created_at"]), reverse=True)
@@ -85,7 +110,7 @@ def list_docs(c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_
 async def create_doc(
     files: list[UploadFile] = File(...),
     visibility: Literal["private", "shared"] = Form(...),
-    doc_type: str = Form("Sonstiges"),
+    doc_type: str = Form(""),
     title: str = Form(""),
     doc_date: str = Form(""),
     notes: str = Form(""),
@@ -106,6 +131,8 @@ async def create_doc(
             raise HTTPException(415, str(exc)) from exc
 
     meta = _clean_meta({"title": title, "doc_type": doc_type, "doc_date": doc_date, "notes": notes})
+    if not doc_type.strip():
+        meta["doc_type_auto"] = True  # Art wird nach der Texterkennung vorgeschlagen
     meta["original_names"] = [name[:200] for _, name in pages]
     doc_id = secrets.token_hex(16)
     dek = crypto.random_key()
@@ -130,6 +157,7 @@ async def create_doc(
     except BaseException:
         c.files.delete_document(doc_id)
         raise
+    c.ocr.enqueue(doc_id, dek)
     return result
 
 
@@ -139,7 +167,16 @@ def _clean_meta(m: dict) -> dict:
         "doc_type": (m.get("doc_type") or "Sonstiges").strip()[:60] or "Sonstiges",
         "notes": (m.get("notes") or "").strip()[:5000],
         "doc_date": None,
+        "amount": None,
+        "currency": None,
     }
+    if m.get("amount") not in (None, ""):
+        try:
+            amount = Decimal(str(m["amount"]).replace(",", ".").replace(" ", ""))
+        except InvalidOperation as exc:
+            raise HTTPException(400, "Ungültiger Betrag") from exc
+        out["amount"] = f"{amount:.2f}"
+        out["currency"] = (m.get("currency") or "EUR")[:3].upper()
     if m.get("doc_date"):
         try:
             out["doc_date"] = date.fromisoformat(m["doc_date"]).isoformat()
@@ -152,7 +189,7 @@ def _clean_meta(m: dict) -> dict:
 def get_doc(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     with c.db.connect() as conn:
         row, dek = _load(c, user, conn, doc_id)
-        return _serialize(conn, row, dek, user)
+        return _serialize(conn, row, dek, user, with_text=True)
 
 
 @router.get("/{doc_id}/pages/{page_no}")
@@ -175,6 +212,7 @@ class UpdateDoc(BaseModel):
     doc_type: str | None = Field(default=None, max_length=60)
     doc_date: str | None = None
     notes: str | None = Field(default=None, max_length=5000)
+    amount: str | None = Field(default=None, max_length=20)
     visibility: Literal["private", "shared"] | None = None
 
 
@@ -185,7 +223,10 @@ def update_doc(doc_id: str, body: UpdateDoc, c: AppContext = Depends(ctx), user:
         meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(doc_id, "meta")))
         changes = body.model_dump(exclude_unset=True)
         visibility = changes.pop("visibility", None)
-        meta.update(_clean_meta(meta | {k: v for k, v in changes.items()}) if changes else {})
+        if changes:
+            meta.update(_clean_meta(meta | changes))
+            if "doc_type" in changes:
+                meta.pop("doc_type_auto", None)
         wrapped = row["wrapped_key"]
         if visibility and visibility != row["visibility"]:
             if row["owner_id"] != user.id:
@@ -199,7 +240,17 @@ def update_doc(doc_id: str, body: UpdateDoc, c: AppContext = Depends(ctx), user:
              visibility or row["visibility"], doc_id),
         )
         row = conn.execute("SELECT * FROM documents WHERE id=?", (doc_id,)).fetchone()
-        return _serialize(conn, row, dek, user)
+        return _serialize(conn, row, dek, user, with_text=True)
+
+
+@router.post("/{doc_id}/ocr")
+def rerun_ocr(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
+    """Texterkennung erneut ausführen (z. B. nach einem Update)."""
+    with c.db.transaction() as conn:
+        _, dek = _load(c, user, conn, doc_id)
+        conn.execute("UPDATE documents SET ocr_status='pending' WHERE id=?", (doc_id,))
+    c.ocr.enqueue(doc_id, dek)
+    return {"ok": True}
 
 
 @router.delete("/{doc_id}")

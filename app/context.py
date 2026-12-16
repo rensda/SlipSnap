@@ -17,6 +17,7 @@ class AppContext:
     files: FileStore
     sessions: SessionStore
     family_key: bytes
+    ocr: "object" = None
 
     @classmethod
     def create(cls, settings: Settings) -> "AppContext":
@@ -24,10 +25,14 @@ class AppContext:
         master = crypto.load_or_create_master_key(settings.master_key_file)
         db = Database(settings.db_path, master, settings.backups_dir)
         db.migrate()
-        return cls(
+        ctx = cls(
             settings=settings,
             db=db,
             files=FileStore(settings.files_dir),
             sessions=SessionStore(settings.session_days * 86400),
             family_key=crypto.hkdf(master, "slipsnap/family-key"),
         )
+        from .ocr_worker import OcrWorker
+
+        ctx.ocr = OcrWorker(ctx)
+        return ctx

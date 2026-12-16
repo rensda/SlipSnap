@@ -11,6 +11,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     SLIPSNAP_TLS_KEY=/certs/privkey.pem \
     SLIPSNAP_PORT=8443
 
+# Texterkennung (Tesseract, Deutsch + Englisch) und PDF-Werkzeuge
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng poppler-utils \
+ && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt

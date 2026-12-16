@@ -7,7 +7,7 @@ Belege und Dokumente mit dem Handy erfassen und verschlüsselt archivieren – e
 | Schritt | Inhalt | Status |
 |---|---|---|
 | 1 | Grundgerüst, Benutzer, Passkeys, Verschlüsselung, PWA, Erfassen | ✅ |
-| 2 | OCR (Tesseract, lokal), Händler/Datum/Betrag erkennen | geplant |
+| 2 | OCR (Tesseract, lokal), Händler/Datum/Betrag erkennen | ✅ |
 | 3 | Kategorien, Jahr/Monat, Volltextsuche | geplant |
 | 4 | PDF-Export, Druck, verschlüsseltes Backup (OneDrive, Google Drive, iCloud) | geplant |
 
@@ -34,12 +34,19 @@ Am Handy über „Zum Home-Bildschirm“ (iPhone: Teilen-Menü, Android: Chrome-
 
 ### Privates Image (ghcr.io)
 
-Ist das Repository privat, ist auch das Image privat. Einmalig auf Unraid im Terminal anmelden:
+Das Image ist derzeit öffentlich und braucht keine Anmeldung. Wird es privat gestellt, einmalig auf Unraid im Terminal anmelden:
 
 ```sh
 docker login ghcr.io -u rensda
 # Passwort: GitHub-Token (classic) mit dem Recht "read:packages"
 ```
+
+## Texterkennung
+
+* Nach dem Hochladen erkennt Tesseract (Deutsch + Englisch) im Hintergrund den Text. PDFs mit eingebettetem Text werden direkt gelesen, gescannte PDFs Seite für Seite erkannt.
+* Aus dem Text werden Händler, Datum, Betrag und Dokumentart vorgeschlagen. Leere Felder werden automatisch befüllt, eigene Eingaben bleiben unverändert; abweichende Vorschläge lassen sich in der Detailansicht übernehmen.
+* Der erkannte Text ist wie alles andere mit dem Dokumentschlüssel verschlüsselt. Die Suche durchsucht auch diesen Text.
+* Private Dokumente können nur erkannt werden, solange der Besitzer angemeldet ist (der Schlüssel liegt nur dann im Arbeitsspeicher).
 
 ## Updates
 
