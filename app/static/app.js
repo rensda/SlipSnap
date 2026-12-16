@@ -298,6 +298,7 @@ async function route() {
   if (hash === "/erfassen") return viewCapture();
   if (hash === "/uebersicht") return viewOverview();
   if (hash === "/kategorien") return viewCategories();
+  if (hash === "/arten") return viewDocTypes();
   if (hash === "/einstellungen") return viewSettings();
   if (hash === "/benutzer") return viewUsers();
   if (hash === "/passkeys") return viewPasskeys();
@@ -559,6 +560,38 @@ async function viewCategories() {
   $$("[data-id]").forEach((b) => (b.onclick = () => categorySheet(cats.find((c) => c.id === +b.dataset.id))));
 }
 
+// ---------------------------------------------------------------- Arten verwalten
+async function viewDocTypes() {
+  setTabs("settings");
+  const { types } = await api("/api/doctypes");
+  render(`<div class="navbar"><div class="row"><a class="navbtn" href="#/einstellungen">${icon("back")} Einstellungen</a><div class="title-inline">Arten</div>
+    <button class="navbtn right" id="add" aria-label="Art hinzufügen">${icon("plus")}</button></div></div><main>
+    <div class="section-title">Für die ganze Familie</div><div class="group">${types.map((t) => `
+      <button class="cell" data-id="${t.id}"><span class="grow">${esc(t.name)}</span>${icon("chev", "chev")}</button>`).join("")}</div>
+    <div class="section-foot">Die Art wird nach der Texterkennung automatisch vorgeschlagen. Umbenennen wirkt auf alle Dokumente dieser Art.</div></main>`);
+  $("#add").onclick = () => docTypeSheet(null);
+  $$("[data-id]").forEach((b) => (b.onclick = () => docTypeSheet(types.find((t) => t.id === +b.dataset.id))));
+}
+
+function docTypeSheet(t) {
+  openSheet(`${sheetNav(t ? "Art" : "Neue Art", "Abbrechen", '<button class="navbtn right" id="ok">Sichern</button>')}<main>
+    <div class="section-title"></div><div class="group"><div class="cell"><input id="tn" class="left" placeholder="Name" maxlength="40" value="${esc(t ? t.name : "")}"></div></div>
+    ${t && !t.fixed ? '<div class="section-title"></div><div class="group"><button class="cell destructive" id="del">Art löschen</button></div><div class="section-foot">Dokumente dieser Art gelten danach als „Sonstiges“.</div>' : ""}
+    </main>`, (el, close) => {
+    $("#ok", el).onclick = (e) => busy(e.currentTarget, async () => {
+      const body = { name: $("#tn", el).value.trim() };
+      if (t) await api(`/api/doctypes/${t.id}`, { method: "PATCH", json: body });
+      else await api("/api/doctypes", { method: "POST", json: body });
+      state.types = null; state.docs = null; close(); viewDocTypes();
+    });
+    const del = $("#del", el);
+    if (del) del.onclick = async () => {
+      if (del.dataset.confirm !== "1") { del.dataset.confirm = "1"; del.textContent = "Wirklich löschen?"; return; }
+      try { await api(`/api/doctypes/${t.id}`, { method: "DELETE" }); state.types = null; state.docs = null; close(); viewDocTypes(); } catch (e) { toast(e.message); }
+    };
+  });
+}
+
 function categorySheet(cat) {
   let color = cat ? cat.color : PALETTE[0];
   openSheet(`${sheetNav(cat ? "Kategorie" : "Neue Kategorie", "Abbrechen", '<button class="navbtn right" id="ok">Sichern</button>')}<main>
@@ -796,7 +829,8 @@ function viewSettings() {
       <button class="cell indent" id="pp"><span class="badge-ico bg-indigo">${icon("lock")}</span><span class="grow">Passphrase festlegen</span>${icon("chev", "chev")}</button>
     </div>
     <div class="section-title">Ordnung</div><div class="group">
-      <a class="cell indent" href="#/kategorien"><span class="badge-ico bg-orange">${icon("folderTag")}</span><span class="grow">Kategorien</span>${icon("chev", "chev")}</a></div>
+      <a class="cell indent" href="#/kategorien"><span class="badge-ico bg-orange">${icon("folderTag")}</span><span class="grow">Kategorien</span>${icon("chev", "chev")}</a>
+      <a class="cell indent" href="#/arten"><span class="badge-ico bg-indigo">${icon("doc")}</span><span class="grow">Arten</span>${icon("chev", "chev")}</a></div>
     ${u.is_admin ? `<div class="section-title">Verwaltung</div><div class="group">
       <a class="cell indent" href="#/benutzer"><span class="badge-ico bg-orange">${icon("people")}</span><span class="grow">Benutzer</span>${icon("chev", "chev")}</a>
       <a class="cell indent" href="#/backup"><span class="badge-ico bg-blue">${icon("cloud")}</span><span class="grow">Backup</span>${icon("chev", "chev")}</a></div>` : ""}

@@ -19,14 +19,13 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from . import crypto, export, ocr
+from . import routes_doc_types as dt
 from .context import AppContext
 from .deps import CurrentUser, ctx, current_user
 from .storage import UnsupportedFile, normalize_upload
 
 router = APIRouter(prefix="/api/docs")
 
-DOC_TYPES = ["Kassenbon", "Rechnung", "Vertrag", "Versicherung", "Behörde", "Bank", "Garantie",
-             "Gesundheit", "Urkunde", "Sonstiges"]
 MAX_PAGES = 30
 
 
@@ -56,12 +55,19 @@ def _text(row, dek: bytes) -> str:
     return crypto.decrypt(dek, row["ocr_text"], _aad(row["id"], "text")).decode()
 
 
-def _serialize(conn, row, dek: bytes, user: CurrentUser, with_text: bool = False, cats: dict | None = None) -> dict:
+def _serialize(conn, row, dek: bytes, user: CurrentUser, with_text: bool = False, cats: dict | None = None,
+               types: dict | None = None) -> dict:
     meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(row["id"], "meta")))
     meta.pop("doc_type_auto", None)
     meta.pop("category_auto", None)
     if cats is None:
         cats = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, color FROM categories")}
+    if types is None:
+        types = dt.names(conn)
+    meta["doc_type"] = dt.display(types, meta.get("doc_type"))  # gespeichert ist der Schlüssel
+    ex = meta.get("extracted")
+    if isinstance(ex, dict) and ex.get("doc_type"):
+        ex["doc_type"] = types.get(ex["doc_type"])
     category = cats.get(meta.get("category_id"))
     owner = conn.execute("SELECT display_name FROM users WHERE id=?", (row["owner_id"],)).fetchone()
     pages = conn.execute(
@@ -83,8 +89,9 @@ def _serialize(conn, row, dek: bytes, user: CurrentUser, with_text: bool = False
 
 
 @router.get("/types")
-def doc_types(_: CurrentUser = Depends(current_user)):
-    return {"types": DOC_TYPES}
+def doc_types(c: AppContext = Depends(ctx), _: CurrentUser = Depends(current_user)):
+    with c.db.connect() as conn:
+        return {"types": [t["name"] for t in dt.list_types(conn)]}
 
 
 def _matches(doc: dict, text: str, terms: list[str]) -> bool:
@@ -104,13 +111,14 @@ def doc_day(doc: dict) -> str:
 def _visible(c: AppContext, user: CurrentUser, conn):
     """Alle Dokumente, die der Benutzer sehen und entschlüsseln kann."""
     cats = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, color FROM categories")}
+    types = dt.names(conn)
     rows = conn.execute(
         "SELECT * FROM documents WHERE visibility='shared' OR owner_id=? ORDER BY created_at DESC", (user.id,)
     ).fetchall()
     for row in rows:
         try:
             _, dek = _load(c, user, conn, row["id"])
-            doc = _serialize(conn, row, dek, user, cats=cats)
+            doc = _serialize(conn, row, dek, user, cats=cats, types=types)
         except (crypto.DecryptionError, HTTPException):
             continue
         if row["ocr_status"] == "pending":
@@ -316,6 +324,9 @@ async def create_doc(
         except UnsupportedFile as exc:
             raise HTTPException(415, str(exc)) from exc
 
+    if doc_type.strip():
+        with c.db.connect() as conn:
+            doc_type = dt.key_for(conn, doc_type)
     meta = _clean_meta({"title": title, "doc_type": doc_type, "doc_date": doc_date, "notes": notes,
                         "category_id": category_id or None, "tags": tags.split(",")})
     if not category_id.strip():
@@ -466,6 +477,8 @@ def update_doc(doc_id: str, body: UpdateDoc, c: AppContext = Depends(ctx), user:
         meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(doc_id, "meta")))
         changes = body.model_dump(exclude_unset=True)
         visibility = changes.pop("visibility", None)
+        if "doc_type" in changes:
+            changes["doc_type"] = dt.key_for(conn, changes["doc_type"])
         if changes:
             meta.update(_clean_meta(meta | changes))
             if "doc_type" in changes:
