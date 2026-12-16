@@ -377,3 +377,8 @@ details.rksv .cell { padding-left: 0; padding-right: 0; }
 .chip.sugg span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chip.sugg b { font-weight: 600; }
 details.cell:not([open]) { gap: 0; }
+
+/* gerade gesicherter Beleg in der Liste */
+@keyframes flash-row { 0%, 40% { box-shadow: inset 0 0 0 999px color-mix(in srgb, var(--accent) 22%, transparent); } 100% { box-shadow: inset 0 0 0 999px transparent; } }
+.swipe.flash .doc-cell { animation: flash-row 2s ease-out; }
+@media (prefers-reduced-motion: reduce) { .swipe.flash .doc-cell { animation: none; box-shadow: inset 4px 0 0 var(--accent); } }
