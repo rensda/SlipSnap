@@ -33,6 +33,9 @@ const ICONS = {
   download: '<path d="M12 3v12M8 11l4 4 4-4M5 21h14"/>',
   archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+  list: '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/>',
+  pencil: '<path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M14 6l4 4"/>',
+  undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
 };
 function icon(name, cls = "") {
   return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ""}</svg>`;
@@ -303,6 +306,7 @@ async function route() {
   if (hash === "/kategorien") return viewCategories();
   if (hash === "/arten") return viewDocTypes();
   if (hash === "/papierkorb") return viewTrash();
+  if (hash === "/protokoll") return viewAudit();
   if (hash === "/einstellungen") return viewSettings();
   if (hash === "/benutzer") return viewUsers();
   if (hash === "/passkeys") return viewPasskeys();
@@ -632,6 +636,54 @@ async function viewCategories() {
 }
 
 // ---------------------------------------------------------------- Arten verwalten
+const AUDIT_ICON = { create: ["plus", "bg-green"], update: ["pencil", "bg-blue"], visibility: ["people", "bg-indigo"],
+  delete: ["trash", "bg-orange"], restore: ["undo", "bg-green"], purge: ["trash", "bg-red"], user_delete: ["people", "bg-red"] };
+
+function auditText(e) {
+  const who = e.system ? "SlipSnap" : esc(e.user || "Gelöschter Benutzer");
+  const d = e.detail || {};
+  let what;
+  if (e.doc) what = e.doc.title ? `„${esc(e.doc.title)}“` : "ein Dokument";
+  else what = e.visibility === "private" ? "ein privates Dokument" : "ein Dokument";
+  if (e.owner && (e.system || e.owner !== e.user)) what += ` von ${esc(e.owner)}`;
+  switch (e.action) {
+    case "create": return `${who} hat ${what} erfasst${d.source === "mail" ? " (E-Mail-Import)" : d.source === "share" ? " (geteilt)" : ""}`;
+    case "update": return `${who} hat ${what} geändert${d.fields ? `: ${esc(d.fields.join(", "))}` : ""}`;
+    case "visibility": return `${who} hat ${what} auf ${d.to === "shared" ? "„Für alle“" : "„Nur für mich“"} gestellt`;
+    case "delete": return `${who} hat ${what} in den Papierkorb gelegt`;
+    case "restore": return `${who} hat ${what} wiederhergestellt`;
+    case "purge": return d.auto ? `${what[0].toUpperCase()}${what.slice(1)} wurde nach 30 Tagen im Papierkorb endgültig gelöscht` : `${who} hat ${what} endgültig gelöscht`;
+    case "user_delete": return `${who} hat den Benutzer ${esc(d.user || "?")} gelöscht${d.private_docs ? ` (${d.private_docs} private Dokumente entfernt)` : ""}`;
+    default: return `${who}: ${esc(e.action)}`;
+  }
+}
+
+async function viewAudit() {
+  setTabs("settings");
+  render(`<div class="navbar"><div class="row"><a class="navbtn" href="#/einstellungen">${icon("back")} Einstellungen</a><div class="title-inline">Protokoll</div></div></div>
+    <main><div id="log"><div class="empty"><span class="spinner"></span></div></div>
+    <div class="section-foot">Wer hat wann welches Dokument erfasst, geändert oder gelöscht. Inhalte privater Dokumente werden nicht protokolliert. Einträge werden nach einem Jahr gelöscht.</div></main>`);
+  const all = [];
+  const draw = (more) => {
+    const days = new Map();
+    for (const e of all) { const k = fmtDate(e.at.slice(0, 10)); if (!days.has(k)) days.set(k, []); days.get(k).push(e); }
+    $("#log").innerHTML = all.length ? [...days].map(([k, items]) => `<div class="section-title">${esc(k)}</div><div class="group">${items.map((e) => {
+      const [ic, bg] = AUDIT_ICON[e.action] || ["doc", "bg-gray"];
+      const tag = e.doc && !e.doc.deleted ? "a" : "div";
+      return `<${tag} class="cell indent audit"${tag === "a" ? ` href="#/dokument/${e.doc.id}"` : ""}><span class="badge-ico ${bg}">${icon(ic)}</span>
+        <span class="grow">${auditText(e)}</span><span class="sub nowrap">${new Date(e.at).toLocaleTimeString("de-AT", { hour: "2-digit", minute: "2-digit" })}</span></${tag}>`;
+    }).join("")}</div>`).join("") + (more ? '<div class="group"><button class="cell action" id="more">Ältere laden</button></div>' : "")
+      : `<div class="empty">${icon("list")}<div>Noch keine Einträge.</div></div>`;
+    const m = $("#more");
+    if (m) m.onclick = () => busy(m, load);
+  };
+  const load = async () => {
+    const r = await api(`/api/audit${all.length ? `?before=${all[all.length - 1].id}` : ""}`);
+    all.push(...r.entries); draw(r.more);
+  };
+  await load();
+}
+
 async function viewTrash() {
   setTabs("settings");
   const { docs, keep_days } = await api("/api/docs/trash");
@@ -985,7 +1037,8 @@ function viewSettings() {
     ${u.is_admin ? `<div class="section-title">Verwaltung</div><div class="group">
       <a class="cell indent" href="#/benutzer"><span class="badge-ico bg-orange">${icon("people")}</span><span class="grow">Benutzer</span>${icon("chev", "chev")}</a>
       <a class="cell indent" href="#/backup"><span class="badge-ico bg-blue">${icon("cloud")}</span><span class="grow">Backup</span>${icon("chev", "chev")}</a>
-      <a class="cell indent" href="#/email-import"><span class="badge-ico bg-indigo">${icon("mail")}</span><span class="grow">E-Mail-Import</span>${icon("chev", "chev")}</a></div>` : ""}
+      <a class="cell indent" href="#/email-import"><span class="badge-ico bg-indigo">${icon("mail")}</span><span class="grow">E-Mail-Import</span>${icon("chev", "chev")}</a>
+      <a class="cell indent" href="#/protokoll"><span class="badge-ico bg-gray">${icon("list")}</span><span class="grow">Protokoll</span>${icon("chev", "chev")}</a></div>` : ""}
     <div class="section-title"></div><div class="group"><button class="cell destructive" id="lo">Abmelden</button></div>
     <div class="footer-note">SlipSnap ${esc(state.version)}</div></main>`);
   $("#rc").onclick = () => openSheet(`<main><p></p><div class="group"><div class="cell sub">Der bisherige Wiederherstellungsschlüssel wird ungültig.</div>

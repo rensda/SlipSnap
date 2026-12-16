@@ -151,7 +151,8 @@ class MailImporter:
                             "notes": f"Per E-Mail von {sender[1] or sender[0]}" + (f": {subject}" if subject else ""),
                             "tags": ["E-Mail"],
                         })
-                        docs.store_document(self.ctx, owner, "shared", self.ctx.family_key, pages, meta)
+                        docs.store_document(self.ctx, owner, "shared", self.ctx.family_key, pages, meta,
+                                            source="mail", actor_id=None)
                         result["imported"] += 1
                     else:
                         result["skipped"] += 1
