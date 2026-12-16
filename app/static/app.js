@@ -277,6 +277,7 @@ function setTabs(active) {
   const bar = $("#tabbar");
   bar.classList.toggle("hidden", !active);
   document.body.classList.toggle("no-tabs", !active);
+  document.body.dataset.tab = active || "";
   $$("a", bar).forEach((a) => a.classList.toggle("on", a.dataset.tab === active));
 }
 
@@ -575,11 +576,11 @@ async function viewDoc(id) {
   const types = await loadTypes();
   await loadCategories();
   if (location.hash !== `#/dokument/${id}`) return; // inzwischen weiternavigiert
-  render(`<div class="navbar"><div class="row"><a class="navbtn" href="#/">${icon("back")} Dokumente</a>
+  render(`<div class="navbar doc-nav"><div class="row"><a class="navbtn" href="#/">${icon("back")} Dokumente</a>
       <div class="title-inline ellipsis">${esc(docTitle(d))}</div><button class="navbtn right" id="save">Sichern</button></div></div>
-    <main><div class="pages ${d.pages.length > 1 ? "multi" : ""}" id="pages">${d.pages.map(() => '<div class="page"><span class="spinner"></span></div>').join("")}</div>
-    ${d.pages.length > 1 ? `<div class="section-foot">${d.pages.length} Seiten – seitlich wischen</div>` : ""}
-    <div class="section-title">Details</div><div class="group">
+    <main class="doc-main"><div class="doc-split"><div class="doc-preview"><div class="pages ${d.pages.length > 1 ? "multi" : ""}" id="pages">${d.pages.map(() => '<div class="page"><span class="spinner"></span></div>').join("")}</div>
+    ${d.pages.length > 1 ? `<div class="section-foot">${d.pages.length} Seiten – seitlich wischen</div>` : ""}</div>
+    <div class="doc-side"><div class="section-title">Details</div><div class="group">
       <div class="cell"><label for="t">Titel</label><input id="t" value="${esc(d.meta.title)}" placeholder="${esc(d.meta.doc_type)}"></div>
       <div class="cell"><label for="ty">Art</label><select id="ty">${typeOptions(types, d.meta.doc_type)}</select></div>
       <div class="cell"><label for="ca">Kategorie</label><select id="ca">${categoryOptions(d.meta.category_id)}</select></div>
@@ -604,7 +605,7 @@ async function viewDoc(id) {
         : `<span class="grow">Für alle</span><span class="value">von ${esc(d.owner.name)}</span>`}</div></div>
     <div class="section-foot">${d.visibility === "private" ? "Mit deinem persönlichen Schlüssel verschlüsselt. Nur du kannst dieses Dokument sehen." : "Alle Familienmitglieder können dieses Dokument sehen."}</div>
     ${d.is_owner || state.user.is_admin ? `<div class="section-title"></div><div class="group"><button class="cell destructive" id="del">Dokument löschen</button></div>` : ""}
-    <div class="footer-note">Erfasst am ${esc(fmtDate(d.created_at))}${d.meta.original_names && d.meta.original_names[0] ? ` · ${esc(d.meta.original_names.join(", "))}` : ""}</div></main>`);
+    <div class="footer-note">Erfasst am ${esc(fmtDate(d.created_at))}${d.meta.original_names && d.meta.original_names[0] ? ` · ${esc(d.meta.original_names.join(", "))}` : ""}</div></div></div></main>`);
   let vis = d.visibility;
   $$("#vis button").forEach((b) => {
     b.classList.toggle("on", b.dataset.v === vis);
