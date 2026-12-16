@@ -22,6 +22,7 @@ from starlette.background import BackgroundTask
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from . import crypto, export, ocr
+from . import audit
 from . import trash as trash_mod
 from . import routes_doc_types as dt
 from .context import AppContext
@@ -514,7 +515,7 @@ async def inbox(request: Request, visibility: Literal["private", "shared"] = "sh
     pages = prepare_pages(raw)
     meta = _clean_meta({"tags": []})
     wrap_key = c.family_key if visibility == "shared" else user_key
-    doc_id, _ = store_document(c, user_id, visibility, wrap_key, pages, meta)
+    doc_id, _ = store_document(c, user_id, visibility, wrap_key, pages, meta, source="share")
     return {"ok": True, "id": doc_id, "message": "In SlipSnap gesichert"}
 
 
@@ -530,7 +531,8 @@ def prepare_pages(raw: list[tuple[bytes, str, str]]) -> list:
 
 
 def store_document(c: AppContext, owner_id: int, visibility: str, wrap_key: bytes, pages: list, meta: dict,
-                   auto_type: bool = True, auto_category: bool = True) -> tuple[str, bytes]:
+                   auto_type: bool = True, auto_category: bool = True, source: str = "app",
+                   actor_id: int | None = -1) -> tuple[str, bytes]:
     """Speichert ein neues Dokument verschlüsselt und stellt es in die Texterkennung."""
     if not pages or len(pages) > MAX_PAGES:
         raise HTTPException(400, f"Bitte 1 bis {MAX_PAGES} Dateien auswählen")
@@ -557,6 +559,8 @@ def store_document(c: AppContext, owner_id: int, visibility: str, wrap_key: byte
                     "INSERT INTO document_pages(document_id, page_no, mime, size, has_thumb) VALUES (?,?,?,?,?)",
                     (doc_id, i, mime, len(content), int(thumb is not None)),
                 )
+            audit.log(conn, owner_id if actor_id == -1 else actor_id, "create", doc_id, visibility, owner_id,
+                      source=source, pages=len(pages))
     except BaseException:
         c.files.delete_document(doc_id)
         raise
@@ -683,6 +687,7 @@ def update_doc(doc_id: str, body: UpdateDoc, c: AppContext = Depends(ctx), user:
         meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(doc_id, "meta")))
         changes = body.model_dump(exclude_unset=True)
         visibility = changes.pop("visibility", None)
+        before = dict(meta)
         if "doc_type" in changes:
             changes["doc_type"] = dt.key_for(conn, changes["doc_type"])
         if changes:
@@ -703,6 +708,12 @@ def update_doc(doc_id: str, body: UpdateDoc, c: AppContext = Depends(ctx), user:
             (crypto.encrypt(dek, json.dumps(meta).encode(), _aad(doc_id, "meta")), wrapped,
              visibility or row["visibility"], doc_id),
         )
+        new_vis = visibility or row["visibility"]
+        fields = audit.changed_fields(before, meta, changes.keys())
+        if fields:
+            audit.log(conn, user.id, "update", doc_id, new_vis, row["owner_id"], fields=fields)
+        if new_vis != row["visibility"]:
+            audit.log(conn, user.id, "visibility", doc_id, new_vis, row["owner_id"], to=new_vis)
         row = conn.execute("SELECT * FROM documents WHERE id=?", (doc_id,)).fetchone()
         return _serialize(conn, row, dek, user, with_text=True)
 
@@ -726,6 +737,7 @@ def delete_doc(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = De
             raise HTTPException(403, "Nur der Besitzer oder ein Admin kann löschen")
         conn.execute("UPDATE documents SET deleted_at=strftime('%Y-%m-%dT%H:%M:%SZ','now'), deleted_by=? WHERE id=?",
                      (user.id, doc_id))
+        audit.log(conn, user.id, "delete", doc_id, row["visibility"], row["owner_id"])
     return {"ok": True, "trash": True}
 
 
@@ -736,6 +748,7 @@ def restore_doc(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = D
         if not _may_delete(user, row):
             raise HTTPException(403, "Nur der Besitzer oder ein Admin kann wiederherstellen")
         conn.execute("UPDATE documents SET deleted_at=NULL, deleted_by=NULL WHERE id=?", (doc_id,))
+        audit.log(conn, user.id, "restore", doc_id, row["visibility"], row["owner_id"])
     return {"ok": True}
 
 
@@ -747,5 +760,6 @@ def purge_doc(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = Dep
         if not _may_delete(user, row):
             raise HTTPException(403, "Nur der Besitzer oder ein Admin kann löschen")
         conn.execute("DELETE FROM documents WHERE id=?", (doc_id,))
+        audit.log(conn, user.id, "purge", doc_id, row["visibility"], row["owner_id"])
     c.files.delete_document(doc_id)
     return {"ok": True}
