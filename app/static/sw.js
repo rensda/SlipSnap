@@ -1,7 +1,7 @@
 /* Service Worker: nur die App-Hülle wird gecacht, niemals Dokumente oder API-Antworten.
    Ausnahme: über das Teilen-Menü (Android) empfangene Dateien liegen kurz in SHARE,
    bis die App sie übernimmt und den Cache sofort leert. */
-const CACHE = "slipsnap-shell-v2";
+const CACHE = "slipsnap-shell-v3";
 const SHARE = "slipsnap-share";
 const SHELL = ["/", "/static/styles.css", "/static/app.js", "/static/icons/icon-512.png", "/manifest.webmanifest"];
 
@@ -34,6 +34,6 @@ self.addEventListener("fetch", (e) => {
     fetch(e.request).then((res) => {
       if (res.ok && SHELL.includes(url.pathname)) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
       return res;
-    }).catch(() => caches.match(e.request))
+    }).catch(() => caches.match(e.request, { ignoreSearch: true }))
   );
 });
