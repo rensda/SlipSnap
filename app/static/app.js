@@ -24,6 +24,8 @@ const ICONS = {
   shield: '<path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/>',
   logout: '<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l5-5-5-5M15 12H3"/>',
   trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+  trend: '<path d="M3 17l5-5 4 3 8-8"/><path d="M15 7h5v5"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
   filter: '<path d="M4 6h16M7 12h10M10 18h4"/>',
   tag: '<path d="M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9z"/><circle cx="8" cy="8" r="1.5"/>',
@@ -50,6 +52,32 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const MONTHS = ["Jänner", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
 const fmtAmount = (a, cur) => a ? `${Number(a).toLocaleString("de-AT", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${cur === "EUR" || !cur ? "€" : esc(cur)}` : "";
 const fmtDate = (iso) => { if (!iso) return ""; const [y, m, d] = iso.slice(0, 10).split("-"); return `${d}.${m}.${y}`; };
+
+// Haptisches Feedback: Android über vibrate; iPhone über den (inoffiziellen) Schalter-Trick ab iOS 18 –
+// funktioniert nicht auf jeder iOS-Version, schadet aber nicht.
+function haptic() {
+  try {
+    if (navigator.vibrate) { navigator.vibrate(12); return; }
+    const l = document.createElement("label");
+    l.setAttribute("aria-hidden", "true");
+    l.style.display = "none";
+    l.innerHTML = '<input type="checkbox" switch>';
+    document.body.append(l);
+    l.click();
+    l.remove();
+  } catch { /* egal */ }
+}
+
+// Bestätigung in der Bildschirmmitte („Gesichert“) wie bei iOS
+function hud(msg = "Gesichert") {
+  let h = $("#hud");
+  if (!h) { h = document.createElement("div"); h.id = "hud"; h.className = "hud"; h.setAttribute("role", "status"); document.body.append(h); }
+  h.innerHTML = `${icon("check")}<span>${esc(msg)}</span>`;
+  h.classList.remove("show"); void h.offsetWidth; h.classList.add("show");
+  haptic();
+  clearTimeout(hud._t);
+  hud._t = setTimeout(() => h.classList.remove("show"), 1300);
+}
 
 function toast(msg) {
   const t = $("#toast");
@@ -393,13 +421,30 @@ function thumbHtml(d) {
   return `<span class="thumb">${icon(p && p.mime === "application/pdf" ? "pdf" : "doc")}</span>`;
 }
 
+// Händler-Symbol: Initialen in der Kategoriefarbe (ohne Kategorie: feste Farbe je Händler)
+const MONO_COLORS = ["#FF9500", "#007AFF", "#34C759", "#AF52DE", "#FF2D55", "#5856D6", "#00C7BE", "#FF3B30", "#A2845E"];
+function leadHtml(d) {
+  const t = (d.meta.title || "").trim();
+  if (!t) return thumbHtml(d);
+  const words = t.replace(/[^\p{L}\p{N} ]/gu, " ").split(/\s+/).filter(Boolean);
+  const ini = (words.length > 1 ? words[0][0] + words[1][0] : (words[0] || t).slice(0, 1)).toUpperCase();
+  let h = 0;
+  for (const ch of t.toLowerCase()) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  const color = d.category && d.category.color ? d.category.color : MONO_COLORS[h % MONO_COLORS.length];
+  return `<span class="mono" data-color="${esc(color)}">${esc(ini)}</span>`;
+}
+
+function paintMono(root = document) {
+  $$(".mono[data-color]", root).forEach((m) => { m.style.setProperty("--c", m.dataset.color); });
+}
+
 async function viewDocs() {
   setTabs("docs");
   render(`<div class="navbar large"><h1>Dokumente</h1>
     <label class="search">${icon("search")}<input id="q" type="search" placeholder="Suchen, z. B. Spar Dezember über 50 €" value="${esc(state.query)}"></label>
     <div class="segmented" id="seg"><button data-f="all">Alle</button><button data-f="private">Nur für mich</button><button data-f="shared">Für alle</button></div>
     <div class="chips" id="chips"></div></div>
-    <main id="list"><div class="empty"><span class="spinner"></span></div></main>`);
+    <main id="list">${skeletonList()}</main>`);
   $$("#seg button").forEach((b) => {
     b.classList.toggle("on", b.dataset.f === state.filter);
     b.onclick = () => { state.filter = b.dataset.f; $$("#seg button").forEach((x) => x.classList.toggle("on", x === b)); loadDocs(); };
@@ -436,6 +481,85 @@ async function loadDocs() {
   }
 }
 
+// Wischgesten in der Liste: nach links = Teilen/Löschen, nach rechts = Sichtbarkeit umschalten
+function initSwipe(list) {
+  let open = null;
+  const close = (sw) => { if (!sw) return; const a = $("a", sw); a.style.transition = ""; a.style.transform = ""; sw.classList.remove("open-l", "open-r"); if (open === sw) open = null; };
+  $$(".swipe", list).forEach((sw) => {
+    const a = $("a", sw);
+    const own = sw.dataset.own === "1";
+    const rightW = $(".sw-r", sw).children.length * 76;
+    let x0 = 0, y0 = 0, dx = 0, mode = null, base = 0;
+    a.addEventListener("touchstart", (e) => {
+      if (open && open !== sw) close(open);
+      const t = e.touches[0]; x0 = t.clientX; y0 = t.clientY; dx = 0; mode = null;
+      base = sw.classList.contains("open-r") ? -rightW : 0;
+      a.style.transition = "none";
+    }, { passive: true });
+    a.addEventListener("touchmove", (e) => {
+      const t = e.touches[0]; const mx = t.clientX - x0, my = t.clientY - y0;
+      if (!mode) { if (Math.abs(mx) < 8 && Math.abs(my) < 8) return; mode = Math.abs(mx) > Math.abs(my) ? "h" : "v"; }
+      if (mode !== "h") return;
+      e.preventDefault();
+      dx = base + mx;
+      if (dx > 0 && !own) dx = 0;
+      if (dx > 0) dx = Math.min(dx, 120);
+      if (dx < -rightW) dx = -rightW - Math.sqrt(-rightW - dx) * 2;
+      a.style.transform = `translateX(${dx}px)`;
+      sw.classList.toggle("show-l", dx > 0);
+      sw.classList.toggle("show-r", dx < 0);
+    }, { passive: false });
+    a.addEventListener("touchend", () => {
+      a.style.transition = "";
+      if (mode !== "h") return;
+      sw.dataset.swiped = "1"; setTimeout(() => delete sw.dataset.swiped, 350);
+      if (dx > 72) { a.style.transform = ""; runAct(sw, "vis"); return; }
+      if (dx < -48) { a.style.transform = `translateX(${-rightW}px)`; sw.classList.add("open-r"); open = sw; haptic(); return; }
+      close(sw);
+    });
+    a.addEventListener("click", (e) => {
+      if (sw.dataset.swiped || sw.classList.contains("open-r")) { e.preventDefault(); close(sw); }
+    });
+    $$("[data-act]", sw).forEach((b) => (b.onclick = () => runAct(sw, b.dataset.act)));
+  });
+}
+
+async function runAct(sw, act) {
+  const id = sw.dataset.id;
+  const a = $("a", sw);
+  if (act === "share") {
+    a.style.transform = ""; sw.classList.remove("open-r");
+    toast("Datei wird vorbereitet…");
+    try { offerFile(await fetchFile(`/api/docs/${id}/export.pdf?download=true`)); } catch (e) { toast(e.message); }
+    return;
+  }
+  if (act === "del") {
+    sw.classList.add("removing");
+    try {
+      await api(`/api/docs/${id}`, { method: "DELETE" });
+      haptic();
+      state.docs = (state.docs || []).filter((d) => d.id !== id);
+      setTimeout(() => { drawList(); toast("In den Papierkorb verschoben"); }, 220);
+    } catch (e) { sw.classList.remove("removing"); a.style.transform = ""; toast(e.message); }
+    return;
+  }
+  if (act === "vis") {
+    const to = sw.dataset.vis === "private" ? "shared" : "private";
+    try {
+      await api(`/api/docs/${id}`, { method: "PATCH", json: { visibility: to } });
+      haptic();
+      toast(to === "shared" ? "Für alle sichtbar" : "Nur für dich sichtbar");
+      loadDocs();
+    } catch (e) { toast(e.message); }
+  }
+}
+
+function skeletonList(n = 6) {
+  return `<div class="section-title"><span class="sk sk-line w-s"></span></div><div class="group">${Array.from({ length: n }, (_, i) => `
+    <div class="cell doc-cell indent"><span class="sk sk-tile"></span><div class="grow"><span class="sk sk-line w-${["l", "m", "xl"][i % 3]}"></span>
+    <span class="sk sk-line small w-${["m", "s", "m"][i % 3]}"></span></div><span class="sk sk-line w-a"></span></div>`).join("")}</div>`;
+}
+
 function drawList() {
   const list = $("#list");
   if (!list) return;
@@ -444,7 +568,8 @@ function drawList() {
   const filtered = state.query.trim() || state.filter !== "all" || Object.values(state.filters).some((v) => v !== "");
   if (!docs.length) {
     list.innerHTML = smart + `<div class="empty">${icon("receipt", "big")}<h2>${filtered ? "Nichts gefunden" : "Noch keine Dokumente"}</h2>
-      <p>${filtered ? "Versuche einen anderen Suchbegriff oder Filter." : "Tippe auf „Erfassen“, um deinen ersten Beleg zu fotografieren."}</p></div>`;
+      <p>${filtered ? "Versuche einen anderen Suchbegriff oder Filter." : "Fotografiere einen Kassenbon oder lade eine Rechnung hoch."}</p>
+      ${filtered ? "" : `<a class="btn primary-cta" href="#/erfassen">${icon("camera")} Ersten Beleg scannen</a>`}</div>`;
     return;
   }
   const groups = new Map();
@@ -458,13 +583,18 @@ function drawList() {
   const sum = state.summary ? `<div class="summary row-between"><span>${state.summary.count} ${state.summary.count === 1 ? "Dokument" : "Dokumente"}${Number(state.summary.total) ? ` · ${fmtAmount(state.summary.total, "EUR")}` : ""}</span>
     <a class="inline-link" href="${esc(`/api/docs/export.zip${qs ? `?${qs}` : ""}`)}" data-file>${icon("archive")} Als ZIP</a></div>` : "";
   list.innerHTML = smart + sum + [...groups].map(([k, items]) => `<div class="section-title">${esc(k)}</div><div class="group">${items.map((d) => `
-    <a class="cell doc-cell indent" href="#/dokument/${d.id}">${thumbHtml(d)}
+    <div class="swipe" data-id="${d.id}" data-vis="${d.visibility}" data-own="${d.is_owner ? 1 : 0}" data-del="${d.is_owner || state.user.is_admin ? 1 : 0}">
+    ${d.is_owner ? `<div class="sw-bg sw-l"><button data-act="vis" class="${d.visibility === "private" ? "bg-indigo" : "bg-gray"}">${icon(d.visibility === "private" ? "people" : "lock")}<span>${d.visibility === "private" ? "Für alle" : "Nur für mich"}</span></button></div>` : ""}
+    <div class="sw-bg sw-r"><button data-act="share" class="bg-blue">${icon("share")}<span>Teilen</span></button>${d.is_owner || state.user.is_admin ? `<button data-act="del" class="bg-red">${icon("trash")}<span>Löschen</span></button>` : ""}</div>
+    <a class="cell doc-cell indent" href="#/dokument/${d.id}">${leadHtml(d)}
       <div class="grow"><div class="row-between"><span class="title ellipsis">${esc(docTitle(d))}</span><span class="amount">${fmtAmount(d.meta.amount, d.meta.currency)}</span></div>
       <div class="meta">${d.visibility === "private" ? icon("lock") : icon("people")}<span>${esc(fmtDate(docDate(d)))}</span>
       ${d.category ? `${dot(d.category.color)}<span class="ellipsis">${esc(d.category.name)}</span>` : ""}
       ${d.category ? "" : `<span class="pill">${esc(d.meta.doc_type)}</span>`}${d.ocr_status === "pending" ? '<span class="pill working">Text wird erkannt…</span>' : ""}${d.duplicates && d.duplicates.length ? '<span class="pill warn">Duplikat?</span>' : ""}${d.is_owner ? "" : `<span>· ${esc(d.owner.name)}</span>`}</div></div>
-      ${icon("chev", "chev")}</a>`).join("")}</div>`).join("");
+      ${icon("chev", "chev")}</a></div>`).join("")}</div>`).join("");
   paintDots(list);
+  paintMono(list);
+  initSwipe(list);
 }
 
 async function loadFavs() {
@@ -641,13 +771,13 @@ function monthChart(months, year) {
 }
 
 async function viewTrends(params) {
-  setTabs("overview");
+  setTabs("trends");
   const q = new URLSearchParams();
   if (params.get("jahr")) q.set("year", params.get("jahr"));
   if (state.ovOwner) q.set("owner", state.ovOwner);
   const t = await api(`/api/docs/trends?${q}`);
   const yrs = [...new Set([...t.years, t.year])].sort((a, b) => b - a);
-  render(`<div class="navbar"><div class="row"><a class="navbtn" href="#/uebersicht">${icon("back")} Übersicht</a><div class="title-inline">Ausgaben-Trends</div>
+  render(`<div class="navbar"><div class="row"><span class="navbtn"></span><div class="title-inline">Ausgaben-Trends</div>
       <select class="navbtn right plain" id="yr" aria-label="Jahr">${yrs.map((y) => `<option ${y === t.year ? "selected" : ""}>${y}</option>`).join("")}</select></div></div><main>
     <div class="group"><div class="cell hero-num"><div class="grow"><div class="sub">Ausgaben ${t.year}</div><div class="big">${fmtAmount(t.summary.total, "EUR") || "0,00 €"}</div>
       <div class="sub">${t.year - 1}: ${fmtAmount(t.summary.prev_total, "EUR") || "0,00 €"} ${deltaHtml(t.summary.total, t.summary.prev_total)}</div></div></div></div>
@@ -833,6 +963,7 @@ async function viewDoc(id) {
   const types = await loadTypes();
   await loadCategories();
   if (location.hash !== `#/dokument/${id}`) return; // inzwischen weiternavigiert
+  const sugg = suggestionChips(d);
   render(`<div class="navbar doc-nav"><div class="row"><a class="navbtn" href="#/">${icon("back")} Dokumente</a>
       <div class="title-inline ellipsis">${esc(docTitle(d))}</div><button class="navbtn right" id="save">Sichern</button></div></div>
     <main class="doc-main"><div class="doc-split"><div class="doc-preview"><div class="pages ${d.pages.length > 1 ? "multi" : ""}" id="pages">${d.pages.map(() => '<div class="page"><span class="spinner"></span></div>').join("")}</div>
@@ -840,33 +971,32 @@ async function viewDoc(id) {
     <div class="doc-side">${d.duplicates && d.duplicates.length ? `<div class="section-title">Mögliches Duplikat</div><div class="group">${d.duplicates.map((x) => `
       <a class="cell indent" href="#/dokument/${esc(x.id)}"><span class="badge-ico bg-orange">${icon("doc")}</span><div class="grow"><div class="ellipsis">${esc(x.title || "Dokument")}</div><div class="sub">${esc(fmtDate(x.date))}</div></div>${icon("chev", "chev")}</a>`).join("")}</div>
       <div class="section-foot">Gleiche Datei oder gleicher Händler, Datum und Betrag. Ist es doppelt erfasst, lösche eines der beiden.</div>` : ""}
-    <div class="section-title">Details</div><div class="group">
-      <div class="cell"><label for="t">Titel</label><input id="t" value="${esc(d.meta.title)}" placeholder="${esc(d.meta.doc_type)}"></div>
-      <div class="cell"><label for="ty">Art</label><select id="ty">${typeOptions(types, d.meta.doc_type)}</select></div>
-      <div class="cell"><label for="ca">Kategorie</label><select id="ca">${categoryOptions(d.meta.category_id)}</select></div>
-      <div class="cell"><label for="dt">Datum</label><input id="dt" type="date" value="${esc(d.meta.doc_date || "")}"></div>
-      <div class="cell"><label for="am">Betrag</label><input id="am" inputmode="decimal" placeholder="0,00" value="${esc(d.meta.amount ? String(d.meta.amount).replace(".", ",") : "")}"><span class="value">€</span></div>
-      <div class="cell"><label for="tg">Schlagwörter</label><input id="tg" placeholder="z. B. Steuer 2026, Garantie" value="${esc((d.meta.tags || []).join(", "))}"></div>
-      <div class="cell stack"><label for="n" class="sub">Notizen</label><textarea id="n" placeholder="Optional">${esc(d.meta.notes)}</textarea></div>
+    <div class="doc-actions">
+      <a href="/api/docs/${esc(id)}/export.pdf?download=true" data-file>${icon("share")}<span>Teilen</span></a>
+      <a href="/api/docs/${esc(id)}/export.pdf" data-file="print">${icon("printer")}<span>Drucken</span></a>
+      ${d.ocr_status !== "pending" ? `<button id="reocr">${icon("search")}<span>Text neu</span></button>` : ""}
+      ${d.is_owner || state.user.is_admin ? `<button id="del" class="danger">${icon("trash")}<span>Löschen</span></button>` : ""}
     </div>
-    ${suggestionsHtml(d)}
+    <div class="group">
+      <div class="cell"><label for="t">Titel</label><input id="t" value="${esc(d.meta.title)}" placeholder="${esc(d.meta.doc_type)}"></div>${sugg.title || ""}
+      <div class="cell"><label for="dt">Datum</label><input id="dt" type="date" value="${esc(d.meta.doc_date || "")}"></div>${sugg.doc_date || ""}
+      <div class="cell"><label for="am">Betrag</label><input id="am" inputmode="decimal" placeholder="0,00" value="${esc(d.meta.amount ? String(d.meta.amount).replace(".", ",") : "")}"><span class="value">€</span></div>${sugg.amount || ""}
+      <div class="cell"><label for="ty">Art</label><select id="ty">${typeOptions(types, d.meta.doc_type)}</select></div>${sugg.doc_type || ""}
+      <div class="cell"><label for="ca">Kategorie</label><select id="ca">${categoryOptions(d.meta.category_id)}</select></div>
+      <div class="cell">${d.is_owner ? `<div class="segmented grow" id="vis"><button data-v="private">${icon("lock")} Nur für mich</button><button data-v="shared">${icon("people")} Für alle</button></div>`
+        : `<span class="grow">Sichtbar für alle</span><span class="value">von ${esc(d.owner.name)}</span>`}</div>
+    </div>
+    <div class="group">
+      <div class="cell"><label for="tg">Schlagwörter</label><input id="tg" placeholder="z. B. Steuer 2026" value="${esc((d.meta.tags || []).join(", "))}"></div>
+      <div class="cell stack"><textarea id="n" class="compact" placeholder="Notizen">${esc(d.meta.notes)}</textarea></div>
+    </div>
     ${itemsHtml(d.meta.items)}
     ${rksvHtml(d.meta.rksv)}
-    <div class="section-title">Erkannter Text</div><div class="group">
+    <div class="group">
       ${d.ocr_status === "pending" ? '<div class="cell sub"><span class="spinner dark"></span> Text wird erkannt…</div>'
         : d.ocr_status === "failed" ? '<div class="cell sub warn">Texterkennung fehlgeschlagen</div>'
-        : d.text && d.text.trim() ? `<details class="cell stack"><summary>${esc(d.text.trim().split("\n").length)} Zeilen anzeigen</summary><pre class="ocr">${esc(d.text.trim())}</pre></details>`
-        : '<div class="cell sub">Kein Text gefunden</div>'}
-      ${d.ocr_status !== "pending" ? '<button class="cell action" id="reocr">Text neu erkennen</button>' : ""}</div>
-    <div class="section-title">Exportieren</div><div class="group">
-      <a class="cell indent" href="/api/docs/${esc(id)}/export.pdf?download=true" data-file><span class="badge-ico bg-red">${icon("pdf")}</span><span class="grow">Als PDF sichern</span></a>
-      <a class="cell indent" href="/api/docs/${esc(id)}/export.pdf" data-file="print"><span class="badge-ico bg-gray">${icon("printer")}</span><span class="grow">Drucken</span>${icon("chev", "chev")}</a></div>
-    <div class="section-foot">Das PDF enthält alle Seiten und den erkannten Text, es ist also durchsuchbar. Am iPhone öffnet sich das Teilen-Menü – dort „In Dateien sichern“ oder „Drucken“.</div>
-    <div class="section-title">Sichtbarkeit</div><div class="group">
-      <div class="cell">${d.is_owner ? `<div class="segmented grow" id="vis"><button data-v="private">${"Nur für mich"}</button><button data-v="shared">Für alle</button></div>`
-        : `<span class="grow">Für alle</span><span class="value">von ${esc(d.owner.name)}</span>`}</div></div>
-    <div class="section-foot">${d.visibility === "private" ? "Mit deinem persönlichen Schlüssel verschlüsselt. Nur du kannst dieses Dokument sehen." : "Alle Familienmitglieder können dieses Dokument sehen."}</div>
-    ${d.is_owner || state.user.is_admin ? `<div class="section-title"></div><div class="group"><button class="cell destructive" id="del">Dokument löschen</button></div>` : ""}
+        : d.text && d.text.trim() ? `<details class="cell stack"><summary>Erkannter Text <span class="sub">· ${esc(d.text.trim().split("\n").length)} Zeilen</span></summary><pre class="ocr">${esc(d.text.trim())}</pre></details>`
+        : '<div class="cell sub">Kein Text gefunden</div>'}</div>
     <div class="footer-note">Erfasst am ${esc(fmtDate(d.created_at))}${d.meta.original_names && d.meta.original_names[0] ? ` · ${esc(d.meta.original_names.join(", "))}` : ""}</div></div></div></main>`);
   let vis = d.visibility;
   $$("#vis button").forEach((b) => {
@@ -878,7 +1008,7 @@ async function viewDoc(id) {
       category_id: $("#ca").value ? Number($("#ca").value) : null, tags: $("#tg").value.split(",").map((t) => t.trim()).filter(Boolean) };
     if (d.is_owner) body.visibility = vis;
     await api(`/api/docs/${id}`, { method: "PATCH", json: body });
-    toast("Gesichert"); viewDoc(id);
+    hud("Gesichert"); viewDoc(id);
   });
   const re = $("#reocr");
   if (re) re.onclick = () => busy(re, async () => { await api(`/api/docs/${id}/ocr`, { method: "POST" }); viewDoc(id); });
@@ -888,7 +1018,8 @@ async function viewDoc(id) {
     if (field === "doc_date") $("#dt").value = value;
     if (field === "amount") $("#am").value = value.replace(".", ",");
     if (field === "doc_type") $("#ty").value = value;
-    b.closest(".cell").remove();
+    b.closest(".sugg-row").remove();
+    haptic();
     toast("Übernommen – zum Speichern auf „Sichern“ tippen");
   }));
   if (d.ocr_status === "pending") {
@@ -939,27 +1070,28 @@ async function viewDoc(id) {
   });
 }
 
-function suggestionsHtml(d) {
+// „Erkannt“-Vorschläge als Chip direkt unter dem jeweiligen Feld
+function suggestionChips(d) {
   const ex = d.meta.extracted;
-  if (!ex) return "";
-  const rows = [
-    ["title", "Händler", ex.merchant, d.meta.title, ex.merchant],
-    ["doc_date", "Datum", ex.date, d.meta.doc_date, fmtDate(ex.date)],
-    ["amount", "Betrag", ex.amount, d.meta.amount, fmtAmount(ex.amount, ex.currency)],
-    ["doc_type", "Art", ex.doc_type, d.meta.doc_type, ex.doc_type],
-  ].filter(([, , v, cur]) => v && v !== cur);
-  if (!rows.length) return "";
-  return `<div class="section-title">Erkannt</div><div class="group">${rows.map(([f, label, v, , shown]) => `
-    <div class="cell"><span class="grow"><span class="sub">${label}</span><br>${esc(shown)}</span>
-    <button class="navbtn right" data-apply="${f}" data-value="${esc(v)}">Übernehmen</button></div>`).join("")}</div>`;
+  const out = {};
+  if (!ex) return out;
+  [
+    ["title", ex.merchant, d.meta.title, ex.merchant],
+    ["doc_date", ex.date, d.meta.doc_date, fmtDate(ex.date)],
+    ["amount", ex.amount, d.meta.amount, fmtAmount(ex.amount, ex.currency)],
+    ["doc_type", ex.doc_type, d.meta.doc_type, ex.doc_type],
+  ].filter(([, v, cur]) => v && v !== cur).forEach(([f, v, , shown]) => {
+    out[f] = `<div class="sugg-row"><button class="chip sugg" data-apply="${f}" data-value="${esc(v)}">${icon("check")}<span>Erkannt: <b>${esc(shown)}</b></span></button></div>`;
+  });
+  return out;
 }
 
 // Einzelposten des Kassenbons
 function itemsHtml(items) {
   if (!items || !items.length) return "";
   const qty = (q) => q && q !== 1 ? `${Number(q).toLocaleString("de-AT", { maximumFractionDigits: 3 })} × ` : "";
-  return `<div class="section-title">Einzelposten (${items.length})</div><div class="group">
-    <details class="cell stack"><summary>Artikel anzeigen</summary>${items.map((it) => `
+  return `<div class="group">
+    <details class="cell stack"><summary>Einzelposten <span class="sub">· ${items.length} Artikel</span></summary>${items.map((it) => `
       <div class="row-between item-row"><span class="ellipsis">${qty(it.qty)}${esc(it.name)}</span><span class="value">${fmtAmount(it.price, "EUR")}</span></div>`).join("")}</details></div>`;
 }
 
@@ -967,13 +1099,13 @@ function itemsHtml(items) {
 function rksvHtml(r) {
   if (!r) return "";
   const t = r.datetime ? new Date(r.datetime).toLocaleTimeString("de-AT", { hour: "2-digit", minute: "2-digit" }) : "";
-  return `<div class="section-title">QR-Code der Registrierkasse</div><div class="group">
+  return `<div class="group"><details class="cell stack rksv"><summary>${icon("shield")} QR-Code der Registrierkasse <span class="sub">· ${fmtAmount(r.amount, "EUR")}</span></summary>
     <div class="cell"><span class="grow">Datum, Uhrzeit</span><span class="value">${esc(fmtDate(r.date))}${t ? `, ${esc(t)}` : ""}</span></div>
     <div class="cell"><span class="grow">Gesamt</span><span class="value">${fmtAmount(r.amount, "EUR")}</span></div>
     ${Object.entries(r.vat || {}).map(([k, v]) => `<div class="cell indent"><span class="grow sub">MwSt-Satz ${esc(k)}</span><span class="value">${fmtAmount(v, "EUR")}</span></div>`).join("")}
     <div class="cell"><span class="grow">Belegnummer</span><span class="value">${esc(r.receipt_no)}</span></div>
-    <div class="cell"><span class="grow">Kasse</span><span class="value ellipsis">${esc(r.cash_register)}</span></div></div>
-    <div class="section-foot">Datum und Betrag stammen aus dem QR-Code und sind genauer als die Texterkennung. Beträge sind brutto je Steuersatz.</div>`;
+    <div class="cell"><span class="grow">Kasse</span><span class="value ellipsis">${esc(r.cash_register)}</span></div>
+    <div class="sub small-note">Datum und Betrag stammen aus dem QR-Code und sind genauer als die Texterkennung. Beträge brutto je Steuersatz.</div></details></div>`;
 }
 
 function typeOptions(types, current) {
@@ -1048,7 +1180,7 @@ async function viewCapture() {
     fd.append("category_id", $("#ca").value);
     const d = await api("/api/docs", { method: "POST", form: fd });
     state.capture = [];
-    toast(d.duplicates && d.duplicates.length ? "Gesichert – diesen Beleg gibt es vermutlich schon" : "Gesichert");
+    if (d.duplicates && d.duplicates.length) { haptic(); toast("Gesichert – diesen Beleg gibt es vermutlich schon"); } else hud("Gesichert");
     location.hash = `#/dokument/${d.id}`;
   });
 }
