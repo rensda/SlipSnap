@@ -1,0 +1,623 @@
+/* SlipSnap – Oberfläche (ohne Framework, ohne Build-Schritt) */
+"use strict";
+
+// ---------------------------------------------------------------- Icons
+const ICONS = {
+  doc: '<path d="M7 3h7l5 5v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path d="M14 3v5h5M9 13h6M9 17h6"/>',
+  receipt: '<path d="M6 3h12v18l-2-1.5L14 21l-2-1.5L10 21l-2-1.5L6 21z"/><path d="M9 8h6M9 12h6M9 16h3"/>',
+  camera: '<path d="M4 8a2 2 0 0 1 2-2h2l1.5-2h5L16 6h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="3.5"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  people: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.2a5 5 0 0 1 5.5 5.8"/>',
+  person: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  chev: '<path d="M9 6l6 6-6 6"/>',
+  back: '<path d="M15 5l-7 7 7 7"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
+  photo: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M21 16l-5-5-9 8"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  pdf: '<path d="M7 3h7l5 5v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path d="M14 3v5h5"/><text x="12" y="17.5" font-size="5.5" text-anchor="middle" stroke="none" fill="currentColor" font-weight="700">PDF</text>',
+  share: '<path d="M12 3v12M8 7l4-4 4 4"/><path d="M6 11H5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1h-1"/>',
+  shield: '<path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/>',
+  logout: '<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l5-5-5-5M15 12H3"/>',
+  trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+};
+function icon(name, cls = "") {
+  return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ""}</svg>`;
+}
+document.querySelectorAll("[data-icon]").forEach((el) => (el.innerHTML = icon(el.dataset.icon)));
+
+// ---------------------------------------------------------------- Hilfen
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const MONTHS = ["Jänner", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
+const fmtDate = (iso) => { if (!iso) return ""; const [y, m, d] = iso.slice(0, 10).split("-"); return `${d}.${m}.${y}`; };
+
+function toast(msg) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.classList.remove("show"), 2600);
+}
+
+async function api(path, opts = {}) {
+  const init = { method: opts.method || "GET", headers: {}, credentials: "same-origin" };
+  if (opts.json !== undefined) { init.headers["Content-Type"] = "application/json"; init.body = JSON.stringify(opts.json); }
+  if (opts.form) init.body = opts.form;
+  const res = await fetch(path, init);
+  if (res.status === 401 && !opts.allow401) { state.user = null; route(); throw new Error("Bitte neu anmelden"); }
+  const ct = res.headers.get("content-type") || "";
+  const data = ct.includes("json") ? await res.json() : null;
+  if (!res.ok) {
+    const d = data && data.detail;
+    throw new Error(typeof d === "string" ? d : Array.isArray(d) ? d.map((x) => x.msg).join(", ") : `Fehler ${res.status}`);
+  }
+  return data;
+}
+
+async function busy(btn, fn) {
+  if (btn.disabled) return;
+  const html = btn.innerHTML;
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span>';
+  try { return await fn(); }
+  catch (e) { if (e.name !== "NotAllowedError" && e.name !== "AbortError") toast(e.message); else toast("Abgebrochen"); }
+  finally { btn.disabled = false; btn.innerHTML = html; }
+}
+
+// ---------------------------------------------------------------- WebAuthn
+const b64u = {
+  decode(s) { s = s.replace(/-/g, "+").replace(/_/g, "/"); while (s.length % 4) s += "="; return Uint8Array.from(atob(s), (c) => c.charCodeAt(0)).buffer; },
+  encode(buf) { return btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); },
+};
+
+function credToJSON(cred) {
+  const r = cred.response;
+  const out = { id: cred.id, rawId: b64u.encode(cred.rawId), type: cred.type, clientExtensionResults: {}, response: { clientDataJSON: b64u.encode(r.clientDataJSON) } };
+  if (r.attestationObject) {
+    out.response.attestationObject = b64u.encode(r.attestationObject);
+    out.response.transports = r.getTransports ? r.getTransports() : [];
+  } else {
+    out.response.authenticatorData = b64u.encode(r.authenticatorData);
+    out.response.signature = b64u.encode(r.signature);
+    if (r.userHandle) out.response.userHandle = b64u.encode(r.userHandle);
+  }
+  if (cred.authenticatorAttachment) out.authenticatorAttachment = cred.authenticatorAttachment;
+  return out;
+}
+
+function prfFirst(cred) {
+  const ext = cred.getClientExtensionResults ? cred.getClientExtensionResults() : {};
+  const first = ext.prf && ext.prf.results && ext.prf.results.first;
+  return { output: first ? b64u.encode(first) : null, enabled: !!(ext.prf && (ext.prf.enabled || first)) };
+}
+
+function deviceName() {
+  const ua = navigator.userAgent;
+  if (/iPhone/.test(ua)) return "iPhone";
+  if (/iPad|Macintosh.*Mobile/.test(ua)) return "iPad";
+  if (/Android/.test(ua)) return "Android";
+  if (/Mac/.test(ua)) return "Mac";
+  if (/Windows/.test(ua)) return "Windows";
+  return "Passkey";
+}
+
+/** Passkey anlegen. begin: Funktion, die /…/begin aufruft. Liefert das Ergebnis von /register/finish. */
+async function registerPasskey(begin) {
+  if (!window.PublicKeyCredential) throw new Error("Dieser Browser unterstützt keine Passkeys. Bitte die Seite über HTTPS öffnen.");
+  const { options, prf_salt } = await begin();
+  const salt = b64u.decode(prf_salt);
+  const pk = {
+    ...options,
+    challenge: b64u.decode(options.challenge),
+    user: { ...options.user, id: b64u.decode(options.user.id) },
+    excludeCredentials: (options.excludeCredentials || []).map((c) => ({ ...c, id: b64u.decode(c.id) })),
+    extensions: { prf: { eval: { first: salt } } },
+  };
+  const cred = await navigator.credentials.create({ publicKey: pk });
+  let { output, enabled } = prfFirst(cred);
+  if (!output && enabled) {
+    // Manche Geräte liefern das PRF-Ergebnis erst bei der ersten Anmeldung
+    try {
+      const a = await navigator.credentials.get({ publicKey: {
+        challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: options.rp.id, userVerification: "required",
+        allowCredentials: [{ type: "public-key", id: cred.rawId }], extensions: { prf: { eval: { first: salt } } },
+      } });
+      output = prfFirst(a).output;
+    } catch (e) { /* weiter mit Passphrase */ }
+  }
+  const body = { credential: credToJSON(cred), prf_output: output, device_name: deviceName() };
+  if (!output) {
+    const status = await api("/api/status");
+    const needs = !status.user || !(await api("/api/passkeys", { allow401: true }).catch(() => ({ has_passphrase: false }))).has_passphrase;
+    if (needs) {
+      const pass = await askPassphrase();
+      if (!pass) throw new Error("Abgebrochen");
+      body.passphrase = pass;
+    }
+  }
+  return api("/api/register/finish", { method: "POST", json: body });
+}
+
+async function loginPasskey() {
+  if (!window.PublicKeyCredential) throw new Error("Dieser Browser unterstützt keine Passkeys. Bitte die Seite über HTTPS öffnen.");
+  const { options, prf_salt } = await api("/api/login/begin", { method: "POST" });
+  const cred = await navigator.credentials.get({ publicKey: {
+    ...options, challenge: b64u.decode(options.challenge),
+    allowCredentials: (options.allowCredentials || []).map((c) => ({ ...c, id: b64u.decode(c.id) })),
+    extensions: { prf: { eval: { first: b64u.decode(prf_salt) } } },
+  } });
+  const res = await api("/api/login/finish", { method: "POST", json: { credential: credToJSON(cred), prf_output: prfFirst(cred).output } });
+  if (res.ok) return true;
+  return unlockSheet(res.has_passphrase);
+}
+
+// ---------------------------------------------------------------- Sheets
+function openSheet(html, onMount) {
+  const root = $("#sheet-root");
+  const bd = document.createElement("div");
+  bd.className = "backdrop";
+  bd.innerHTML = `<div class="sheet" role="dialog" aria-modal="true"><div class="grabber"></div>${html}</div>`;
+  root.appendChild(bd);
+  const close = () => bd.remove();
+  bd.addEventListener("click", (e) => { if (e.target === bd) close(); });
+  $$("[data-close]", bd).forEach((b) => b.addEventListener("click", close));
+  if (onMount) onMount(bd, close);
+  return close;
+}
+
+function sheetNav(title, left = "Abbrechen", right = "") {
+  return `<div class="navbar"><div class="row"><button class="navbtn" data-close>${esc(left)}</button>
+    <div class="title-inline">${esc(title)}</div><span class="navbtn right">${right}</span></div></div>`;
+}
+
+function askPassphrase() {
+  return new Promise((resolve) => {
+    let done = false;
+    openSheet(`${sheetNav("Passphrase festlegen")}<main>
+      <p class="section-foot">Dieses Gerät kann den Passkey nicht zur Verschlüsselung nutzen. Lege eine Passphrase (mind. 10 Zeichen) fest. Du brauchst sie bei der Anmeldung auf diesem Gerät.</p>
+      <div class="section-title">Passphrase</div>
+      <div class="group"><div class="cell"><input id="pp1" type="password" autocomplete="new-password" placeholder="Passphrase" class="left"></div>
+      <div class="cell"><input id="pp2" type="password" autocomplete="new-password" placeholder="Wiederholen"></div></div>
+      <div class="stack-gap"><p></p><button class="btn" id="ppok">Festlegen</button></div></main>`, (el, close) => {
+      $$("input", el).forEach((i) => (i.style.textAlign = "left"));
+      $("#ppok", el).onclick = () => {
+        const a = $("#pp1", el).value, b = $("#pp2", el).value;
+        if (a.length < 10) return toast("Mindestens 10 Zeichen");
+        if (a !== b) return toast("Die Eingaben stimmen nicht überein");
+        done = true; close(); resolve(a);
+      };
+      new MutationObserver(() => { if (!el.isConnected && !done) resolve(null); }).observe($("#sheet-root"), { childList: true });
+    });
+  });
+}
+
+function unlockSheet(hasPassphrase) {
+  return new Promise((resolve) => {
+    openSheet(`${sheetNav("Entsperren")}<main>
+      <p class="section-foot">${hasPassphrase ? "Gib deine Passphrase ein, um deine privaten Dokumente zu entschlüsseln." : "Dieser Passkey ist noch nicht mit deinem Schlüssel verbunden. Gib einmalig deinen Wiederherstellungsschlüssel ein."}</p>
+      <div class="section-title">${hasPassphrase ? "Passphrase" : "Wiederherstellungsschlüssel"}</div>
+      <div class="group"><div class="cell"><input id="ul" type="${hasPassphrase ? "password" : "text"}" autocomplete="off" autocapitalize="characters"></div></div>
+      <div class="stack-gap"><p></p><button class="btn" id="ulok">Entsperren</button>
+      ${hasPassphrase ? '<button class="linkbtn" id="ulrc">Stattdessen Wiederherstellungsschlüssel</button>' : ""}</div></main>`, (el, close) => {
+      const input = $("#ul", el);
+      input.style.textAlign = "left";
+      let useRecovery = !hasPassphrase;
+      const rc = $("#ulrc", el);
+      if (rc) rc.onclick = () => { useRecovery = true; input.type = "text"; input.value = ""; $(".section-title", el).textContent = "Wiederherstellungsschlüssel"; rc.remove(); };
+      $("#ulok", el).onclick = (e) => busy(e.currentTarget, async () => {
+        await api("/api/unlock", { method: "POST", json: useRecovery ? { recovery_code: input.value } : { passphrase: input.value }, allow401: true });
+        close(); resolve(true);
+      });
+    });
+  });
+}
+
+function showRecoveryCode(code) {
+  return new Promise((resolve) => {
+    openSheet(`<div class="navbar"><div class="row"><span class="navbtn"></span><div class="title-inline">Wiederherstellungsschlüssel</div><span class="navbtn"></span></div></div><main>
+      <p class="section-foot">Bewahre diesen Schlüssel sicher auf, z.&nbsp;B. ausgedruckt oder im Passwort-Manager. Ohne ihn sind deine privaten Dokumente verloren, wenn du alle Passkeys verlierst. Niemand – auch kein Admin – kann sie sonst wiederherstellen.</p>
+      <div class="section-title">Dein Schlüssel</div>
+      <div class="group"><div class="code">${esc(code)}</div></div>
+      <div class="stack-gap"><p></p><button class="btn secondary" id="rccopy">${icon("share")} Kopieren / Teilen</button>
+      <button class="btn" id="rcok" disabled>Ich habe ihn gesichert</button></div></main>`, (el, close) => {
+      $("#rccopy", el).onclick = async () => {
+        try {
+          if (navigator.share) await navigator.share({ title: "SlipSnap Wiederherstellungsschlüssel", text: code });
+          else { await navigator.clipboard.writeText(code); toast("Kopiert"); }
+        } catch (e) { /* abgebrochen */ }
+        $("#rcok", el).disabled = false;
+      };
+      setTimeout(() => { const b = $("#rcok", el); if (b) b.disabled = false; }, 4000);
+      $("#rcok", el).onclick = () => { close(); resolve(); };
+      el.onclick = null;
+    });
+  });
+}
+
+// ---------------------------------------------------------------- Zustand und Routing
+const state = { user: null, setupRequired: false, version: "", docs: null, filter: "all", query: "", capture: [] };
+
+async function refreshStatus() {
+  const s = await api("/api/status", { allow401: true });
+  state.user = s.user; state.setupRequired = s.setup_required; state.version = s.version;
+}
+
+function setTabs(active) {
+  const bar = $("#tabbar");
+  bar.classList.toggle("hidden", !active);
+  document.body.classList.toggle("no-tabs", !active);
+  $$("a", bar).forEach((a) => a.classList.toggle("on", a.dataset.tab === active));
+}
+
+function render(html) { $("#app").innerHTML = html; window.scrollTo(0, 0); }
+
+async function route() {
+  const hash = location.hash.replace(/^#/, "") || "/";
+  const app = $("#app");
+  if (hash.startsWith("/einladung/")) return viewInvite(hash.split("/")[2]);
+  if (!state.user) {
+    if (state.setupRequired) return viewSetup();
+    if (hash === "/wiederherstellen") return viewRecover();
+    return viewLogin();
+  }
+  if (hash === "/" || hash === "") return viewDocs();
+  if (hash.startsWith("/dokument/")) return viewDoc(hash.split("/")[2]);
+  if (hash === "/erfassen") return viewCapture();
+  if (hash === "/einstellungen") return viewSettings();
+  if (hash === "/benutzer") return viewUsers();
+  if (hash === "/passkeys") return viewPasskeys();
+  app.innerHTML = ""; location.hash = "#/";
+}
+window.addEventListener("hashchange", route);
+
+// ---------------------------------------------------------------- Anmeldung, Einrichtung, Einladung
+function hero(sub) {
+  return `<div class="hero"><img src="/static/icons/icon-512.png" alt=""><h1>SlipSnap</h1><p>${sub}</p></div>`;
+}
+
+function viewLogin() {
+  setTabs(null);
+  render(`${hero("Deine Dokumente. Verschlüsselt. Zuhause.")}
+    <div class="auth-actions stack-gap"><button class="btn" id="login">${icon("key")} Mit Passkey anmelden</button>
+    <a class="linkbtn" href="#/wiederherstellen">Neues Gerät? Mit Wiederherstellungsschlüssel anmelden</a></div>`);
+  $("#login").onclick = (e) => busy(e.currentTarget, async () => {
+    if (await loginPasskey()) { await refreshStatus(); location.hash = "#/"; route(); }
+  });
+}
+
+function viewSetup() {
+  setTabs(null);
+  render(`${hero("Willkommen! Lege das Administrator-Konto an. Die Anmeldung erfolgt per Passkey – ganz ohne Passwort.")}
+    <main><div class="section-title">Administrator</div><div class="group">
+      <div class="cell"><label for="dn">Name</label><input id="dn" autocomplete="name" placeholder="Rene"></div>
+      <div class="cell"><label for="un">Benutzername</label><input id="un" autocomplete="username" autocapitalize="none" placeholder="rene"></div>
+    </div><div class="section-foot">Benutzername: Buchstaben, Ziffern, Punkt, Binde- oder Unterstrich.</div>
+    <div class="stack-gap"><p></p><button class="btn" id="go">${icon("key")} Passkey erstellen</button></div></main>`);
+  $("#dn").oninput = () => { if (!$("#un").dataset.touched) $("#un").value = $("#dn").value.toLowerCase().replace(/[^a-z0-9._-]/g, ""); };
+  $("#un").oninput = () => ($("#un").dataset.touched = "1");
+  $("#go").onclick = (e) => busy(e.currentTarget, async () => {
+    const res = await registerPasskey(() => api("/api/setup/begin", { method: "POST", json: { username: $("#un").value.trim(), display_name: $("#dn").value.trim() } }));
+    await showRecoveryCode(res.recovery_code);
+    await refreshStatus(); location.hash = "#/"; route();
+  });
+}
+
+async function viewInvite(token) {
+  setTabs(null);
+  let info;
+  try { info = await api("/api/invite/info", { method: "POST", json: { token } }); }
+  catch (e) { render(`${hero(esc(e.message))}<div class="auth-actions"><a class="btn secondary" href="#/">Zur Anmeldung</a></div>`); return; }
+  render(`${hero(`Hallo ${esc(info.display_name)}! Du wurdest zu SlipSnap eingeladen. Erstelle jetzt deinen Passkey für <b>${esc(info.username)}</b>.`)}
+    <div class="auth-actions"><button class="btn" id="go">${icon("key")} Passkey erstellen</button></div>`);
+  $("#go").onclick = (e) => busy(e.currentTarget, async () => {
+    const res = await registerPasskey(() => api("/api/invite/begin", { method: "POST", json: { token } }));
+    await showRecoveryCode(res.recovery_code);
+    await refreshStatus(); location.hash = "#/";
+  });
+}
+
+function viewRecover() {
+  setTabs(null);
+  render(`<div class="navbar"><div class="row"><a class="navbtn" href="#/">${icon("back")} Zurück</a><div class="title-inline">Wiederherstellen</div><span class="navbtn"></span></div></div>
+    <main><p class="section-foot">Melde dich mit deinem Wiederherstellungsschlüssel an. Danach erstellst du einen neuen Passkey für dieses Gerät.</p>
+    <div class="section-title">Anmeldung</div><div class="group">
+      <div class="cell"><label for="un">Benutzername</label><input id="un" autocapitalize="none" autocomplete="username"></div>
+      <div class="cell"><label for="rc">Schlüssel</label><input id="rc" autocapitalize="characters" autocomplete="off" placeholder="XXXX-XXXX-…"></div>
+    </div><div class="stack-gap"><p></p><button class="btn" id="go">Weiter</button></div></main>`);
+  $("#go").onclick = (e) => busy(e.currentTarget, async () => {
+    await api("/api/recover", { method: "POST", json: { username: $("#un").value.trim(), recovery_code: $("#rc").value }, allow401: true });
+    await refreshStatus();
+    toast("Angemeldet");
+    try { await registerPasskey(() => api("/api/passkeys/begin", { method: "POST" })); toast("Neuer Passkey gespeichert"); }
+    catch (err) { toast("Passkey nicht erstellt: " + err.message); }
+    location.hash = "#/";
+  });
+}
+
+// ---------------------------------------------------------------- Dokumentliste
+function docTitle(d) { return d.meta.title || `${d.meta.doc_type || "Dokument"}`; }
+function docDate(d) { return d.meta.doc_date || d.created_at.slice(0, 10); }
+
+function thumbHtml(d) {
+  const p = d.pages[0];
+  if (p && p.has_thumb) return `<img class="thumb" loading="lazy" alt="" src="/api/docs/${d.id}/pages/1?thumb=true">`;
+  return `<span class="thumb">${icon(p && p.mime === "application/pdf" ? "pdf" : "doc")}</span>`;
+}
+
+async function viewDocs() {
+  setTabs("docs");
+  render(`<div class="navbar large"><h1>Dokumente</h1>
+    <label class="search">${icon("search")}<input id="q" type="search" placeholder="Suchen" value="${esc(state.query)}"></label>
+    <div class="segmented" id="seg"><button data-f="all">Alle</button><button data-f="private">Nur für mich</button><button data-f="shared">Für alle</button></div></div>
+    <main id="list"><div class="empty"><span class="spinner"></span></div></main>`);
+  $$("#seg button").forEach((b) => {
+    b.classList.toggle("on", b.dataset.f === state.filter);
+    b.onclick = () => { state.filter = b.dataset.f; $$("#seg button").forEach((x) => x.classList.toggle("on", x === b)); drawList(); };
+  });
+  $("#q").oninput = (e) => { state.query = e.target.value; drawList(); };
+  try { state.docs = (await api("/api/docs")).documents; } catch (e) { toast(e.message); state.docs = []; }
+  drawList();
+}
+
+function drawList() {
+  const list = $("#list");
+  if (!list) return;
+  const q = state.query.trim().toLowerCase();
+  const docs = (state.docs || []).filter((d) => (state.filter === "all" || d.visibility === state.filter) &&
+    (!q || [d.meta.title, d.meta.doc_type, d.meta.notes, d.owner.name, (d.meta.original_names || []).join(" ")].join(" ").toLowerCase().includes(q)));
+  if (!docs.length) {
+    list.innerHTML = `<div class="empty">${icon("receipt", "big")}<h2>${state.docs && state.docs.length ? "Nichts gefunden" : "Noch keine Dokumente"}</h2>
+      <p>${state.docs && state.docs.length ? "Versuche einen anderen Suchbegriff." : "Tippe auf „Erfassen“, um deinen ersten Beleg zu fotografieren."}</p></div>`;
+    return;
+  }
+  const groups = new Map();
+  for (const d of docs) {
+    const [y, m] = docDate(d).split("-");
+    const key = `${MONTHS[+m - 1]} ${y}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(d);
+  }
+  list.innerHTML = [...groups].map(([k, items]) => `<div class="section-title">${esc(k)}</div><div class="group">${items.map((d) => `
+    <a class="cell doc-cell indent" href="#/dokument/${d.id}">${thumbHtml(d)}
+      <div class="grow"><div class="title ellipsis">${esc(docTitle(d))}</div>
+      <div class="meta">${d.visibility === "private" ? icon("lock") : icon("people")}<span>${esc(fmtDate(docDate(d)))}</span>
+      <span class="pill">${esc(d.meta.doc_type)}</span>${d.is_owner ? "" : `<span>· ${esc(d.owner.name)}</span>`}</div></div>
+      ${icon("chev", "chev")}</a>`).join("")}</div>`).join("");
+}
+
+// ---------------------------------------------------------------- Dokumentansicht
+const blobUrls = [];
+function revokeBlobs() { while (blobUrls.length) URL.revokeObjectURL(blobUrls.pop()); }
+
+async function viewDoc(id) {
+  setTabs("docs");
+  revokeBlobs();
+  let d;
+  try { d = await api(`/api/docs/${id}`); } catch (e) { toast(e.message); location.hash = "#/"; return; }
+  const types = (await api("/api/docs/types")).types;
+  render(`<div class="navbar"><div class="row"><a class="navbtn" href="#/">${icon("back")} Dokumente</a>
+      <div class="title-inline ellipsis">${esc(docTitle(d))}</div><button class="navbtn right" id="save">Sichern</button></div></div>
+    <main><div class="pages ${d.pages.length > 1 ? "multi" : ""}" id="pages">${d.pages.map(() => '<div class="page"><span class="spinner"></span></div>').join("")}</div>
+    ${d.pages.length > 1 ? `<div class="section-foot">${d.pages.length} Seiten – seitlich wischen</div>` : ""}
+    <div class="section-title">Details</div><div class="group">
+      <div class="cell"><label for="t">Titel</label><input id="t" value="${esc(d.meta.title)}" placeholder="${esc(d.meta.doc_type)}"></div>
+      <div class="cell"><label for="ty">Art</label><select id="ty">${typeOptions(types, d.meta.doc_type)}</select></div>
+      <div class="cell"><label for="dt">Datum</label><input id="dt" type="date" value="${esc(d.meta.doc_date || "")}"></div>
+      <div class="cell stack"><label for="n" class="sub">Notizen</label><textarea id="n" placeholder="Optional">${esc(d.meta.notes)}</textarea></div>
+    </div>
+    <div class="section-title">Sichtbarkeit</div><div class="group">
+      <div class="cell">${d.is_owner ? `<div class="segmented grow" id="vis"><button data-v="private">${"Nur für mich"}</button><button data-v="shared">Für alle</button></div>`
+        : `<span class="grow">Für alle</span><span class="value">von ${esc(d.owner.name)}</span>`}</div></div>
+    <div class="section-foot">${d.visibility === "private" ? "Mit deinem persönlichen Schlüssel verschlüsselt. Nur du kannst dieses Dokument sehen." : "Alle Familienmitglieder können dieses Dokument sehen."}</div>
+    ${d.is_owner || state.user.is_admin ? `<div class="section-title"></div><div class="group"><button class="cell destructive" id="del">Dokument löschen</button></div>` : ""}
+    <div class="footer-note">Erfasst am ${esc(fmtDate(d.created_at))}${d.meta.original_names && d.meta.original_names[0] ? ` · ${esc(d.meta.original_names.join(", "))}` : ""}</div></main>`);
+  let vis = d.visibility;
+  $$("#vis button").forEach((b) => {
+    b.classList.toggle("on", b.dataset.v === vis);
+    b.onclick = () => { vis = b.dataset.v; $$("#vis button").forEach((x) => x.classList.toggle("on", x === b)); };
+  });
+  $("#save").onclick = (e) => busy(e.currentTarget, async () => {
+    const body = { title: $("#t").value, doc_type: $("#ty").value, doc_date: $("#dt").value || null, notes: $("#n").value };
+    if (d.is_owner) body.visibility = vis;
+    await api(`/api/docs/${id}`, { method: "PATCH", json: body });
+    toast("Gesichert"); viewDoc(id);
+  });
+  const del = $("#del");
+  if (del) del.onclick = () => openSheet(`<main><p></p><div class="group"><div class="cell sub">Das Dokument wird endgültig gelöscht.</div>
+      <button class="cell destructive" id="really">Löschen</button></div><p></p><div class="group"><button class="cell action" data-close>Abbrechen</button></div></main>`,
+    (el, close) => { $("#really", el).onclick = async () => { try { await api(`/api/docs/${id}`, { method: "DELETE" }); close(); toast("Gelöscht"); location.hash = "#/"; } catch (err) { toast(err.message); } }; });
+  // Seiten laden
+  const pages = $$("#pages .page");
+  d.pages.forEach(async (p, i) => {
+    try {
+      const res = await fetch(`/api/docs/${id}/pages/${p.page_no}`, { credentials: "same-origin" });
+      if (!res.ok) throw new Error();
+      const url = URL.createObjectURL(await res.blob());
+      blobUrls.push(url);
+      pages[i].innerHTML = p.mime === "application/pdf"
+        ? `<iframe src="${url}" title="PDF"></iframe><a class="linkbtn" href="${url}" target="_blank" rel="noopener">PDF öffnen</a>`
+        : `<img src="${url}" alt="Seite ${p.page_no}">`;
+    } catch { pages[i].textContent = "Seite konnte nicht geladen werden"; }
+  });
+}
+
+function typeOptions(types, current) {
+  const all = types.includes(current) || !current ? types : [...types, current];
+  return all.map((t) => `<option ${t === current ? "selected" : ""}>${esc(t)}</option>`).join("");
+}
+
+// ---------------------------------------------------------------- Erfassen
+async function viewCapture() {
+  setTabs("capture");
+  const types = (await api("/api/docs/types")).types;
+  const today = new Date().toISOString().slice(0, 10);
+  render(`<div class="navbar large"><h1>Erfassen</h1></div><main>
+    <div class="stack-gap"><button class="btn" id="cam">${icon("camera")} Foto aufnehmen</button>
+    <button class="btn secondary" id="pick">${icon("folder")} Fotos oder PDFs wählen</button></div>
+    <input id="camIn" type="file" accept="image/*" capture="environment" class="hidden">
+    <input id="pickIn" type="file" accept="image/*,application/pdf" multiple class="hidden">
+    <div class="section-title" id="pagesTitle">Seiten</div><div class="capture-pages" id="cp"></div>
+    <div class="section-foot" id="pagesHint">Mehrseitige Dokumente: einfach weitere Fotos aufnehmen – sie werden als Seiten angehängt.</div>
+    <div class="section-title">Sichtbarkeit</div>
+    <div class="segmented" id="vis"><button data-v="private" class="on">${"Nur für mich"}</button><button data-v="shared">Für alle</button></div>
+    <div class="section-foot" id="visHint"></div>
+    <div class="section-title">Details</div><div class="group">
+      <div class="cell"><label for="ty">Art</label><select id="ty">${typeOptions(types, "Kassenbon")}</select></div>
+      <div class="cell"><label for="t">Titel</label><input id="t" placeholder="Optional, z. B. Händler"></div>
+      <div class="cell"><label for="dt">Datum</label><input id="dt" type="date" value="${today}"></div>
+    </div>
+    <div class="stack-gap"><p></p><button class="btn" id="save" disabled>Dokument sichern</button></div></main>`);
+  let vis = "private";
+  const visHint = () => ($("#visHint").textContent = vis === "private"
+    ? "Wird mit deinem persönlichen Schlüssel verschlüsselt. Niemand sonst kann es sehen – auch kein Admin."
+    : "Alle Familienmitglieder können dieses Dokument sehen.");
+  visHint();
+  $$("#vis button").forEach((b) => (b.onclick = () => { vis = b.dataset.v; $$("#vis button").forEach((x) => x.classList.toggle("on", x === b)); visHint(); }));
+  $("#cam").onclick = () => $("#camIn").click();
+  $("#pick").onclick = () => $("#pickIn").click();
+  const add = (e) => { for (const f of e.target.files) state.capture.push(f); e.target.value = ""; drawCapture(); };
+  $("#camIn").onchange = add;
+  $("#pickIn").onchange = add;
+  drawCapture();
+  $("#save").onclick = (e) => busy(e.currentTarget, async () => {
+    const fd = new FormData();
+    state.capture.forEach((f) => fd.append("files", f, f.name || "foto.jpg"));
+    fd.append("visibility", vis);
+    fd.append("doc_type", $("#ty").value);
+    fd.append("title", $("#t").value);
+    fd.append("doc_date", $("#dt").value);
+    const d = await api("/api/docs", { method: "POST", form: fd });
+    state.capture = [];
+    toast("Gesichert");
+    location.hash = `#/dokument/${d.id}`;
+  });
+}
+
+function drawCapture() {
+  const cp = $("#cp");
+  if (!cp) return;
+  revokeBlobs();
+  cp.innerHTML = state.capture.map((f, i) => {
+    let inner = `${icon("pdf")}`;
+    if (f.type.startsWith("image/") && !/hei[cf]/.test(f.type)) { const u = URL.createObjectURL(f); blobUrls.push(u); inner = `<img src="${u}" alt="">`; }
+    else if (f.type.startsWith("image/")) inner = `${icon("photo")}`;
+    return `<div class="cp">${inner}<span class="no">${i + 1}</span><button class="rm" data-i="${i}" aria-label="Entfernen">${icon("x")}</button></div>`;
+  }).join("");
+  $$(".rm", cp).forEach((b) => (b.onclick = () => { state.capture.splice(+b.dataset.i, 1); drawCapture(); }));
+  const has = state.capture.length > 0;
+  $("#save").disabled = !has;
+  $("#pagesTitle").classList.toggle("hidden", !has);
+  $("#cam").innerHTML = `${icon("camera")} ${has ? "Weitere Seite fotografieren" : "Foto aufnehmen"}`;
+}
+
+// ---------------------------------------------------------------- Einstellungen
+function viewSettings() {
+  setTabs("settings");
+  const u = state.user;
+  render(`<div class="navbar large"><h1>Einstellungen</h1></div><main>
+    <div class="section-title"></div><div class="group"><div class="cell"><span class="badge-ico bg-gray">${icon("person")}</span>
+      <div class="grow"><div>${esc(u.display_name)}</div><div class="sub">${esc(u.username)}${u.is_admin ? " · Administrator" : ""}</div></div></div></div>
+    <div class="section-title">Sicherheit</div><div class="group">
+      <a class="cell indent" href="#/passkeys"><span class="badge-ico bg-blue">${icon("key")}</span><span class="grow">Passkeys</span>${icon("chev", "chev")}</a>
+      <button class="cell indent" id="rc"><span class="badge-ico bg-green">${icon("shield")}</span><span class="grow">Neuer Wiederherstellungsschlüssel</span>${icon("chev", "chev")}</button>
+      <button class="cell indent" id="pp"><span class="badge-ico bg-indigo">${icon("lock")}</span><span class="grow">Passphrase festlegen</span>${icon("chev", "chev")}</button>
+    </div>
+    ${u.is_admin ? `<div class="section-title">Verwaltung</div><div class="group">
+      <a class="cell indent" href="#/benutzer"><span class="badge-ico bg-orange">${icon("people")}</span><span class="grow">Benutzer</span>${icon("chev", "chev")}</a></div>` : ""}
+    <div class="section-title"></div><div class="group"><button class="cell destructive" id="lo">Abmelden</button></div>
+    <div class="footer-note">SlipSnap ${esc(state.version)}</div></main>`);
+  $("#rc").onclick = () => openSheet(`<main><p></p><div class="group"><div class="cell sub">Der bisherige Wiederherstellungsschlüssel wird ungültig.</div>
+      <button class="cell action" id="go">Neuen Schlüssel erzeugen</button></div><p></p><div class="group"><button class="cell action" data-close>Abbrechen</button></div></main>`,
+    (el, close) => { $("#go", el).onclick = async () => { try { const r = await api("/api/recovery-code", { method: "POST" }); close(); await showRecoveryCode(r.recovery_code); } catch (e) { toast(e.message); } }; });
+  $("#pp").onclick = async () => { const p = await askPassphrase(); if (p) { try { await api("/api/passphrase", { method: "POST", json: { passphrase: p } }); toast("Passphrase gespeichert"); } catch (e) { toast(e.message); } } };
+  $("#lo").onclick = async () => { await api("/api/logout", { method: "POST" }); state.user = null; state.docs = null; location.hash = "#/"; route(); };
+}
+
+async function viewPasskeys() {
+  setTabs("settings");
+  const data = await api("/api/passkeys");
+  render(`<div class="navbar"><div class="row"><a class="navbtn" href="#/einstellungen">${icon("back")} Einstellungen</a><div class="title-inline">Passkeys</div><span class="navbtn"></span></div></div><main>
+    <div class="section-title">Deine Passkeys</div><div class="group">${data.passkeys.map((p) => `
+      <div class="cell"><div class="grow"><div>${esc(p.name)}</div><div class="sub">Erstellt ${esc(fmtDate(p.created_at))}${p.last_used_at ? ` · zuletzt ${esc(fmtDate(p.last_used_at))}` : ""}${p.prf ? "" : " · mit Passphrase"}</div></div>
+      ${data.passkeys.length > 1 ? `<button class="navbtn right" data-del="${esc(p.id)}">Entfernen</button>` : ""}</div>`).join("")}</div>
+    <div class="section-foot">Füge für jedes Gerät (z.&nbsp;B. iPad) einen eigenen Passkey hinzu. Passkeys im iCloud-Schlüsselbund oder Google Passwortmanager werden automatisch auf deine anderen Geräte übertragen.</div>
+    <div class="stack-gap"><p></p><button class="btn" id="add">${icon("plus")} Passkey hinzufügen</button></div></main>`);
+  $("#add").onclick = (e) => busy(e.currentTarget, async () => {
+    await registerPasskey(() => api("/api/passkeys/begin", { method: "POST" }));
+    toast("Passkey hinzugefügt"); viewPasskeys();
+  });
+  $$("[data-del]").forEach((b) => (b.onclick = () => busy(b, async () => { await api(`/api/passkeys/${b.dataset.del}`, { method: "DELETE" }); viewPasskeys(); })));
+}
+
+async function viewUsers() {
+  setTabs("settings");
+  const { users } = await api("/api/users");
+  const statusText = (u) => u.status === "invited" ? "Eingeladen" : u.status === "disabled" ? "Gesperrt" : u.is_admin ? "Administrator" : "Aktiv";
+  render(`<div class="navbar"><div class="row"><a class="navbtn" href="#/einstellungen">${icon("back")} Einstellungen</a><div class="title-inline">Benutzer</div>
+    <button class="navbtn right" id="add" aria-label="Benutzer hinzufügen">${icon("plus")}</button></div></div><main>
+    <div class="section-title">Familie</div><div class="group">${users.map((u) => `
+      <button class="cell indent" data-u="${u.id}"><span class="badge-ico ${u.status === "active" ? "bg-orange" : "bg-gray"}">${icon("person")}</span>
+      <div class="grow"><div>${esc(u.display_name)}${u.id === state.user.id ? " (du)" : ""}</div><div class="sub">${esc(u.username)} · ${statusText(u)}</div></div>${icon("chev", "chev")}</button>`).join("")}</div>
+    <div class="section-foot">Neue Benutzer erhalten einen Einladungslink. Damit erstellen sie auf ihrem Handy ihren eigenen Passkey.</div></main>`);
+  $("#add").onclick = () => newUserSheet();
+  $$("[data-u]").forEach((b) => (b.onclick = () => userSheet(users.find((u) => u.id === +b.dataset.u))));
+}
+
+function newUserSheet() {
+  openSheet(`${sheetNav("Neuer Benutzer", "Abbrechen", '<button class="navbtn right" id="ok">Einladen</button>')}<main>
+    <div class="section-title"></div><div class="group">
+      <div class="cell"><label for="dn">Name</label><input id="dn" placeholder="Anna"></div>
+      <div class="cell"><label for="un">Benutzername</label><input id="un" autocapitalize="none" placeholder="anna"></div>
+      <div class="cell"><span class="grow">Administrator</span><label class="switch"><input type="checkbox" id="adm"><span></span></label></div>
+    </div></main>`, (el, close) => {
+    $("#dn", el).oninput = () => { if (!$("#un", el).dataset.t) $("#un", el).value = $("#dn", el).value.toLowerCase().replace(/[^a-z0-9._-]/g, ""); };
+    $("#un", el).oninput = () => ($("#un", el).dataset.t = "1");
+    $("#ok", el).onclick = (e) => busy(e.currentTarget, async () => {
+      const r = await api("/api/users", { method: "POST", json: { display_name: $("#dn", el).value.trim(), username: $("#un", el).value.trim(), is_admin: $("#adm", el).checked } });
+      close(); inviteSheet(r.invite_url, r.invite_days); viewUsers();
+    });
+  });
+}
+
+function inviteSheet(url, days) {
+  openSheet(`${sheetNav("Einladung", "Fertig")}<main>
+    <p class="section-foot">Schicke diesen Link an das Familienmitglied. Er ist ${days} Tage gültig und funktioniert nur einmal. Öffnen im Heimnetz auf dem eigenen Handy.</p>
+    <div class="section-title">Link</div><div class="group"><div class="cell sub ellipsis">${esc(url)}</div></div>
+    <div class="stack-gap"><p></p><button class="btn" id="sh">${icon("share")} Teilen</button><button class="btn secondary" id="cp">Kopieren</button></div></main>`, (el) => {
+    $("#sh", el).onclick = async () => { try { if (navigator.share) await navigator.share({ title: "Einladung zu SlipSnap", url }); else { await navigator.clipboard.writeText(url); toast("Kopiert"); } } catch (e) { /* */ } };
+    $("#cp", el).onclick = async () => { try { await navigator.clipboard.writeText(url); toast("Kopiert"); } catch { toast("Kopieren nicht möglich"); } };
+  });
+}
+
+function userSheet(u) {
+  const me = u.id === state.user.id;
+  openSheet(`${sheetNav(u.display_name, "Fertig")}<main>
+    <div class="section-title"></div><div class="group">
+      <div class="cell"><span class="grow">Benutzername</span><span class="value">${esc(u.username)}</span></div>
+      <div class="cell"><span class="grow">Passkeys</span><span class="value">${u.passkeys}</span></div>
+      <div class="cell"><span class="grow">Administrator</span><label class="switch"><input type="checkbox" id="adm" ${u.is_admin ? "checked" : ""}><span></span></label></div>
+    </div>
+    ${u.status === "invited" ? `<div class="section-title"></div><div class="group"><button class="cell action" id="inv">Neuen Einladungslink erstellen</button></div>` : ""}
+    ${!me && u.status !== "invited" ? `<div class="section-title"></div><div class="group"><button class="cell action" id="dis">${u.status === "disabled" ? "Entsperren" : "Sperren"}</button></div>` : ""}
+    ${!me ? `<div class="section-title"></div><div class="group"><button class="cell destructive" id="del">Benutzer löschen</button></div>
+    <div class="section-foot">Beim Löschen werden die privaten Dokumente dieses Benutzers endgültig gelöscht. Dokumente „für alle“ bleiben erhalten und gehören dann dir.</div>` : ""}
+    </main>`, (el, close) => {
+    $("#adm", el).onchange = async (e) => { try { await api(`/api/users/${u.id}`, { method: "PATCH", json: { is_admin: e.target.checked } }); viewUsers(); } catch (err) { e.target.checked = !e.target.checked; toast(err.message); } };
+    const inv = $("#inv", el); if (inv) inv.onclick = async () => { try { const r = await api(`/api/users/${u.id}/invite`, { method: "POST" }); close(); inviteSheet(r.invite_url, r.invite_days); } catch (e) { toast(e.message); } };
+    const dis = $("#dis", el); if (dis) dis.onclick = async () => { try { await api(`/api/users/${u.id}`, { method: "PATCH", json: { disabled: u.status !== "disabled" } }); close(); viewUsers(); } catch (e) { toast(e.message); } };
+    const del = $("#del", el); if (del) del.onclick = async () => {
+      if (del.dataset.confirm !== "1") { del.dataset.confirm = "1"; del.textContent = "Wirklich löschen?"; return; }
+      try { const r = await api(`/api/users/${u.id}`, { method: "DELETE" }); close(); toast(`Gelöscht (${r.deleted_private_documents} private Dokumente)`); viewUsers(); } catch (e) { toast(e.message); }
+    };
+  });
+}
+
+// ---------------------------------------------------------------- Start
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+refreshStatus().then(route).catch((e) => { $("#app").innerHTML = `<div class="empty"><h2>Keine Verbindung</h2><p>${esc(e.message)}</p></div>`; });
