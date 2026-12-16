@@ -12,10 +12,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     SLIPSNAP_PORT=8443 \
     TZ=Europe/Vienna
 
-# Texterkennung (Tesseract, Deutsch + Englisch) und PDF-Werkzeuge
+# Texterkennung (Tesseract, Deutsch + Englisch), PDF-Werkzeuge und HEIC-Dekoder (libheif ohne x265)
 RUN apt-get update \
  && apt-get upgrade -y --no-install-recommends \
- && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng poppler-utils tzdata \
+ && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng poppler-utils libheif-examples libheif-plugin-libde265 tzdata \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

@@ -4,6 +4,8 @@ from __future__ import annotations
 import io
 import os
 import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 
 import warnings
@@ -11,13 +13,6 @@ import warnings
 from PIL import Image, ImageOps
 
 from . import crypto
-
-try:
-    import pillow_heif
-
-    pillow_heif.register_heif_opener()
-except Exception:  # pragma: no cover
-    pass
 
 THUMB_SIZE = (480, 480)
 IMAGE_MIMES = {"image/jpeg", "image/png", "image/webp", "image/heic", "image/heif", "image/gif"}
@@ -30,6 +25,53 @@ class UnsupportedFile(Exception):
     pass
 
 
+# HEIC/HEIF (iPhone-Fotos) wandelt das Programm heif-convert aus libheif um
+# (Debian-Pakete libheif-examples + libheif-plugin-libde265, LGPL/MIT). Es läuft
+# als eigener Prozess, der GPL-lizenzierte HEVC-Encoder x265 ist nicht nötig.
+HEIF_BRANDS = {b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"hevm", b"hevs", b"mif1", b"msf1"}
+HEIF_TIMEOUT = 120
+
+
+def is_heif(data: bytes) -> bool:
+    """Erkennt HEIF-Dateien am „ftyp“-Kasten (Haupt- und kompatible Marken)."""
+    if len(data) < 16 or data[4:8] != b"ftyp":
+        return False
+    end = min(int.from_bytes(data[:4], "big"), len(data), 512)
+    brands = [data[8:12]] + [data[i:i + 4] for i in range(16, end - 3, 4)]
+    return any(b in HEIF_BRANDS for b in brands)
+
+
+def heif_available() -> bool:
+    return shutil.which("heif-convert") is not None
+
+
+def _decode_heif(data: bytes) -> Image.Image:
+    """Dekodiert HEIC/HEIF mit heif-convert zu PNG und öffnet es mit Pillow.
+
+    libheif wendet Drehung/Spiegelung (irot/imir) dabei selbst an.
+    """
+    if not heif_available():
+        raise UnsupportedFile("HEIC-Bilder werden auf diesem Server nicht unterstützt")
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "in.heic"
+        dst = Path(tmp) / "out.png"
+        src.write_bytes(data)
+        try:
+            res = subprocess.run(["heif-convert", "--quiet", str(src), str(dst)],
+                                 capture_output=True, timeout=HEIF_TIMEOUT)
+        except subprocess.TimeoutExpired as exc:
+            raise UnsupportedFile("HEIC-Bild konnte nicht gelesen werden") from exc
+        # Bei mehreren Bildern in einer Datei nummeriert heif-convert (out-1.png …)
+        outs = [dst] if dst.exists() else sorted(Path(tmp).glob("out-*.png"))
+        if res.returncode != 0 or not outs:
+            raise UnsupportedFile("HEIC-Bild konnte nicht gelesen werden")
+        img = Image.open(io.BytesIO(outs[0].read_bytes()))
+        img.load()
+    # Orientierung ist bereits angewendet – EXIF darf nicht nochmal drehen
+    img.info.pop("exif", None)
+    return img
+
+
 def normalize_upload(data: bytes, mime: str) -> tuple[bytes, str, bytes | None]:
     """Gibt (Inhalt, MIME, Vorschaubild) zurück.
 
@@ -38,11 +80,12 @@ def normalize_upload(data: bytes, mime: str) -> tuple[bytes, str, bytes | None]:
     """
     if data[:5] == b"%PDF-":
         return data, PDF_MIME, None
+    heif = is_heif(data)
     try:
         with warnings.catch_warnings():
             # Schutz vor „Dekompressionsbomben“: winzige Datei, riesiges Bild
             warnings.simplefilter("error", Image.DecompressionBombWarning)
-            img = Image.open(io.BytesIO(data))
+            img = _decode_heif(data) if heif else Image.open(io.BytesIO(data))
             if img.width * img.height > MAX_PIXELS:
                 raise UnsupportedFile("Bild ist zu groß (max. 120 Megapixel)")
             img.load()
@@ -50,7 +93,8 @@ def normalize_upload(data: bytes, mime: str) -> tuple[bytes, str, bytes | None]:
         raise
     except Exception as exc:
         raise UnsupportedFile("Nur Bilder (JPEG, PNG, HEIC, WebP) und PDFs werden unterstützt") from exc
-    img = ImageOps.exif_transpose(img)
+    if not heif:
+        img = ImageOps.exif_transpose(img)
     if img.mode not in ("RGB", "L"):
         img = img.convert("RGB")
     out = io.BytesIO()
