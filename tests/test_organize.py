@@ -84,3 +84,34 @@ def test_auto_category_after_ocr(admin, app):
                           files=[("files", ("bon.jpg", receipt_image(), "image/jpeg"))])
     app.state.ctx.ocr.wait(120)
     assert admin.client.get(f"/api/docs/{r.json()['id']}").json()["category"]["name"] == "Freizeit & Essen"
+
+
+def test_overview_per_person(family):
+    admin, anna = family
+    d1 = admin.upload("shared", doc_date="2026-12-01").json()
+    admin.client.patch(f"/api/docs/{d1['id']}", json={"amount": "5,00"})
+    admin.upload("private", doc_date="2026-12-03")
+    a1 = anna.upload("shared", doc_date="2026-11-02").json()
+    anna.client.patch(f"/api/docs/{a1['id']}", json={"amount": "7,50"})
+    anna.upload("private", doc_date="2026-11-03")
+
+    o = admin.client.get("/api/docs/overview").json()
+    assert o["summary"]["count"] == 3  # Annas privater Beleg fehlt
+    owners = {x["name"]: x for x in o["owners"]}
+    assert o["owners"][0]["is_me"]
+    assert owners[o["owners"][1]["name"]]["count"] == 1 and o["owners"][1]["total"] == "7.50"
+    anna_id = o["owners"][1]["id"]
+    me_id = o["owners"][0]["id"]
+
+    mine = admin.client.get(f"/api/docs/overview?owner={me_id}").json()
+    assert mine["summary"] == {"count": 2, "total": "5.00"} and mine["owner"] == me_id
+    other = admin.client.get(f"/api/docs/overview?owner={anna_id}").json()
+    assert other["summary"] == {"count": 1, "total": "7.50"}  # nur „für alle“
+    assert other["years"][0]["months"][0]["month"] == 11
+    # Anna sieht ihre eigenen beiden
+    assert anna.client.get(f"/api/docs/overview?owner={anna_id}").json()["summary"]["count"] == 2
+    # Liste lässt sich nach Person filtern
+    lst = admin.client.get(f"/api/docs?owner={anna_id}").json()
+    items = lst["documents"]
+    assert [d["id"] for d in items] == [a1["id"]]
+    assert admin.client.get("/api/docs/overview?owner=999").json()["summary"]["count"] == 0

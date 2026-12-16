@@ -292,3 +292,19 @@ def test_decompression_bomb_rejected():
     PImage.new("1", (12000, 12000)).save(buf, "PNG")  # 144 MP, nur wenige KB
     with pytest.raises(UnsupportedFile):
         normalize_upload(buf.getvalue(), "image/png")
+
+
+def test_upload_is_downscaled_and_recompressed():
+    from PIL import Image
+
+    from app import storage
+
+    img = Image.new("RGB", (4032, 3024), "white")
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=98)
+    data, mime, thumb = storage.normalize_upload(buf.getvalue(), "image/jpeg")
+    out = Image.open(io.BytesIO(data))
+    assert mime == "image/jpeg" and max(out.size) == storage.STORE_MAX_SIDE and out.size == (3000, 2250)
+    small = io.BytesIO()
+    Image.new("RGB", (800, 600), "white").save(small, "PNG")
+    assert Image.open(io.BytesIO(storage.normalize_upload(small.getvalue(), "image/png")[0])).size == (800, 600)

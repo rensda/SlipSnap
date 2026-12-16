@@ -251,7 +251,7 @@ function showRecoveryCode(code) {
 
 // ---------------------------------------------------------------- Zustand und Routing
 const state = { user: null, setupRequired: false, version: "", docs: null, summary: null, filter: "all", query: "", capture: [],
-  filters: { year: "", month: "", category: "", doc_type: "", tag: "" }, categories: null, types: null };
+  filters: { year: "", month: "", category: "", doc_type: "", tag: "", owner: "" }, ovOwner: "", owners: {}, categories: null, types: null };
 
 async function loadCategories(force = false) {
   if (!state.categories || force) state.categories = (await api("/api/categories")).categories;
@@ -465,6 +465,7 @@ function drawChips() {
   if (f.category) chips.push(["category", f.category === "none" ? "Ohne Kategorie" : cat ? cat.name : "Kategorie"]);
   if (f.doc_type) chips.push(["doc_type", f.doc_type]);
   if (f.tag) chips.push(["tag", `#${f.tag}`]);
+  if (f.owner) chips.push(["owner", state.owners[f.owner] || "Person"]);
   el.innerHTML = `<button class="chip filter" id="fbtn">${icon("filter")} Filter</button>` +
     chips.map(([k, label]) => `<button class="chip on" data-k="${k}">${esc(label)} ${icon("x")}</button>`).join("");
   $("#fbtn").onclick = filterSheet;
@@ -476,6 +477,7 @@ function drawChips() {
 
 async function filterSheet() {
   const [cats, types, ov] = await Promise.all([loadCategories(), loadTypes(), api("/api/docs/overview")]);
+  ov.owners.forEach((o) => { state.owners[o.id] = o.name; });
   const f = state.filters;
   const years = ov.years.map((y) => y.year);
   openSheet(`${sheetNav("Filter", "Abbrechen", '<button class="navbtn right" id="ok">Anwenden</button>')}<main>
@@ -487,26 +489,42 @@ async function filterSheet() {
       <div class="cell"><label for="fc">Kategorie</label><select id="fc">${categoryOptions(f.category, "Alle", "")}<option value="none" ${f.category === "none" ? "selected" : ""}>Ohne Kategorie</option></select></div>
       <div class="cell"><label for="ft">Art</label><select id="ft"><option value="">Alle</option>${types.map((t) => `<option ${t === f.doc_type ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></div>
       <div class="cell"><label for="fg">Schlagwort</label><select id="fg"><option value="">Alle</option>${ov.tags.map((t) => `<option ${t.name === f.tag ? "selected" : ""}>${esc(t.name)}</option>`).join("")}</select></div>
+      ${ov.owners.length > 1 ? `<div class="cell"><label for="fo">Person</label><select id="fo"><option value="">Alle</option>${ov.owners.map((o) => `<option value="${o.id}" ${String(o.id) === String(f.owner) ? "selected" : ""}>${esc(o.name)}</option>`).join("")}</select></div>` : ""}
     </div>
     <div class="stack-gap"><p></p><button class="btn secondary" id="reset">Alle Filter zurücksetzen</button></div></main>`, (el, close) => {
     $("#ok", el).onclick = () => {
-      Object.assign(f, { year: $("#fy", el).value, month: $("#fm", el).value, category: $("#fc", el).value, doc_type: $("#ft", el).value, tag: $("#fg", el).value });
+      Object.assign(f, { year: $("#fy", el).value, month: $("#fm", el).value, category: $("#fc", el).value, doc_type: $("#ft", el).value, tag: $("#fg", el).value, owner: $("#fo", el) ? $("#fo", el).value : "" });
       close(); drawChips(); loadDocs();
     };
-    $("#reset", el).onclick = () => { Object.assign(f, { year: "", month: "", category: "", doc_type: "", tag: "" }); close(); drawChips(); loadDocs(); };
+    $("#reset", el).onclick = () => { Object.assign(f, { year: "", month: "", category: "", doc_type: "", tag: "", owner: "" }); close(); drawChips(); loadDocs(); };
   });
 }
 
 // ---------------------------------------------------------------- Übersicht
 async function viewOverview() {
   setTabs("overview");
-  render(`<div class="navbar large"><h1>Übersicht</h1></div><main id="ov"><div class="empty"><span class="spinner dark"></span></div></main>`);
+  render(`<div class="navbar large"><h1>Übersicht</h1><div class="segmented hidden" id="ovseg"></div></div><main id="ov"><div class="empty"><span class="spinner dark"></span></div></main>`);
   let ov;
-  try { ov = await api("/api/docs/overview"); } catch (e) { toast(e.message); return; }
-  const go = (filters) => { Object.assign(state.filters, { year: "", month: "", category: "", doc_type: "", tag: "" }, filters); state.query = ""; location.hash = "#/"; };
+  try { ov = await api(`/api/docs/overview${state.ovOwner ? `?owner=${encodeURIComponent(state.ovOwner)}` : ""}`); } catch (e) { toast(e.message); return; }
+  ov.owners.forEach((o) => { state.owners[o.id] = o.name; });
+  if (state.ovOwner && !ov.owners.some((o) => String(o.id) === String(state.ovOwner))) { state.ovOwner = ""; return viewOverview(); }
+  const seg = $("#ovseg");
+  if (ov.owners.length > 1) {
+    seg.classList.remove("hidden");
+    seg.innerHTML = `<button data-o="">Gesamt</button>${ov.owners.map((o) => `<button data-o="${o.id}">${esc(o.is_me ? `${o.name} (ich)` : o.name)}</button>`).join("")}`;
+    $$("button", seg).forEach((b) => {
+      b.classList.toggle("on", b.dataset.o === String(state.ovOwner));
+      b.onclick = () => { state.ovOwner = b.dataset.o; viewOverview(); };
+    });
+  }
+  const other = ov.owners.find((o) => String(o.id) === String(state.ovOwner) && !o.is_me);
+  const go = (filters) => { Object.assign(state.filters, { year: "", month: "", category: "", doc_type: "", tag: "", owner: state.ovOwner }, filters); state.query = ""; location.hash = "#/"; };
   const cell = (attrs, left, count, total) => `<button class="cell" ${attrs}>${left}<span class="value">${count}${Number(total) ? ` · ${fmtAmount(total, "EUR")}` : ""}</span>${icon("chev", "chev")}</button>`;
   $("#ov").innerHTML = !ov.summary.count ? `<div class="empty">${icon("chart", "big")}<h2>Noch nichts da</h2><p>Sobald Dokumente erfasst sind, siehst du hier Jahre, Monate und Kategorien.</p></div>` : `
     <div class="stats"><div><b>${ov.summary.count}</b><span>Dokumente</span></div><div><b>${fmtAmount(ov.summary.total, "EUR") || "–"}</b><span>Summe</span></div></div>
+    ${other ? `<div class="section-foot">Nur Dokumente, die ${esc(other.name)} für alle freigegeben hat. Private Dokumente anderer sind nicht sichtbar.</div>` : ""}
+    ${!state.ovOwner && ov.owners.length > 1 ? `<div class="section-title">Pro Person</div><div class="group">
+      ${ov.owners.map((o) => cell(`data-o="${o.id}"`, `<span class="grow">${esc(o.name)}${o.is_me ? ' <span class="sub">(ich)</span>' : ""}</span>`, o.count, o.total)).join("")}</div>` : ""}
     <div class="section-title">Jahre und Monate</div>
     ${ov.years.map((y) => `<div class="group year">
       ${cell(`data-y="${y.year}"`, `<span class="grow"><b>${y.year}</b></span>`, y.count, y.total)}
@@ -522,6 +540,7 @@ async function viewOverview() {
   $$("[data-c]").forEach((b) => (b.onclick = () => go({ category: b.dataset.c })));
   $$("[data-t]").forEach((b) => (b.onclick = () => go({ doc_type: b.dataset.t })));
   $$("[data-g]").forEach((b) => (b.onclick = () => go({ tag: b.dataset.g })));
+  $$("#ov [data-o]").forEach((b) => (b.onclick = () => { state.ovOwner = b.dataset.o; viewOverview(); }));
 }
 
 // ---------------------------------------------------------------- Kategorien verwalten
