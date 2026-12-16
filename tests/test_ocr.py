@@ -1,5 +1,6 @@
 import io
 import shutil
+from pathlib import Path
 
 import pytest
 from PIL import Image, ImageDraw, ImageFont
@@ -100,3 +101,14 @@ def text_pdf(text: str) -> bytes:
         out += f"{off:010d} 00000 n \n".encode()
     out += f"trailer\n<< /Size {len(objs)+1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
     return bytes(out)
+
+
+@pytest.mark.skipif(not (ocr.available() and shutil.which("pdftoppm")), reason="Tesseract/Poppler fehlt")
+def test_pdf_with_logo_image_gets_merchant():
+    """Text-PDF, bei dem der Händler nur als Logo-Bild (weiß auf schwarz) oben steht."""
+    from app.extract import find_merchant
+
+    data = (Path(__file__).parent / "fixtures_logo_bon.pdf").read_bytes()
+    text = ocr.pdf_text(data)
+    assert "SUMME" in text
+    assert find_merchant(text) == "EUROSPAR"
