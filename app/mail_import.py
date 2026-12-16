@@ -9,6 +9,7 @@ from __future__ import annotations
 import email
 import imaplib
 import logging
+import re
 import ssl
 import threading
 from datetime import datetime
@@ -24,6 +25,11 @@ EXT = {".pdf": "application/pdf", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", "
        ".heic": "image/heic", ".webp": "image/webp"}
 MIN_IMAGE = 30 * 1024  # kleinere Bilder sind meist Logos/Signaturen
 MAX_PER_RUN = 50
+SKIP_LOG = 20  # so viele nicht übernommene Nachrichten werden zur Kontrolle angezeigt
+# Absender schreiben PDF-Anhänge oft mit falschem oder allgemeinem Typ
+PDF_ALIASES = {"application/x-pdf", "application/acrobat", "application/vnd.pdf", "text/pdf", "text/x-pdf",
+               "application/octet-stream", "binary/octet-stream", "application/download",
+               "application/force-download", "application/x-download", "application/unknown"}
 INTERVALS = (5, 15, 30, 60)
 
 
@@ -36,6 +42,27 @@ def _text(value: str | None) -> str:
         return value
 
 
+def _sniff(data: bytes) -> str | None:
+    if data[:5] == b"%PDF-":
+        return "application/pdf"
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    return None
+
+
+def parts_summary(msg: Message) -> list[str]:
+    """Kurzbeschreibung aller Teile einer Nachricht, für die Anzeige „nicht übernommen“."""
+    out = []
+    for part in msg.walk():
+        if part.is_multipart():
+            continue
+        name = _text(part.get_filename()) or ""
+        out.append(f"{(part.get_content_type() or '?').lower()}{f' ({name})' if name else ''}")
+    return out[:10]
+
+
 def attachments(msg: Message) -> list[tuple[bytes, str, str]]:
     """(Daten, MIME, Dateiname) aller brauchbaren Anhänge."""
     out = []
@@ -44,11 +71,16 @@ def attachments(msg: Message) -> list[tuple[bytes, str, str]]:
             continue
         name = _text(part.get_filename()) or ""
         mime = (part.get_content_type() or "").lower()
-        if mime == "application/octet-stream" and name:
+        if mime not in ALLOWED and name:
             mime = EXT.get("." + name.rsplit(".", 1)[-1].lower(), mime)
+        if mime not in ALLOWED and (mime in PDF_ALIASES or name):
+            sniffed = _sniff(part.get_payload(decode=True) or b"")
+            mime = sniffed or mime
         if mime not in ALLOWED:
             continue
         data = part.get_payload(decode=True) or b""
+        if mime == "application/pdf" and data[:5] != b"%PDF-" and b"%PDF-" not in data[:1024]:
+            continue  # als PDF bezeichnet, ist aber keins
         disp = (part.get_content_disposition() or "").lower()
         if mime.startswith("image/") and (disp != "attachment" or len(data) < MIN_IMAGE):
             continue
@@ -117,46 +149,39 @@ class MailImporter:
             self._lock.release()
 
     def _run(self) -> dict:
-        from . import routes_docs as docs
-
         cfg = self.config()
         result = {"ok": True, "imported": 0, "skipped": 0, "error": None}
+        skipped_log = list(cfg.get("skipped_log") or [])
+
+        def note_skip(msg, reason, folder):
+            sender = parseaddr(_text(msg.get("From"))) if msg is not None else ("", "")
+            result["skipped"] += 1
+            skipped_log.insert(0, {"at": datetime.now().isoformat(timespec="seconds"), "folder": folder,
+                                   "from": (sender[1] or sender[0])[:200],
+                                   "subject": _text(msg.get("Subject")).strip()[:200] if msg is not None else "",
+                                   "reason": reason, "parts": parts_summary(msg) if msg is not None else []})
+
         try:
             owner = self._owner(cfg.get("owner_id"))
             conn = self._connect(cfg)
             try:
-                folder = cfg.get("folder") or "INBOX"
-                typ, _ = conn.select(_quote(folder))
-                if typ != "OK":
-                    raise RuntimeError(f"Ordner „{folder}“ nicht gefunden")
-                typ, data = conn.uid("SEARCH", None, "UNSEEN")
-                uids = (data[0] or b"").split()[:MAX_PER_RUN] if typ == "OK" else []
-                for uid in uids:
-                    typ, msg_data = conn.uid("FETCH", uid, "(BODY.PEEK[])")
-                    raw = next((p[1] for p in msg_data or [] if isinstance(p, tuple)), None)
-                    if typ != "OK" or raw is None:
+                folders = self.folders(conn, cfg)
+                missing = []
+                budget = MAX_PER_RUN
+                for folder in folders:
+                    typ, _ = conn.select(_quote(folder))
+                    if typ != "OK":
+                        missing.append(folder)
                         continue
-                    msg = email.message_from_bytes(raw)
-                    files = attachments(msg)
-                    if files:
-                        try:
-                            pages = docs.prepare_pages(files)
-                        except Exception:  # noqa: BLE001 – unbrauchbarer Anhang: Nachricht überspringen
-                            result["skipped"] += 1
-                            conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
-                            continue
-                        sender = parseaddr(_text(msg.get("From")))
-                        subject = _text(msg.get("Subject")).strip()
-                        meta = docs._clean_meta({
-                            "notes": f"Per E-Mail von {sender[1] or sender[0]}" + (f": {subject}" if subject else ""),
-                            "tags": ["E-Mail"],
-                        })
-                        docs.store_document(self.ctx, owner, "shared", self.ctx.family_key, pages, meta,
-                                            source="mail", actor_id=None)
-                        result["imported"] += 1
-                    else:
-                        result["skipped"] += 1
-                    conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
+                    typ, data = conn.uid("SEARCH", None, "UNSEEN")
+                    uids = (data[0] or b"").split()[:budget] if typ == "OK" else []
+                    budget -= len(uids)
+                    for uid in uids:
+                        self._one(conn, uid, folder, owner, result, note_skip)
+                    if budget <= 0:
+                        break
+                if missing:
+                    result.update(ok=False, error="Ordner nicht gefunden: " + ", ".join(missing))
             finally:
                 try:
                     conn.logout()
@@ -166,8 +191,53 @@ class MailImporter:
             log.warning("E-Mail-Import: %s", exc)
             result.update(ok=False, error=_message(exc))
         self.save(last_run=datetime.now().isoformat(timespec="seconds"),
-                  last_result={k: result[k] for k in ("ok", "imported", "skipped", "error")})
+                  last_result={k: result[k] for k in ("ok", "imported", "skipped", "error")},
+                  skipped_log=skipped_log[:SKIP_LOG])
         return result
+
+    def folders(self, conn, cfg: dict) -> list[str]:
+        """Eingestellte Ordner (durch Komma getrennt), auf Wunsch plus Spam/Junk-Ordner des Postfachs."""
+        out = [f.strip() for f in (cfg.get("folder") or "INBOX").split(",") if f.strip()] or ["INBOX"]
+        if cfg.get("include_junk"):
+            for name in junk_folders(conn):
+                if name not in out:
+                    out.append(name)
+        return out
+
+    def _one(self, conn, uid, folder, owner, result, note_skip) -> None:
+        """Eine Nachricht übernehmen oder mit Grund als „nicht übernommen“ vermerken."""
+        from . import routes_docs as docs
+
+        typ, msg_data = conn.uid("FETCH", uid, "(BODY.PEEK[])")
+        raw = next((p[1] for p in msg_data or [] if isinstance(p, tuple)), None)
+        if typ != "OK" or raw is None:
+            note_skip(None, "Nachricht konnte nicht abgerufen werden", folder)
+            return  # bleibt ungelesen, nächster Versuch beim nächsten Abruf
+        msg = email.message_from_bytes(raw)
+        files = attachments(msg)
+        if not files:
+            note_skip(msg, "Kein PDF- oder Bild-Anhang", folder)
+        else:
+            try:
+                pages = docs.prepare_pages(files)
+            except Exception:  # noqa: BLE001 – unbrauchbarer Anhang: Nachricht überspringen
+                note_skip(msg, "Anhang konnte nicht gelesen werden", folder)
+            else:
+                sender = parseaddr(_text(msg.get("From")))
+                subject = _text(msg.get("Subject")).strip()
+                meta = docs._clean_meta({
+                    "notes": f"Per E-Mail von {sender[1] or sender[0]}" + (f": {subject}" if subject else ""),
+                    "tags": ["E-Mail"],
+                })
+                try:
+                    docs.store_document(self.ctx, owner, "shared", self.ctx.family_key, pages, meta,
+                                        source="mail", actor_id=None)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("E-Mail-Import: Speichern fehlgeschlagen: %s", exc)
+                    note_skip(msg, f"Speichern fehlgeschlagen: {str(exc)[:150]}", folder)
+                    return  # ungelesen lassen, damit es später nochmals versucht wird
+                result["imported"] += 1
+        conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
 
     def _owner(self, owner_id) -> int:
         with self.ctx.db.connect() as conn:
@@ -176,6 +246,39 @@ class MailImporter:
         if row is None:
             raise RuntimeError("Kein gültiger Besitzer für importierte Dokumente gewählt")
         return row["id"]
+
+
+JUNK_NAMES = re.compile(r"^(spam|junk|junk[- ]?e-?mails?|bulk[- ]?mail|spamverdacht|werbung)$", re.I)
+_LIST_LINE = re.compile(rb'^\((?P<flags>[^)]*)\)\s+(?P<delim>"(?:[^"\\]|\\.)*"|NIL)\s+(?P<name>.+)$')
+
+
+def junk_folders(conn) -> list[str]:
+    """Spam-/Junk-Ordner per IMAP LIST: Kennzeichen \\Junk (RFC 6154) oder üblicher Name."""
+    try:
+        typ, data = conn.list()
+    except Exception:  # noqa: BLE001
+        return []
+    if typ != "OK":
+        return []
+    out = []
+    for item in data or []:
+        if isinstance(item, tuple):  # Name als Literal
+            head, name = item[0], item[1]
+            m = _LIST_LINE.match(head.split(b"{")[0].strip() + b" x")
+            flags, delim = (m.group("flags"), m.group("delim")) if m else (b"", b"NIL")
+        else:
+            m = _LIST_LINE.match(item or b"")
+            if not m:
+                continue
+            flags, delim, name = m.group("flags"), m.group("delim"), m.group("name").strip()
+            if name.startswith(b'"') and name.endswith(b'"'):
+                name = name[1:-1].replace(b'\\"', b'"').replace(b"\\\\", b"\\")
+        name_s = name.decode("utf-8", "replace")
+        sep = delim.strip(b'"').decode() if delim != b"NIL" else ""
+        last = name_s.rsplit(sep, 1)[-1] if sep else name_s
+        if b"\\junk" in flags.lower() or JUNK_NAMES.match(last):
+            out.append(name_s)
+    return out
 
 
 def _quote(folder: str) -> str:
