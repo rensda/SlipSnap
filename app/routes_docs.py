@@ -134,10 +134,12 @@ class Filters:
         doc_type: str | None = None,
         tag: str | None = None,
         visibility: Literal["private", "shared"] | None = None,
+        owner: int | None = None,
     ):
         self.terms = [t for t in q.lower().split() if t][:10]
         self.year, self.month, self.category = year, month, category
         self.doc_type, self.tag, self.visibility = doc_type, tag, visibility
+        self.owner = owner
 
     def match(self, row, dek, doc) -> bool:
         day = doc_day(doc)
@@ -154,6 +156,8 @@ class Filters:
         if self.tag and self.tag.lower() not in [t.lower() for t in doc["meta"].get("tags") or []]:
             return False
         if self.visibility and doc["visibility"] != self.visibility:
+            return False
+        if self.owner is not None and doc["owner"]["id"] != self.owner:
             return False
         if self.terms and not _matches(doc, _text(row, dek), self.terms):
             return False
@@ -240,11 +244,21 @@ def export_zip(f: Filters = Depends(), c: AppContext = Depends(ctx), user: Curre
 
 
 @router.get("/overview")
-def overview(c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
-    """Anzahl und Summen nach Jahr/Monat, Kategorie, Art und Schlagwort."""
+def overview(owner: int | None = None, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
+    """Anzahl und Summen nach Jahr/Monat, Kategorie, Art und Schlagwort – gesamt oder für eine Person.
+
+    Gezählt wird nur, was der Benutzer sehen darf: bei anderen Personen also nur ihre Dokumente „für alle“."""
     with c.db.connect() as conn:
-        docs = [doc for _, _, doc in _visible(c, user, conn)]
+        visible = [doc for _, _, doc in _visible(c, user, conn)]
         cats = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, color, sort FROM categories")}
+    by_owner: dict[int, list] = {}
+    for d in visible:
+        by_owner.setdefault(d["owner"]["id"], []).append(d)
+    owners = sorted(
+        [{"id": oid, "name": v[0]["owner"]["name"], "is_me": oid == user.id, "count": len(v), "total": _total(v)}
+         for oid, v in by_owner.items()],
+        key=lambda o: (not o["is_me"], o["name"].lower()))
+    docs = visible if owner is None else by_owner.get(owner, [])
     years: dict[int, dict[int, list]] = {}
     by_cat: dict = {}
     by_type: dict = {}
@@ -271,6 +285,8 @@ def overview(c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_u
         "types": [{"name": k, "count": len(v), "total": _total(v)} for k, v in sorted(by_type.items())],
         "tags": [{"name": k, "count": len(v)} for k, v in sorted(by_tag.items(), key=lambda kv: (-len(kv[1]), kv[0].lower()))],
         "summary": {"count": len(docs), "total": _total(docs)},
+        "owners": owners,
+        "owner": owner,
     }
 
 
