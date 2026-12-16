@@ -88,7 +88,8 @@ class OcrWorker:
             if not meta.get("amount") and found["amount"]:
                 meta["amount"] = found["amount"]
                 meta["currency"] = found["currency"]
-            if meta.get("doc_type_auto") and found["doc_type"]:
+            if meta.get("doc_type_auto") and found["doc_type"] and conn.execute(
+                    "SELECT 1 FROM doc_types WHERE key=?", (found["doc_type"],)).fetchone():
                 meta["doc_type"] = found["doc_type"]
             meta.pop("doc_type_auto", None)
             if meta.get("category_auto"):
