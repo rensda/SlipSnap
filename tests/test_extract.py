@@ -1,0 +1,57 @@
+from app import extract
+
+BILLA = """BILLA AG
+Filiale 1234 Wien
+UID ATU12345678
+Milch 1,29
+Brot 2,49
+Kaffee 1.234,50
+SUMME EUR 1.238,28
+BAR 1.300,00
+RÜCKGELD 61,72
+16.12.2026 14:32 Kassa 3
+"""
+
+RECHNUNG = """Max Mustermann Installationen GmbH
+Hauptstraße 1, 1010 Wien
+Rechnung Nr. 2026-117
+Rechnungsdatum: 3. Dezember 2026
+Fällig am 17.12.2026
+Netto 100,00
+USt 20% 20,00
+Rechnungsbetrag 120,00 EUR
+"""
+
+
+def test_receipt():
+    r = extract.extract(BILLA)
+    assert r["merchant"] == "BILLA"
+    assert r["amount"] == "1238.28"
+    assert r["date"] == "2026-12-16"
+    assert r["doc_type"] == "Kassenbon"
+
+
+def test_invoice():
+    r = extract.extract(RECHNUNG)
+    assert r["amount"] == "120.00"
+    assert r["date"] == "2026-12-03"
+    assert r["doc_type"] == "Rechnung"
+    assert r["merchant"] == "Max Mustermann Installationen GmbH"
+
+
+def test_nothing_found():
+    r = extract.extract("")
+    assert r == {"merchant": None, "date": None, "amount": None, "currency": None, "doc_type": None}
+
+
+def test_amount_fallback_euro():
+    assert extract.find_amount("Artikel 3,50 €\nNoch was 12,00 €") == extract.Decimal("12.00")
+
+
+def test_invalid_dates_ignored():
+    assert extract.find_date("Tel 01/23/4567 am 31.02.2026") is None
+
+
+def test_total_split_over_two_lines_and_card_payment():
+    assert extract.find_amount("SUMME EUR\n14,46\nDanke") == extract.Decimal("14.46")
+    assert extract.find_amount("Milch\nSUMME EUR\nBankomat 14,46\n12.12.2026") == extract.Decimal("14.46")

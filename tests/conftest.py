@@ -29,7 +29,10 @@ def settings(tmp_path) -> Settings:
 
 @pytest.fixture
 def app(settings):
-    return create_app(settings)
+    application = create_app(settings)
+    yield application
+    # Hintergrundaufträge dieses Tests abschließen, bevor das Verzeichnis verschwindet
+    application.state.ctx.ocr.wait(120)
 
 
 def new_client(app) -> TestClient:

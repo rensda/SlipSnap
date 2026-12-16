@@ -35,6 +35,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const MONTHS = ["Jänner", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
+const fmtAmount = (a, cur) => a ? `${Number(a).toLocaleString("de-AT", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${cur === "EUR" || !cur ? "€" : esc(cur)}` : "";
 const fmtDate = (iso) => { if (!iso) return ""; const [y, m, d] = iso.slice(0, 10).split("-"); return `${d}.${m}.${y}`; };
 
 function toast(msg) {
@@ -360,20 +361,34 @@ async function viewDocs() {
     b.classList.toggle("on", b.dataset.f === state.filter);
     b.onclick = () => { state.filter = b.dataset.f; $$("#seg button").forEach((x) => x.classList.toggle("on", x === b)); drawList(); };
   });
-  $("#q").oninput = (e) => { state.query = e.target.value; drawList(); };
-  try { state.docs = (await api("/api/docs")).documents; } catch (e) { toast(e.message); state.docs = []; }
+  $("#q").oninput = (e) => {
+    state.query = e.target.value;
+    clearTimeout(viewDocs._t);
+    viewDocs._t = setTimeout(loadDocs, 250);
+  };
+  await loadDocs();
+}
+
+async function loadDocs() {
+  try {
+    const q = state.query.trim();
+    state.docs = (await api("/api/docs" + (q ? `?q=${encodeURIComponent(q)}` : ""))).documents;
+  } catch (e) { toast(e.message); state.docs = []; }
   drawList();
+  // Solange Texte erkannt werden, Liste gelegentlich aktualisieren
+  clearTimeout(loadDocs._t);
+  if ((state.docs || []).some((d) => d.ocr_status === "pending") && location.hash.replace(/^#/, "") in { "": 1, "/": 1 }) {
+    loadDocs._t = setTimeout(loadDocs, 4000);
+  }
 }
 
 function drawList() {
   const list = $("#list");
   if (!list) return;
-  const q = state.query.trim().toLowerCase();
-  const docs = (state.docs || []).filter((d) => (state.filter === "all" || d.visibility === state.filter) &&
-    (!q || [d.meta.title, d.meta.doc_type, d.meta.notes, d.owner.name, (d.meta.original_names || []).join(" ")].join(" ").toLowerCase().includes(q)));
+  const docs = (state.docs || []).filter((d) => state.filter === "all" || d.visibility === state.filter);
   if (!docs.length) {
-    list.innerHTML = `<div class="empty">${icon("receipt", "big")}<h2>${state.docs && state.docs.length ? "Nichts gefunden" : "Noch keine Dokumente"}</h2>
-      <p>${state.docs && state.docs.length ? "Versuche einen anderen Suchbegriff." : "Tippe auf „Erfassen“, um deinen ersten Beleg zu fotografieren."}</p></div>`;
+    list.innerHTML = `<div class="empty">${icon("receipt", "big")}<h2>${state.query.trim() || (state.docs && state.docs.length) ? "Nichts gefunden" : "Noch keine Dokumente"}</h2>
+      <p>${state.query.trim() || (state.docs && state.docs.length) ? "Versuche einen anderen Suchbegriff." : "Tippe auf „Erfassen“, um deinen ersten Beleg zu fotografieren."}</p></div>`;
     return;
   }
   const groups = new Map();
@@ -385,9 +400,9 @@ function drawList() {
   }
   list.innerHTML = [...groups].map(([k, items]) => `<div class="section-title">${esc(k)}</div><div class="group">${items.map((d) => `
     <a class="cell doc-cell indent" href="#/dokument/${d.id}">${thumbHtml(d)}
-      <div class="grow"><div class="title ellipsis">${esc(docTitle(d))}</div>
+      <div class="grow"><div class="row-between"><span class="title ellipsis">${esc(docTitle(d))}</span><span class="amount">${fmtAmount(d.meta.amount, d.meta.currency)}</span></div>
       <div class="meta">${d.visibility === "private" ? icon("lock") : icon("people")}<span>${esc(fmtDate(docDate(d)))}</span>
-      <span class="pill">${esc(d.meta.doc_type)}</span>${d.is_owner ? "" : `<span>· ${esc(d.owner.name)}</span>`}</div></div>
+      <span class="pill">${esc(d.meta.doc_type)}</span>${d.ocr_status === "pending" ? '<span class="pill working">Text wird erkannt…</span>' : ""}${d.is_owner ? "" : `<span>· ${esc(d.owner.name)}</span>`}</div></div>
       ${icon("chev", "chev")}</a>`).join("")}</div>`).join("");
 }
 
@@ -409,8 +424,16 @@ async function viewDoc(id) {
       <div class="cell"><label for="t">Titel</label><input id="t" value="${esc(d.meta.title)}" placeholder="${esc(d.meta.doc_type)}"></div>
       <div class="cell"><label for="ty">Art</label><select id="ty">${typeOptions(types, d.meta.doc_type)}</select></div>
       <div class="cell"><label for="dt">Datum</label><input id="dt" type="date" value="${esc(d.meta.doc_date || "")}"></div>
+      <div class="cell"><label for="am">Betrag</label><input id="am" inputmode="decimal" placeholder="0,00" value="${esc(d.meta.amount ? String(d.meta.amount).replace(".", ",") : "")}"><span class="value">€</span></div>
       <div class="cell stack"><label for="n" class="sub">Notizen</label><textarea id="n" placeholder="Optional">${esc(d.meta.notes)}</textarea></div>
     </div>
+    ${suggestionsHtml(d)}
+    <div class="section-title">Erkannter Text</div><div class="group">
+      ${d.ocr_status === "pending" ? '<div class="cell sub"><span class="spinner dark"></span> Text wird erkannt…</div>'
+        : d.ocr_status === "failed" ? '<div class="cell sub warn">Texterkennung fehlgeschlagen</div>'
+        : d.text && d.text.trim() ? `<details class="cell stack"><summary>${esc(d.text.trim().split("\n").length)} Zeilen anzeigen</summary><pre class="ocr">${esc(d.text.trim())}</pre></details>`
+        : '<div class="cell sub">Kein Text gefunden</div>'}
+      ${d.ocr_status !== "pending" ? '<button class="cell action" id="reocr">Text neu erkennen</button>' : ""}</div>
     <div class="section-title">Sichtbarkeit</div><div class="group">
       <div class="cell">${d.is_owner ? `<div class="segmented grow" id="vis"><button data-v="private">${"Nur für mich"}</button><button data-v="shared">Für alle</button></div>`
         : `<span class="grow">Für alle</span><span class="value">von ${esc(d.owner.name)}</span>`}</div></div>
@@ -423,11 +446,33 @@ async function viewDoc(id) {
     b.onclick = () => { vis = b.dataset.v; $$("#vis button").forEach((x) => x.classList.toggle("on", x === b)); };
   });
   $("#save").onclick = (e) => busy(e.currentTarget, async () => {
-    const body = { title: $("#t").value, doc_type: $("#ty").value, doc_date: $("#dt").value || null, notes: $("#n").value };
+    const body = { title: $("#t").value, doc_type: $("#ty").value, doc_date: $("#dt").value || null, notes: $("#n").value, amount: $("#am").value.trim() || null };
     if (d.is_owner) body.visibility = vis;
     await api(`/api/docs/${id}`, { method: "PATCH", json: body });
     toast("Gesichert"); viewDoc(id);
   });
+  const re = $("#reocr");
+  if (re) re.onclick = () => busy(re, async () => { await api(`/api/docs/${id}/ocr`, { method: "POST" }); viewDoc(id); });
+  $$("[data-apply]").forEach((b) => (b.onclick = () => {
+    const [field, value] = [b.dataset.apply, b.dataset.value];
+    if (field === "title") $("#t").value = value;
+    if (field === "doc_date") $("#dt").value = value;
+    if (field === "amount") $("#am").value = value.replace(".", ",");
+    if (field === "doc_type") $("#ty").value = value;
+    b.closest(".cell").remove();
+    toast("Übernommen – zum Speichern auf „Sichern“ tippen");
+  }));
+  if (d.ocr_status === "pending") {
+    clearTimeout(viewDoc._t);
+    const poll = async () => {
+      if (location.hash !== `#/dokument/${id}`) return;
+      try {
+        const n = await api(`/api/docs/${id}`);
+        if (n.ocr_status !== "pending") viewDoc(id); else viewDoc._t = setTimeout(poll, 3000);
+      } catch { /* */ }
+    };
+    viewDoc._t = setTimeout(poll, 3000);
+  }
   const del = $("#del");
   if (del) del.onclick = () => openSheet(`<main><p></p><div class="group"><div class="cell sub">Das Dokument wird endgültig gelöscht.</div>
       <button class="cell destructive" id="really">Löschen</button></div><p></p><div class="group"><button class="cell action" data-close>Abbrechen</button></div></main>`,
@@ -447,6 +492,21 @@ async function viewDoc(id) {
   });
 }
 
+function suggestionsHtml(d) {
+  const ex = d.meta.extracted;
+  if (!ex) return "";
+  const rows = [
+    ["title", "Händler", ex.merchant, d.meta.title, ex.merchant],
+    ["doc_date", "Datum", ex.date, d.meta.doc_date, fmtDate(ex.date)],
+    ["amount", "Betrag", ex.amount, d.meta.amount, fmtAmount(ex.amount, ex.currency)],
+    ["doc_type", "Art", ex.doc_type, d.meta.doc_type, ex.doc_type],
+  ].filter(([, , v, cur]) => v && v !== cur);
+  if (!rows.length) return "";
+  return `<div class="section-title">Erkannt</div><div class="group">${rows.map(([f, label, v, , shown]) => `
+    <div class="cell"><span class="grow"><span class="sub">${label}</span><br>${esc(shown)}</span>
+    <button class="navbtn right" data-apply="${f}" data-value="${esc(v)}">Übernehmen</button></div>`).join("")}</div>`;
+}
+
 function typeOptions(types, current) {
   const all = types.includes(current) || !current ? types : [...types, current];
   return all.map((t) => `<option ${t === current ? "selected" : ""}>${esc(t)}</option>`).join("");
@@ -456,7 +516,6 @@ function typeOptions(types, current) {
 async function viewCapture() {
   setTabs("capture");
   const types = (await api("/api/docs/types")).types;
-  const today = new Date().toISOString().slice(0, 10);
   render(`<div class="navbar large"><h1>Erfassen</h1></div><main>
     <div class="stack-gap"><button class="btn" id="cam">${icon("camera")} Foto aufnehmen</button>
     <button class="btn secondary" id="pick">${icon("folder")} Fotos oder PDFs wählen</button></div>
@@ -468,10 +527,11 @@ async function viewCapture() {
     <div class="segmented" id="vis"><button data-v="private" class="on">${"Nur für mich"}</button><button data-v="shared">Für alle</button></div>
     <div class="section-foot" id="visHint"></div>
     <div class="section-title">Details</div><div class="group">
-      <div class="cell"><label for="ty">Art</label><select id="ty">${typeOptions(types, "Kassenbon")}</select></div>
-      <div class="cell"><label for="t">Titel</label><input id="t" placeholder="Optional, z. B. Händler"></div>
-      <div class="cell"><label for="dt">Datum</label><input id="dt" type="date" value="${today}"></div>
+      <div class="cell"><label for="ty">Art</label><select id="ty"><option value="" selected>Automatisch</option>${typeOptions(types, "")}</select></div>
+      <div class="cell"><label for="t">Titel</label><input id="t" placeholder="Automatisch (Händler)"></div>
+      <div class="cell"><label for="dt">Datum</label><input id="dt" type="date"></div>
     </div>
+    <div class="section-foot">Leere Felder füllt SlipSnap nach der Texterkennung automatisch aus.</div>
     <div class="stack-gap"><p></p><button class="btn" id="save" disabled>Dokument sichern</button></div></main>`);
   let vis = "private";
   const visHint = () => ($("#visHint").textContent = vis === "private"

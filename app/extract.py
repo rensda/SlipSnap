@@ -1,0 +1,162 @@
+"""Erkennung von Händler, Datum, Betrag und Dokumentart aus OCR-Text."""
+from __future__ import annotations
+
+import re
+from datetime import date
+from decimal import Decimal, InvalidOperation
+
+MONTHS = {
+    "jan": 1, "jän": 1, "jänner": 1, "januar": 1, "feb": 2, "februar": 2, "mär": 3, "märz": 3, "maerz": 3,
+    "apr": 4, "april": 4, "mai": 5, "jun": 6, "juni": 6, "jul": 7, "juli": 7, "aug": 8, "august": 8,
+    "sep": 9, "sept": 9, "september": 9, "okt": 10, "oktober": 10, "nov": 11, "november": 11,
+    "dez": 12, "dezember": 12,
+}
+
+KNOWN_MERCHANTS = [
+    "BILLA PLUS", "BILLA", "SPAR", "EUROSPAR", "INTERSPAR", "HOFER", "LIDL", "PENNY", "MPREIS", "UNIMARKT",
+    "ALDI", "REWE", "EDEKA", "NETTO", "KAUFLAND", "dm", "BIPA", "MÜLLER", "IKEA", "OBI", "BAUHAUS", "HORNBACH",
+    "LAGERHAUS", "MEDIAMARKT", "MEDIA MARKT", "SATURN", "LIBRO", "THALIA", "XXXLUTZ", "MÖBELIX", "KIKA", "LEINER",
+    "H&M", "ZARA", "C&A", "DEICHMANN", "HERVIS", "INTERSPORT", "DECATHLON", "SHELL", "OMV", "BP", "ENI", "JET",
+    "TURMÖL", "AVIA", "MCDONALD'S", "BURGER KING", "STARBUCKS", "AMAZON", "APOTHEKE", "ÖBB", "A1", "MAGENTA",
+    "DREI", "WIEN ENERGIE", "EVN", "VERBUND",
+]
+
+TOTAL_WORDS = re.compile(
+    r"(zu\s*zahlen|gesamtbetrag|rechnungsbetrag|endbetrag|gesamtsumme|summe|gesamt|total|betrag|zahlbetrag|bar|karte)",
+    re.I,
+)
+PAYMENT_WORDS = re.compile(r"(bankomat|kreditkarte|maestro|visa|mastercard|debitkarte|kartenzahlung|ec-karte|girocard)", re.I)
+AMOUNT = re.compile(r"(?<![\d.,])(\d{1,3}(?:[.\s]\d{3})*|\d+)[,.](\d{2})(?!\d)")
+DATE_NUM = re.compile(r"(?<!\d)(\d{1,2})[./-](\d{1,2})[./-](\d{4}|\d{2})(?!\d)")
+DATE_ISO = re.compile(r"(?<!\d)(20\d{2})-(\d{2})-(\d{2})(?!\d)")
+DATE_TEXT = re.compile(r"(?<!\d)(\d{1,2})\.?\s+([A-Za-zäÄöÖüÜ]{3,9})\.?\s+(\d{4})", re.I)
+
+
+def _to_decimal(whole: str, cents: str) -> Decimal | None:
+    try:
+        return Decimal(re.sub(r"[.\s]", "", whole) + "." + cents)
+    except InvalidOperation:
+        return None
+
+
+def find_amount(text: str) -> Decimal | None:
+    lines = [l for l in text.splitlines() if l.strip()]
+    candidates: list[tuple[int, Decimal]] = []
+    for i, line in enumerate(lines):
+        amounts = [a for a in (_to_decimal(*m.groups()) for m in AMOUNT.finditer(line)) if a is not None]
+        if not amounts and TOTAL_WORDS.search(line) and i + 1 < len(lines):
+            # OCR trennt Begriff und Betrag manchmal in zwei Zeilen
+            nxt = lines[i + 1]
+            if not re.search(r"[A-Za-zÄÖÜäöü]{4,}", AMOUNT.sub("", nxt)) or re.search(r"€|eur", nxt, re.I):
+                amounts = [a for a in (_to_decimal(*m.groups()) for m in AMOUNT.finditer(nxt)) if a is not None]
+        if not amounts:
+            continue
+        if PAYMENT_WORDS.search(line) and not TOTAL_WORDS.search(line):
+            candidates.append((1000 + i, max(amounts)))
+            continue
+        if TOTAL_WORDS.search(line):
+            # stärkere Begriffe zuerst
+            weight = 3 if re.search(r"zu\s*zahlen|gesamtbetrag|rechnungsbetrag|endbetrag|gesamtsumme", line, re.I) else 2
+            if re.search(r"\b(bar|karte|gegeben|rückgeld|retour|mwst|ust|netto)\b", line, re.I) and weight < 3:
+                weight = 1
+            candidates.append((weight * 1000 + i, max(amounts)))
+    if candidates:
+        candidates.sort(key=lambda c: c[0], reverse=True)
+        best_weight = candidates[0][0] // 1000
+        return max(a for w, a in candidates if w // 1000 == best_weight)
+    # Rückfall: größter Betrag mit EUR/€ im Text
+    euro = [
+        _to_decimal(*m.groups())
+        for line in lines if re.search(r"€|eur", line, re.I)
+        for m in AMOUNT.finditer(line)
+    ]
+    euro = [a for a in euro if a is not None]
+    return max(euro) if euro else None
+
+
+def _valid(y: int, m: int, d: int) -> date | None:
+    if y < 100:
+        y += 2000
+    try:
+        dt = date(y, m, d)
+    except ValueError:
+        return None
+    if not (2000 <= dt.year <= date.today().year + 1):
+        return None
+    return dt
+
+
+def find_date(text: str) -> date | None:
+    found: list[tuple[int, date]] = []
+    for m in DATE_ISO.finditer(text):
+        if dt := _valid(int(m[1]), int(m[2]), int(m[3])):
+            found.append((m.start(), dt))
+    for m in DATE_NUM.finditer(text):
+        if dt := _valid(int(m[3]), int(m[2]), int(m[1])):
+            found.append((m.start(), dt))
+    for m in DATE_TEXT.finditer(text):
+        month = MONTHS.get(m[2].lower().rstrip("."))
+        if month and (dt := _valid(int(m[3]), month, int(m[1]))):
+            found.append((m.start(), dt))
+    if not found:
+        return None
+
+    def line_of(pos: int) -> str:
+        a = text.rfind("\n", 0, pos) + 1
+        b = text.find("\n", pos)
+        return text[a : b if b != -1 else len(text)].lower()
+
+    found.sort(key=lambda f: f[0])
+    labelled = [dt for pos, dt in found if re.search(r"(rechnungs|beleg|kauf)?datum", line_of(pos))
+                and not re.search(r"fällig|zahlbar|liefer|geburt", line_of(pos))]
+    if labelled:
+        return labelled[0]
+    plain = [dt for pos, dt in found if not re.search(r"fällig|zahlbar|liefer|geburt|gültig", line_of(pos))]
+    return (plain or [found[0][1]])[0]
+
+
+def find_merchant(text: str) -> str | None:
+    head = [l for l in text.splitlines() if l.strip()][:8]  # Händler steht oben
+    upper = "\n".join(head[:4]).upper()
+    best = None
+    for name in KNOWN_MERCHANTS:
+        pos = re.search(r"(?<![A-ZÄÖÜ])" + re.escape(name.upper()) + r"(?![A-ZÄÖÜ])", upper)
+        if pos and (best is None or pos.start() < best[0] or (pos.start() == best[0] and len(name) > len(best[1]))):
+            best = (pos.start(), name)
+    if best:
+        return best[1] if best[1] != "dm" else "dm"
+    for line in head:
+        clean = line.strip(" *-_=|.:")
+        letters = sum(ch.isalpha() for ch in clean)
+        if letters >= 3 and letters / max(len(clean), 1) > 0.6 and not re.search(
+            r"rechnung|beleg|kassa|bon|datum|tel|www|http|uid|filiale", clean, re.I
+        ):
+            return clean[:60].title() if clean.isupper() else clean[:60]
+    return None
+
+
+def guess_type(text: str) -> str | None:
+    t = text.lower()
+    if re.search(r"\b(rechnung|invoice|rechnungsnummer|rechnungs-nr)\b", t):
+        return "Rechnung"
+    if re.search(r"\b(versicherung|polizze|police)\b", t):
+        return "Versicherung"
+    if re.search(r"\b(vertrag|vereinbarung)\b", t):
+        return "Vertrag"
+    if re.search(r"\b(garantie|gewährleistung)\b", t):
+        return "Garantie"
+    if re.search(r"\b(summe|zu zahlen|kassa|bon|bar|rückgeld|mwst)\b", t):
+        return "Kassenbon"
+    return None
+
+
+def extract(text: str) -> dict:
+    amount = find_amount(text)
+    dt = find_date(text)
+    return {
+        "merchant": find_merchant(text),
+        "date": dt.isoformat() if dt else None,
+        "amount": f"{amount:.2f}" if amount is not None else None,
+        "currency": "EUR" if amount is not None else None,
+        "doc_type": guess_type(text),
+    }
