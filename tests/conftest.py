@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import itertools
 import sys
 from pathlib import Path
 
@@ -39,9 +40,13 @@ def new_client(app) -> TestClient:
     return TestClient(app, base_url=ORIGIN, headers={"Origin": ORIGIN})
 
 
-def jpeg_bytes(color=(200, 50, 50)) -> bytes:
+_UNIQUE = itertools.count(1)
+
+
+def jpeg_bytes(color=(200, 50, 50), unique: bool = False) -> bytes:
+    """Testbild; unique=True macht jede Datei byte-verschieden (gleiche Dateien legt SlipSnap nur einmal an)."""
     buf = io.BytesIO()
-    Image.new("RGB", (800, 1200), color).save(buf, "JPEG")
+    Image.new("RGB", (800, 1200), color).save(buf, "JPEG", comment=f"test {next(_UNIQUE)}" if unique else b"")
     return buf.getvalue()
 
 
@@ -82,7 +87,7 @@ class Person:
     def upload(self, visibility="private", **form):
         return self.client.post(
             "/api/docs", data={"visibility": visibility, **form},
-            files=[("files", ("bon.jpg", jpeg_bytes(), "image/jpeg"))],
+            files=[("files", ("bon.jpg", jpeg_bytes(unique=True), "image/jpeg"))],
         )
 
 

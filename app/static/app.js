@@ -97,7 +97,9 @@ async function api(path, opts = {}) {
   const data = ct.includes("json") ? await res.json() : null;
   if (!res.ok) {
     const d = data && data.detail;
-    throw new Error(typeof d === "string" ? d : Array.isArray(d) ? d.map((x) => x.msg).join(", ") : `Fehler ${res.status}`);
+    const err = new Error(typeof d === "string" ? d : Array.isArray(d) ? d.map((x) => x.msg).join(", ") : d && d.message ? d.message : `Fehler ${res.status}`);
+    err.status = res.status; err.detail = d;
+    throw err;
   }
   return data;
 }
@@ -591,7 +593,7 @@ function drawList() {
       <div class="grow"><div class="row-between"><span class="title ellipsis">${esc(docTitle(d))}</span><span class="amount">${fmtAmount(d.meta.amount, d.meta.currency)}</span></div>
       <div class="meta">${d.visibility === "private" ? icon("lock") : icon("people")}<span>${esc(fmtDate(docDate(d)))}</span>
       ${d.category ? `${dot(d.category.color)}<span class="ellipsis">${esc(d.category.name)}</span>` : ""}
-      ${d.category ? "" : `<span class="pill">${esc(d.meta.doc_type)}</span>`}${d.ocr_status === "pending" ? '<span class="pill working">Text wird erkannt…</span>' : ""}${d.duplicates && d.duplicates.length ? '<span class="pill warn">Duplikat?</span>' : ""}${d.is_owner ? "" : `<span>· ${esc(d.owner.name)}</span>`}</div></div>
+      ${d.category ? "" : `<span class="pill">${esc(d.meta.doc_type)}</span>`}${d.ocr_status === "pending" ? '<span class="pill working">Text wird erkannt…</span>' : ""}${d.same_file ? '<span class="pill warn">Doppelt</span>' : d.duplicates && d.duplicates.length ? '<span class="pill warn">Duplikat?</span>' : ""}${d.is_owner ? "" : `<span>· ${esc(d.owner.name)}</span>`}</div></div>
       ${icon("chev", "chev")}</a></div>`).join("")}</div>`).join("");
   paintDots(list);
   paintMono(list);
@@ -996,9 +998,9 @@ async function viewDoc(id) {
       <div class="title-inline ellipsis">${esc(docTitle(d))}</div><button class="navbtn right" id="save">Sichern</button></div></div>
     <main class="doc-main"><div class="doc-split"><div class="doc-preview"><div class="pages ${d.pages.length > 1 ? "multi" : ""}" id="pages">${d.pages.map(() => '<div class="page"><span class="spinner"></span></div>').join("")}</div>
     ${d.pages.length > 1 ? `<div class="section-foot">${d.pages.length} Seiten – seitlich wischen</div>` : ""}</div>
-    <div class="doc-side">${d.duplicates && d.duplicates.length ? `<div class="section-title">Mögliches Duplikat</div><div class="group">${d.duplicates.map((x) => `
+    <div class="doc-side">${d.duplicates && d.duplicates.length ? `<div class="section-title">${d.duplicates.some((x) => x.same_file) ? "Gleiche Datei gespeichert" : "Mögliches Duplikat"}</div><div class="group">${d.duplicates.map((x) => `
       <a class="cell indent" href="#/dokument/${esc(x.id)}"><span class="badge-ico bg-orange">${icon("doc")}</span><div class="grow"><div class="ellipsis">${esc(x.title || "Dokument")}</div><div class="sub">${esc(fmtDate(x.date))}</div></div>${icon("chev", "chev")}</a>`).join("")}</div>
-      <div class="section-foot">Gleiche Datei oder gleicher Händler, Datum und Betrag. Ist es doppelt erfasst, lösche eines der beiden.</div>` : ""}
+      <div class="section-foot">${d.duplicates.some((x) => x.same_file) ? "Die Datei ist byte-gleich zweimal gespeichert (gleicher Hash). Lösche eines der beiden. Neue Kopien legt SlipSnap nicht mehr an." : "Gleicher Händler, Datum und Betrag, aber eine andere Datei. Ist es doppelt erfasst, lösche eines der beiden."}</div>` : ""}
     <div class="doc-actions">
       <a href="/api/docs/${esc(id)}/export.pdf?download=true" data-file>${icon("share")}<span>Teilen</span></a>
       <a href="/api/docs/${esc(id)}/export.pdf" data-file="print">${icon("printer")}<span>Drucken</span></a>
@@ -1208,7 +1210,12 @@ async function viewCapture() {
     fd.append("title", $("#t").value);
     fd.append("doc_date", $("#dt").value);
     fd.append("category_id", $("#ca").value);
-    const d = await api("/api/docs", { method: "POST", form: fd });
+    let d;
+    try { d = await api("/api/docs", { method: "POST", form: fd }); } catch (err) {
+      if (err.status !== 409 || !err.detail || !err.detail.id) throw err;
+      // gleiche Datei gibt es schon: nicht nochmals anlegen, vorhandenes Dokument zeigen
+      state.capture = []; haptic(); toast(err.message); location.hash = `#/dokument/${err.detail.id}`; return;
+    }
     state.capture = [];
     if (d.duplicates && d.duplicates.length) { haptic(); toast("Gesichert – diesen Beleg gibt es vermutlich schon"); } else hud("Gesichert");
     location.hash = `#/dokument/${d.id}`;
