@@ -6,7 +6,7 @@
   <Network>bridge</Network>
   <Shell>bash</Shell>
   <Privileged>false</Privileged>
-  <ExtraParams>--read-only --tmpfs /tmp:rw,nosuid,nodev,size=512m --security-opt no-new-privileges:true --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE --cap-add FOWNER</ExtraParams>
+  <ExtraParams>--read-only --tmpfs /tmp:rw,nosuid,nodev,size=2g --security-opt no-new-privileges:true --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE --cap-add FOWNER</ExtraParams>
   <Support>https://github.com/rensda/SlipSnap</Support>
   <Project>https://github.com/rensda/SlipSnap</Project>
   <Overview>Belege und Dokumente scannen und verschlüsselt archivieren (Paperless Office). Anmeldung per Passkey, private und geteilte Dokumente für die Familie.</Overview>
