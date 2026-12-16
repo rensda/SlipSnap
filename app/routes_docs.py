@@ -135,6 +135,27 @@ def _visible(c: AppContext, user: CurrentUser, conn):
         yield row, dek, doc
 
 
+def merchant_key(value: str | None) -> str:
+    """Händlername vergleichbar machen: Groß-/Kleinschreibung und Leerzeichen egal."""
+    return re.sub(r"\s+", " ", value or "").strip().lower()
+
+
+def _merchants(docs: list[dict]) -> list[dict]:
+    """Händler (= Titel) mit Anzahl und Summe; angezeigt wird die häufigste Schreibweise."""
+    agg: dict[str, dict] = {}
+    for d in docs:
+        key = merchant_key(d["meta"].get("title"))
+        if not key:
+            continue
+        m = agg.setdefault(key, {"docs": [], "names": {}})
+        m["docs"].append(d)
+        name = re.sub(r"\s+", " ", d["meta"]["title"]).strip()
+        m["names"][name] = m["names"].get(name, 0) + 1
+    out = [{"name": max(m["names"].items(), key=lambda kv: (kv[1], kv[0]))[0],
+            "count": len(m["docs"]), "total": _total(m["docs"])} for m in agg.values()]
+    return sorted(out, key=lambda m: (-m["count"], -Decimal(m["total"]), m["name"].lower()))
+
+
 def _total(docs: list[dict]) -> str:
     total = sum((Decimal(d["meta"]["amount"]) for d in docs
                  if d["meta"].get("amount") and (d["meta"].get("currency") or "EUR") == "EUR"), Decimal(0))
@@ -152,8 +173,10 @@ class Filters:
         tag: str | None = None,
         visibility: Literal["private", "shared"] | None = None,
         owner: int | None = None,
+        merchant: str | None = Query(default=None, max_length=200),
     ):
         self.query = smart_search.parse(q)
+        self.merchant = merchant_key(merchant)
         self.terms = self.query.terms
         self.year, self.month, self.category = year, month, category
         self.doc_type, self.tag, self.visibility = doc_type, tag, visibility
@@ -178,6 +201,8 @@ class Filters:
         if self.visibility and doc["visibility"] != self.visibility:
             return False
         if self.owner is not None and doc["owner"]["id"] != self.owner:
+            return False
+        if self.merchant and merchant_key(doc["meta"].get("title")) != self.merchant:
             return False
         if self.terms and not _matches(doc, _text(row, dek), self.terms):
             return False
@@ -305,7 +330,8 @@ def export_zip(f: Filters = Depends(), c: AppContext = Depends(ctx), user: Curre
 
 
 @router.get("/overview")
-def overview(owner: int | None = None, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
+def overview(owner: int | None = None, merchant: str | None = Query(default=None, max_length=200),
+             c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     """Anzahl und Summen nach Jahr/Monat, Kategorie, Art und Schlagwort – gesamt oder für eine Person.
 
     Gezählt wird nur, was der Benutzer sehen darf: bei anderen Personen also nur ihre Dokumente „für alle“."""
@@ -320,6 +346,9 @@ def overview(owner: int | None = None, c: AppContext = Depends(ctx), user: Curre
          for oid, v in by_owner.items()],
         key=lambda o: (not o["is_me"], o["name"].lower()))
     docs = visible if owner is None else by_owner.get(owner, [])
+    merchants = _merchants(docs)
+    if merchant_key(merchant):
+        docs = [d for d in docs if merchant_key(d["meta"].get("title")) == merchant_key(merchant)]
     years: dict[int, dict[int, list]] = {}
     by_cat: dict = {}
     by_type: dict = {}
@@ -349,6 +378,8 @@ def overview(owner: int | None = None, c: AppContext = Depends(ctx), user: Curre
         "summary": {"count": len(docs), "total": _total(docs)},
         "owners": owners,
         "owner": owner,
+        "merchants": merchants,
+        "merchant": merchant or None,
     }
 
 
