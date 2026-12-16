@@ -211,3 +211,5 @@ button.cell:disabled { opacity: .45; }
 /* iOS Safari ignoriert text-align bei Datumsfeldern */
 .cell input[type="date"] { -webkit-appearance: none; appearance: none; text-align: right; min-height: 1.4em; }
 .cell input[type="date"]::-webkit-date-and-time-value { text-align: right; }
+a.loading { opacity: .5; pointer-events: none; }
+a.btn { text-decoration: none; }
