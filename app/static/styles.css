@@ -275,3 +275,22 @@ a.btn { text-decoration: none; }
 .code.sel { user-select: all; -webkit-user-select: all; }
 .badge-ico.step { font-size: 13px; font-weight: 600; color: #fff; }
 .item-row { padding: 4px 0; font-size: 15px; }
+
+/* Ausgaben-Trends */
+.chart-wrap { position: relative; }
+.trend-chart { width: 100%; height: auto; display: block; }
+.trend-chart .cur { fill: var(--accent); }
+.trend-chart .prev { fill: var(--label3); opacity: .55; }
+.trend-chart .grid { stroke: var(--sep); stroke-width: 1; }
+.trend-chart .axis { fill: var(--label2); font-size: 11px; }
+.trend-chart .hit { fill: transparent; cursor: pointer; }
+.trend-chart .hit.on { fill: rgba(127,127,127,.08); }
+.legend { display: flex; gap: 14px; font-size: 13px; color: var(--label2); margin-bottom: 6px; }
+.legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+.legend .sw.cur { background: var(--accent); } .legend .sw.prev { background: var(--label3); opacity: .55; }
+.tip { position: absolute; top: 28px; width: 140px; padding: 8px 10px; border-radius: 10px; font-size: 13px; line-height: 1.4;
+  background: var(--card); box-shadow: 0 4px 16px rgba(0,0,0,.15); pointer-events: none; }
+.delta { font-size: 12px; color: var(--label2); margin-left: 6px; }
+.delta.up { color: var(--red); } .delta.down { color: var(--green); }
+.hero-num .big { font-size: 34px; font-weight: 700; letter-spacing: -.5px; margin: 2px 0; }
+select.plain { background: none; border: 0; color: var(--accent); font: inherit; text-align: right; }
