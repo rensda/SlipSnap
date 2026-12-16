@@ -111,3 +111,28 @@ def test_import_errors_are_reported(app, admin):
     ctx.mail.save(owner_id=1)
     r = ctx.mail.run()
     assert r["ok"] is False and r["error"].startswith("Server nicht erreichbar")
+
+
+def test_pdf_with_unusual_type_is_found():
+    import email
+    pdf = pdf_bytes()
+    for maintype, subtype, name in [("application", "octet-stream", None), ("application", "x-pdf", "Rechnung"),
+                                    ("binary", "octet-stream", "RE_123"), ("application", "pdf", "rechnung.PDF")]:
+        got = attachments(email.message_from_bytes(message(parts=[(pdf, maintype, subtype, name, False)])))
+        assert [m for _, m, _ in got] == ["application/pdf"], (maintype, subtype, name)
+    # als PDF bezeichnet, aber kein PDF
+    fake = message(parts=[(b"<html>nope</html>" * 10, "application", "pdf", "x.pdf", False)])
+    assert attachments(email.message_from_bytes(fake)) == []
+
+
+def test_skipped_mails_are_listed(app, admin):
+    fake = FakeImap({b"1": message("Ihre ASFINAG Rechnung")})
+    ctx = app.state.ctx
+    ctx.mail = MailImporter(ctx, connect_fn=lambda cfg: fake)
+    me = next(u["id"] for u in admin.client.get("/api/users").json()["users"])
+    ctx.mail.save(owner_id=me, host="imap.example.com", username="x", password="y")
+    r = ctx.mail.run()
+    assert r["skipped"] == 1, r
+    log = admin.client.get("/api/mail-import").json()["skipped_log"]
+    assert log[0]["subject"] == "Ihre ASFINAG Rechnung" and log[0]["from"] == "rechnung@shop.example"
+    assert log[0]["reason"] == "Kein PDF- oder Bild-Anhang" and log[0]["parts"] == ["text/plain"]

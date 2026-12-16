@@ -24,6 +24,11 @@ EXT = {".pdf": "application/pdf", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", "
        ".heic": "image/heic", ".webp": "image/webp"}
 MIN_IMAGE = 30 * 1024  # kleinere Bilder sind meist Logos/Signaturen
 MAX_PER_RUN = 50
+SKIP_LOG = 20  # so viele nicht übernommene Nachrichten werden zur Kontrolle angezeigt
+# Absender schreiben PDF-Anhänge oft mit falschem oder allgemeinem Typ
+PDF_ALIASES = {"application/x-pdf", "application/acrobat", "application/vnd.pdf", "text/pdf", "text/x-pdf",
+               "application/octet-stream", "binary/octet-stream", "application/download",
+               "application/force-download", "application/x-download", "application/unknown"}
 INTERVALS = (5, 15, 30, 60)
 
 
@@ -36,6 +41,27 @@ def _text(value: str | None) -> str:
         return value
 
 
+def _sniff(data: bytes) -> str | None:
+    if data[:5] == b"%PDF-":
+        return "application/pdf"
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    return None
+
+
+def parts_summary(msg: Message) -> list[str]:
+    """Kurzbeschreibung aller Teile einer Nachricht, für die Anzeige „nicht übernommen“."""
+    out = []
+    for part in msg.walk():
+        if part.is_multipart():
+            continue
+        name = _text(part.get_filename()) or ""
+        out.append(f"{(part.get_content_type() or '?').lower()}{f' ({name})' if name else ''}")
+    return out[:10]
+
+
 def attachments(msg: Message) -> list[tuple[bytes, str, str]]:
     """(Daten, MIME, Dateiname) aller brauchbaren Anhänge."""
     out = []
@@ -44,11 +70,16 @@ def attachments(msg: Message) -> list[tuple[bytes, str, str]]:
             continue
         name = _text(part.get_filename()) or ""
         mime = (part.get_content_type() or "").lower()
-        if mime == "application/octet-stream" and name:
+        if mime not in ALLOWED and name:
             mime = EXT.get("." + name.rsplit(".", 1)[-1].lower(), mime)
+        if mime not in ALLOWED and (mime in PDF_ALIASES or name):
+            sniffed = _sniff(part.get_payload(decode=True) or b"")
+            mime = sniffed or mime
         if mime not in ALLOWED:
             continue
         data = part.get_payload(decode=True) or b""
+        if mime == "application/pdf" and data[:5] != b"%PDF-" and b"%PDF-" not in data[:1024]:
+            continue  # als PDF bezeichnet, ist aber keins
         disp = (part.get_content_disposition() or "").lower()
         if mime.startswith("image/") and (disp != "attachment" or len(data) < MIN_IMAGE):
             continue
@@ -121,6 +152,14 @@ class MailImporter:
 
         cfg = self.config()
         result = {"ok": True, "imported": 0, "skipped": 0, "error": None}
+        skipped_log = list(cfg.get("skipped_log") or [])
+
+        def note_skip(msg, reason):
+            sender = parseaddr(_text(msg.get("From")))
+            skipped_log.insert(0, {"at": datetime.now().isoformat(timespec="seconds"),
+                                   "from": (sender[1] or sender[0])[:200], "subject": _text(msg.get("Subject")).strip()[:200],
+                                   "reason": reason, "parts": parts_summary(msg)})
+
         try:
             owner = self._owner(cfg.get("owner_id"))
             conn = self._connect(cfg)
@@ -143,6 +182,7 @@ class MailImporter:
                             pages = docs.prepare_pages(files)
                         except Exception:  # noqa: BLE001 – unbrauchbarer Anhang: Nachricht überspringen
                             result["skipped"] += 1
+                            note_skip(msg, "Anhang konnte nicht gelesen werden")
                             conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
                             continue
                         sender = parseaddr(_text(msg.get("From")))
@@ -156,6 +196,7 @@ class MailImporter:
                         result["imported"] += 1
                     else:
                         result["skipped"] += 1
+                        note_skip(msg, "Kein PDF- oder Bild-Anhang")
                     conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
             finally:
                 try:
@@ -166,7 +207,8 @@ class MailImporter:
             log.warning("E-Mail-Import: %s", exc)
             result.update(ok=False, error=_message(exc))
         self.save(last_run=datetime.now().isoformat(timespec="seconds"),
-                  last_result={k: result[k] for k in ("ok", "imported", "skipped", "error")})
+                  last_result={k: result[k] for k in ("ok", "imported", "skipped", "error")},
+                  skipped_log=skipped_log[:SKIP_LOG])
         return result
 
     def _owner(self, owner_id) -> int:

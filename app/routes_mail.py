@@ -21,6 +21,7 @@ def _public(cfg: dict) -> dict:
         "folder": cfg.get("folder", "INBOX"), "owner_id": cfg.get("owner_id"),
         "interval": cfg.get("interval", 15), "intervals": list(INTERVALS),
         "last_run": cfg.get("last_run"), "last_result": cfg.get("last_result"),
+        "skipped_log": cfg.get("skipped_log") or [],
     }
 
 
