@@ -24,9 +24,35 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng poppler-utils fonts-dejavu-core
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest -q
+      - name: Abhängigkeiten auf bekannte Sicherheitslücken prüfen
+        run: pip-audit -r requirements.txt --strict
+
+  scan:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: slipsnap:scan
+          cache-from: type=gha
+      # Auf Commit festgelegt (v0.35.0) – Tags dieser Action wurden im März 2026 kompromittiert
+      - uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
+        with:
+          image-ref: slipsnap:scan
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          version: v0.69.3
 
   image:
-    needs: test
+    needs: [test, scan]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

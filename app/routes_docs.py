@@ -5,6 +5,7 @@ import csv
 import io
 import json
 import os
+import re
 import secrets
 import tempfile
 import zipfile
@@ -190,13 +191,32 @@ def _doc_pdf(c: AppContext, conn, row, dek, doc) -> bytes:
     )
 
 
+_NUMBER = re.compile(r"^-?\d+([.,]\d+)?$")
+
+
+def csv_cell(value) -> str:
+    """Schutz vor Formel-Injektion in Excel: Text, der mit =, +, -, @ beginnt, wird entschärft."""
+    text = "" if value is None else str(value)
+    if text and text[0] in "=+-@\t\r" and not _NUMBER.match(text):
+        return "'" + text
+    return text
+
+
+class _SafeCsv:
+    def __init__(self, writer):
+        self.writer = writer
+
+    def writerow(self, row):
+        self.writer.writerow([csv_cell(v) for v in row])
+
+
 @router.get("/export.zip")
 def export_zip(f: Filters = Depends(), c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     """Alle gefilterten Dokumente als ZIP mit PDFs und einer CSV-Übersicht."""
     tmp = tempfile.NamedTemporaryFile(prefix="slipsnap-export-", suffix=".zip", delete=False)
     used: set[str] = set()
     rows_csv = io.StringIO()
-    w = csv.writer(rows_csv, delimiter=";")
+    w = _SafeCsv(csv.writer(rows_csv, delimiter=";"))
     w.writerow(["Datei", "Datum", "Titel", "Art", "Kategorie", "Betrag", "Währung", "Schlagwörter", "Sichtbarkeit", "Besitzer", "Notizen"])
     with c.db.connect() as conn, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
         for row, dek, doc in _filtered(c, user, conn, f):

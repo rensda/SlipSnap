@@ -271,3 +271,22 @@ def test_onedrive_upload_prune_download(tmp_path, app):
     dest = tmp_path / "dl"
     prov.download(prov.list()[0]["id"], dest)
     assert dest.stat().st_size > cloud.UPLOAD_CHUNK
+
+
+def test_csv_formula_injection_is_neutralised():
+    from app.routes_docs import csv_cell
+    assert csv_cell("=HYPERLINK(\"http://x\")").startswith("'=")
+    assert csv_cell("+1+1") == "'+1+1"
+    assert csv_cell("@SUM(A1)") == "'@SUM(A1)"
+    assert csv_cell("-12.50") == "-12.50"
+    assert csv_cell("BILLA") == "BILLA"
+
+
+def test_decompression_bomb_rejected():
+    from PIL import Image as PImage
+
+    from app.storage import UnsupportedFile, normalize_upload
+    buf = io.BytesIO()
+    PImage.new("1", (12000, 12000)).save(buf, "PNG")  # 144 MP, nur wenige KB
+    with pytest.raises(UnsupportedFile):
+        normalize_upload(buf.getvalue(), "image/png")

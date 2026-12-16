@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
@@ -130,7 +131,7 @@ def oauth_callback(state: str = "", code: str = "", error: str = "", c: AppConte
     if info is None or info["at"] < time.time() - 900:
         return RedirectResponse("/#/backup?fehler=Anmeldung%20abgelaufen", status_code=303)
     if error or not code:
-        return RedirectResponse(f"/#/backup?fehler={error or 'abgebrochen'}", status_code=303)
+        return RedirectResponse(f"/#/backup?fehler={quote((error or 'abgebrochen')[:100])}", status_code=303)
     try:
         c.backup.provider(info["pid"]).exchange_code(code, redirect_uri(c), info["verifier"])
     except cloud.CloudError:

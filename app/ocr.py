@@ -83,7 +83,7 @@ def pdf_text(data: bytes) -> str:
             return text
         if not shutil.which("pdftoppm"):
             return text
-        subprocess.run(["pdftoppm", "-r", "300", "-gray", "-png", "-l", str(MAX_PDF_PAGES), str(pdf), str(Path(tmp) / "p")],
+        subprocess.run(["pdftoppm", "-r", "300", "-scale-to", "3600", "-gray", "-png", "-l", str(MAX_PDF_PAGES), str(pdf), str(Path(tmp) / "p")],
                        capture_output=True, timeout=TIMEOUT * 2, check=True)
         parts = [ocr_image(p.read_bytes()) for p in sorted(Path(tmp).glob("p-*.png"))]
         return "\n\f\n".join(parts)
@@ -95,7 +95,7 @@ def pdf_thumbnail(data: bytes, size=(480, 480)) -> bytes | None:
     with tempfile.TemporaryDirectory() as tmp:
         pdf = Path(tmp) / "doc.pdf"
         pdf.write_bytes(data)
-        res = subprocess.run(["pdftoppm", "-r", "60", "-png", "-f", "1", "-l", "1", "-singlefile", str(pdf), str(Path(tmp) / "t")],
+        res = subprocess.run(["pdftoppm", "-r", "60", "-scale-to", "600", "-png", "-f", "1", "-l", "1", "-singlefile", str(pdf), str(Path(tmp) / "t")],
                              capture_output=True, timeout=60)
         out = Path(tmp) / "t.png"
         if res.returncode != 0 or not out.exists():
