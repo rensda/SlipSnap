@@ -233,7 +233,10 @@ class MailImporter:
                 note_skip(msg, "Spam-Ordner: nur PDF-Anhänge werden übernommen", folder)
                 conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
                 return
-        if not files:
+        same = docs.find_same_file(self.ctx, files) if files else None
+        if same:
+            note_skip(msg, same["message"], folder)
+        elif not files:
             note_skip(msg, "Kein PDF- oder Bild-Anhang", folder)
         else:
             removed: list[str] = []
