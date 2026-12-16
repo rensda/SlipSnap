@@ -18,6 +18,10 @@ THUMB_SIZE = (480, 480)
 IMAGE_MIMES = {"image/jpeg", "image/png", "image/webp", "image/heic", "image/heif", "image/gif"}
 PDF_MIME = "application/pdf"
 MAX_PIXELS = 120_000_000
+# Gespeicherte Bilder: 3000 px an der langen Seite (A4 ≈ 250 dpi) und JPEG-Qualität 82.
+# Ein 12-MP-Handyfoto wird dadurch etwa 3-mal kleiner, Text und Texterkennung bleiben gleich gut.
+STORE_MAX_SIDE = 3000
+STORE_QUALITY = 82
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 
 
@@ -97,8 +101,10 @@ def normalize_upload(data: bytes, mime: str) -> tuple[bytes, str, bytes | None]:
         img = ImageOps.exif_transpose(img)
     if img.mode not in ("RGB", "L"):
         img = img.convert("RGB")
+    if max(img.size) > STORE_MAX_SIDE:
+        img.thumbnail((STORE_MAX_SIDE, STORE_MAX_SIDE), Image.LANCZOS)
     out = io.BytesIO()
-    img.save(out, "JPEG", quality=90, optimize=True)
+    img.save(out, "JPEG", quality=STORE_QUALITY, optimize=True)
     thumb = img.copy()
     thumb.thumbnail(THUMB_SIZE)
     tout = io.BytesIO()
