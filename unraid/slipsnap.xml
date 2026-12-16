@@ -18,5 +18,6 @@
   <Config Name="Zertifikate" Target="/certs" Default="/mnt/user/appdata/slipsnap/certs" Mode="ro" Description="fullchain.pem und privkey.pem des Wildcard-Zertifikats" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/slipsnap/certs</Config>
   <Config Name="Domain (RP-ID)" Target="SLIPSNAP_RP_ID" Default="belege.example.com" Mode="" Description="Hostname, unter dem die App erreichbar ist, z. B. belege.deinedomain.at" Type="Variable" Display="always" Required="true" Mask="false">belege.example.com</Config>
   <Config Name="Adresse (Origin)" Target="SLIPSNAP_ORIGIN" Default="https://belege.example.com:8443" Mode="" Description="Vollständige Adresse inkl. Port, genau so wie im Browser" Type="Variable" Display="always" Required="true" Mask="false">https://belege.example.com:8443</Config>
+  <Config Name="Zeitzone" Target="TZ" Default="Europe/Vienna" Mode="" Description="Für die Uhrzeit des täglichen Backups" Type="Variable" Display="advanced" Required="false" Mask="false">Europe/Vienna</Config>
   <Config Name="TLS" Target="SLIPSNAP_TLS" Default="on" Mode="" Description="off nur, wenn ein Reverse Proxy HTTPS übernimmt" Type="Variable" Display="advanced" Required="false" Mask="false">on</Config>
 </Container>
