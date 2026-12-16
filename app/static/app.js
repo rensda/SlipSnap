@@ -595,6 +595,11 @@ function drawList() {
   paintDots(list);
   paintMono(list);
   initSwipe(list);
+  if (state.flash) {
+    const row = $(`.swipe[data-id="${CSS.escape(state.flash)}"]`, list);
+    state.flash = null;
+    if (row) { row.scrollIntoView({ block: "center" }); row.classList.add("flash"); setTimeout(() => row.classList.remove("flash"), 2200); }
+  }
 }
 
 async function loadFavs() {
@@ -996,6 +1001,7 @@ async function viewDoc(id) {
     <div class="doc-actions">
       <a href="/api/docs/${esc(id)}/export.pdf?download=true" data-file>${icon("share")}<span>Teilen</span></a>
       <a href="/api/docs/${esc(id)}/export.pdf" data-file="print">${icon("printer")}<span>Drucken</span></a>
+      <a href="/api/docs/${esc(id)}/export.pdf?download=true" data-file="save">${icon("download")}<span>Als PDF</span></a>
       ${d.ocr_status !== "pending" ? `<button id="reocr">${icon("search")}<span>Text neu</span></button>` : ""}
       ${d.is_owner || state.user.is_admin ? `<button id="del" class="danger">${icon("trash")}<span>Löschen</span></button>` : ""}
     </div>
@@ -1030,7 +1036,8 @@ async function viewDoc(id) {
       category_id: $("#ca").value ? Number($("#ca").value) : null, tags: $("#tg").value.split(",").map((t) => t.trim()).filter(Boolean) };
     if (d.is_owner) body.visibility = vis;
     await api(`/api/docs/${id}`, { method: "PATCH", json: body });
-    hud("Gesichert"); viewDoc(id);
+    // zurück zur Liste, der gesicherte Beleg wird dort kurz hervorgehoben
+    state.flash = id; hud("Gesichert"); location.hash = "#/";
   });
   const re = $("#reocr");
   if (re) re.onclick = () => busy(re, async () => { await api(`/api/docs/${id}/ocr`, { method: "POST" }); viewDoc(id); });
@@ -1462,18 +1469,30 @@ async function fetchFile(url) {
   return new File([blob], fileNameFrom(res, url.split("/").pop().split("?")[0]), { type: blob.type || "application/octet-stream" });
 }
 
-function offerFile(file, print) {
+function saveFile(file) {
+  // Desktop: direkt herunterladen. Handy/Tablet: Blatt mit „In Dateien sichern“ und „Herunterladen“,
+  // weil iOS/Android einen Download nur nach einem eigenen Tippen zuverlässig erlauben.
+  if (matchMedia("(pointer: coarse)").matches) return offerFile(file, false, true);
+  const url = URL.createObjectURL(file);
+  const a = document.createElement("a");
+  a.href = url; a.download = file.name; a.classList.add("hidden");
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  toast(`${file.name} gespeichert`);
+}
+
+function offerFile(file, print, save = false) {
   const canShare = !!(navigator.canShare && navigator.canShare({ files: [file] }));
   const url = URL.createObjectURL(file);
   const size = file.size > 1048576 ? `${(file.size / 1048576).toLocaleString("de-AT", { maximumFractionDigits: 1 })} MB` : `${Math.max(1, Math.round(file.size / 1024))} KB`;
   const close = openSheet(`${sheetNav("Datei bereit", "Fertig")}<main>
     <div class="section-title"></div><div class="group"><div class="cell"><span class="badge-ico bg-gray">${icon(file.type === "application/pdf" ? "pdf" : "archive")}</span>
       <div class="grow"><div class="ellipsis">${esc(file.name)}</div><div class="sub">${esc(size)}</div></div></div></div>
-    <div class="section-foot">${canShare ? `Im Teilen-Menü: „In Dateien sichern“${print ? ", „Drucken“" : ""} oder an eine App senden.` : ""}</div>
+    <div class="section-foot">${canShare ? (save ? "„In Dateien sichern“ öffnet das Teilen-Menü – dort „In Dateien sichern“ wählen." : `Im Teilen-Menü: „In Dateien sichern“${print ? ", „Drucken“" : ""} oder an eine App senden.`) : ""}</div>
     <div class="stack-gap"><p></p>
-      ${canShare ? `<button class="btn" id="fshare">${icon("share")} Teilen / Sichern${print ? " / Drucken" : ""}</button>` : ""}
+      ${canShare ? `<button class="btn" id="fshare">${icon(save ? "download" : "share")} ${save ? "In Dateien sichern" : `Teilen / Sichern${print ? " / Drucken" : ""}`}</button>` : ""}
       ${!canShare && print ? `<button class="btn" id="fopen">${icon("printer")} Öffnen und drucken</button>` : ""}
-      ${!canShare ? `<a class="btn ${print ? "secondary" : ""}" id="fdl" href="${url}" download="${esc(file.name)}">${icon("download")} Herunterladen</a>` : ""}
+      ${!canShare || save ? `<a class="btn ${print || (save && canShare) ? "secondary" : ""}" id="fdl" href="${url}" download="${esc(file.name)}">${icon("download")} Herunterladen</a>` : ""}
     </div></main>`, (el) => {
     const sh = $("#fshare", el);
     if (sh) sh.onclick = async () => { try { await navigator.share({ files: [file], title: file.name }); } catch (e) { if (e.name !== "AbortError") toast(e.message); } };
@@ -1492,9 +1511,9 @@ document.addEventListener("click", (e) => {
   if (a.dataset.busy) return;
   a.dataset.busy = "1";
   a.classList.add("loading");
-  toast(a.id === "dl" ? "Backup wird erstellt…" : "Datei wird vorbereitet…");
+  toast(a.id === "dl" ? "Backup wird erstellt…" : a.dataset.file === "save" ? "PDF wird erstellt…" : "Datei wird vorbereitet…");
   fetchFile(a.getAttribute("href"))
-    .then((f) => offerFile(f, a.dataset.file === "print"))
+    .then((f) => (a.dataset.file === "save" ? saveFile(f) : offerFile(f, a.dataset.file === "print")))
     .catch((err) => toast(err.message))
     .finally(() => { delete a.dataset.busy; a.classList.remove("loading"); });
 });
