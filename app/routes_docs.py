@@ -342,6 +342,51 @@ def overview(owner: int | None = None, c: AppContext = Depends(ctx), user: Curre
     }
 
 
+@router.get("/trends")
+def trends(year: int | None = Query(default=None, ge=1900, le=2200), owner: int | None = None,
+           c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
+    """Ausgaben pro Monat, Händler und Kategorie im Vergleich zum Vorjahr (nur Beträge in EUR).
+
+    Wie die Übersicht: nur Dokumente, die der Benutzer sehen darf."""
+    with c.db.connect() as conn:
+        docs = [d for _, _, d in _visible(c, user, conn)]
+        cats = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, color, sort FROM categories")}
+    if owner is not None:
+        docs = [d for d in docs if d["owner"]["id"] == owner]
+    docs = [d for d in docs if d["meta"].get("amount") and (d["meta"].get("currency") or "EUR") == "EUR"]
+    years = sorted({int(doc_day(d)[:4]) for d in docs}, reverse=True)
+    year = year or (years[0] if years else date.today().year)
+
+    def bucket(key_fn) -> dict:
+        out: dict = {}
+        for d in docs:
+            y = int(doc_day(d)[:4])
+            if y not in (year, year - 1):
+                continue
+            k = key_fn(d)
+            e = out.setdefault(k, [Decimal(0), Decimal(0)])
+            e[0 if y == year else 1] += Decimal(d["meta"]["amount"])
+        return out
+
+    months = bucket(lambda d: int(doc_day(d)[5:7]))
+    merchants = bucket(lambda d: (d["meta"].get("title") or d["meta"].get("doc_type") or "Ohne Titel").strip())
+    by_cat = bucket(lambda d: (d.get("category") or {}).get("id"))
+    fmt = lambda v: f"{v:.2f}"  # noqa: E731
+    top = sorted(merchants.items(), key=lambda kv: (-kv[1][0], -kv[1][1], kv[0].lower()))
+    return {
+        "year": year, "years": years,
+        "summary": {"total": fmt(sum((v[0] for v in months.values()), Decimal(0))),
+                    "prev_total": fmt(sum((v[1] for v in months.values()), Decimal(0)))},
+        "months": [{"month": m, "total": fmt(months.get(m, [0, 0])[0]), "prev_total": fmt(months.get(m, [0, 0])[1])}
+                   for m in range(1, 13)],
+        "merchants": [{"name": k, "total": fmt(v[0]), "prev_total": fmt(v[1])} for k, v in top[:10] if v[0]],
+        "categories": sorted(
+            [{"id": cid, "name": cats[cid]["name"] if cid in cats else "Ohne Kategorie",
+              "color": cats[cid]["color"] if cid in cats else "#C7C7CC", "total": fmt(v[0]), "prev_total": fmt(v[1])}
+             for cid, v in by_cat.items()], key=lambda x: -Decimal(x["total"])),
+    }
+
+
 def _products(docs: list[dict], limit: int = 15) -> list[dict]:
     """Einzelposten der Kassenbons zusammengefasst: wie oft gekauft, wie viel ausgegeben."""
     agg: dict[str, dict] = {}
