@@ -574,6 +574,7 @@ async function viewDoc(id) {
   try { d = await api(`/api/docs/${id}`); } catch (e) { toast(e.message); location.hash = "#/"; return; }
   const types = await loadTypes();
   await loadCategories();
+  if (location.hash !== `#/dokument/${id}`) return; // inzwischen weiternavigiert
   render(`<div class="navbar"><div class="row"><a class="navbtn" href="#/">${icon("back")} Dokumente</a>
       <div class="title-inline ellipsis">${esc(docTitle(d))}</div><button class="navbtn right" id="save">Sichern</button></div></div>
     <main><div class="pages ${d.pages.length > 1 ? "multi" : ""}" id="pages">${d.pages.map(() => '<div class="page"><span class="spinner"></span></div>').join("")}</div>
