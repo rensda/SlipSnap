@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>SlipSnap</Name>
+  <Repository>ghcr.io/rensda/slipsnap:latest</Repository>
+  <Registry>https://github.com/rensda/SlipSnap/pkgs/container/slipsnap</Registry>
+  <Network>bridge</Network>
+  <Shell>bash</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/rensda/SlipSnap</Support>
+  <Project>https://github.com/rensda/SlipSnap</Project>
+  <Overview>Belege und Dokumente scannen und verschlüsselt archivieren (Paperless Office). Anmeldung per Passkey, private und geteilte Dokumente für die Familie.</Overview>
+  <Category>Productivity: Tools:</Category>
+  <WebUI>https://[IP]:[PORT:8443]/</WebUI>
+  <Icon>https://raw.githubusercontent.com/rensda/SlipSnap/main/app/static/icons/icon-512.png</Icon>
+  <Config Name="Web-Port (HTTPS)" Target="8443" Default="8443" Mode="tcp" Description="Port der Web-App" Type="Port" Display="always" Required="true" Mask="false">8443</Config>
+  <Config Name="Daten" Target="/data" Default="/mnt/user/appdata/slipsnap/data" Mode="rw" Description="Datenbank und verschlüsselte Dokumente" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/slipsnap/data</Config>
+  <Config Name="Schlüssel" Target="/keys" Default="/mnt/user/appdata/slipsnap/keys" Mode="rw" Description="Master-Schlüssel. Unbedingt separat sichern! Ohne diese Datei sind die Daten verloren." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/slipsnap/keys</Config>
+  <Config Name="Zertifikate" Target="/certs" Default="/mnt/user/appdata/slipsnap/certs" Mode="ro" Description="fullchain.pem und privkey.pem des Wildcard-Zertifikats" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/slipsnap/certs</Config>
+  <Config Name="Domain (RP-ID)" Target="SLIPSNAP_RP_ID" Default="belege.example.com" Mode="" Description="Hostname, unter dem die App erreichbar ist, z. B. belege.deinedomain.at" Type="Variable" Display="always" Required="true" Mask="false">belege.example.com</Config>
+  <Config Name="Adresse (Origin)" Target="SLIPSNAP_ORIGIN" Default="https://belege.example.com:8443" Mode="" Description="Vollständige Adresse inkl. Port, genau so wie im Browser" Type="Variable" Display="always" Required="true" Mask="false">https://belege.example.com:8443</Config>
+  <Config Name="TLS" Target="SLIPSNAP_TLS" Default="on" Mode="" Description="off nur, wenn ein Reverse Proxy HTTPS übernimmt" Type="Variable" Display="advanced" Required="false" Mask="false">on</Config>
+</Container>

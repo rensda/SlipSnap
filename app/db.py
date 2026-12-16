@@ -1,0 +1,97 @@
+"""SQLCipher-Datenbank mit automatischen Migrationen."""
+from __future__ import annotations
+
+import shutil
+import sqlite3
+import time
+from contextlib import contextmanager
+from importlib import resources
+from pathlib import Path
+from typing import Iterator
+
+import sqlcipher3
+
+from . import crypto
+
+
+def _migrations() -> list[tuple[int, str]]:
+    out = []
+    for entry in resources.files("app.migrations").iterdir():
+        name = entry.name
+        if name.endswith(".sql") and name[:4].isdigit():
+            out.append((int(name[:4]), entry.read_text(encoding="utf-8")))
+    return sorted(out)
+
+
+class Database:
+    def __init__(self, path: Path, master_key: bytes, backups_dir: Path):
+        self.path = Path(path)
+        self.backups_dir = Path(backups_dir)
+        self._key_hex = crypto.hkdf(master_key, "slipsnap/sqlcipher").hex()
+
+    def _connect(self):
+        conn = sqlcipher3.connect(str(self.path), timeout=30, isolation_level=None)
+        conn.execute(f"PRAGMA key = \"x'{self._key_hex}'\"")
+        conn.row_factory = sqlcipher3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA journal_mode = WAL")
+        return conn
+
+    @contextmanager
+    def connect(self) -> Iterator["sqlcipher3.Connection"]:
+        conn = self._connect()
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    @contextmanager
+    def transaction(self):
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            conn.execute("COMMIT")
+
+    def current_version(self) -> int:
+        with self.connect() as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
+            row = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()
+            return row[0] or 0
+
+    def migrate(self) -> list[int]:
+        """Spielt fehlende Migrationen ein. Vorher wird die Datei gesichert."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        current = self.current_version()
+        pending = [(v, sql) for v, sql in _migrations() if v > current]
+        if not pending:
+            return []
+        if current > 0:
+            self._backup_before_migration(current)
+        applied = []
+        for version, sql in pending:
+            with self.connect() as conn:
+                conn.executescript(f"BEGIN;\n{sql}\nINSERT INTO schema_version(version) VALUES ({version});\nCOMMIT;")
+            applied.append(version)
+        return applied
+
+    def _backup_before_migration(self, version: int) -> None:
+        self.backups_dir.mkdir(parents=True, exist_ok=True)
+        with self.connect() as conn:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        shutil.copy2(self.path, self.backups_dir / f"pre-migration-v{version}-{stamp}.db")
+
+
+def is_plain_sqlite(path: Path) -> bool:
+    """Hilfsfunktion für Tests: lässt sich die Datei ohne Schlüssel lesen?"""
+    try:
+        conn = sqlite3.connect(str(path))
+        conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        conn.close()
+        return True
+    except sqlite3.DatabaseError:
+        return False

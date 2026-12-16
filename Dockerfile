@@ -1,0 +1,28 @@
+# SlipSnap – ein Container, keine externen Dienste
+FROM python:3.13-slim
+
+ARG VERSION=dev
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    SLIPSNAP_VERSION=${VERSION} \
+    SLIPSNAP_DATA_DIR=/data \
+    SLIPSNAP_MASTER_KEY_FILE=/keys/master.key \
+    SLIPSNAP_TLS_CERT=/certs/fullchain.pem \
+    SLIPSNAP_TLS_KEY=/certs/privkey.pem \
+    SLIPSNAP_PORT=8443
+
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY app ./app
+
+LABEL org.opencontainers.image.title="SlipSnap" \
+      org.opencontainers.image.description="Belege und Dokumente verschlüsselt archivieren" \
+      org.opencontainers.image.version="${VERSION}"
+
+VOLUME ["/data", "/keys"]
+EXPOSE 8443
+HEALTHCHECK --interval=60s --timeout=5s --start-period=20s \
+  CMD python -c "import os,ssl,urllib.request as u; tls=os.environ.get('SLIPSNAP_TLS','on')!='off'; c=ssl._create_unverified_context(); u.urlopen(('https' if tls else 'http')+'://127.0.0.1:'+os.environ['SLIPSNAP_PORT']+'/healthz', context=c if tls else None, timeout=4)"
+
+CMD ["python", "-m", "app.server"]
