@@ -554,7 +554,7 @@ async def create_doc(
         raw.append((data, f.content_type or "", f.filename or ""))
     reject_same_file(c, raw, user.id, user.key)
     removed: list[str] = []
-    pages = prepare_pages(raw, c, removed)
+    pages = prepare_pages(raw, c, removed, source="app")
     if removed:
         notes = "\n".join(x for x in (notes.strip(), security_note(removed)) if x)
 
@@ -601,7 +601,7 @@ async def inbox(request: Request, visibility: Literal["private", "shared"] = "sh
         raise HTTPException(400, "Keine Datei erhalten")
     reject_same_file(c, raw, user_id, user_key)
     removed: list[str] = []
-    pages = prepare_pages(raw, c, removed)
+    pages = prepare_pages(raw, c, removed, source="share")
     meta = _clean_meta({"tags": [], "notes": security_note(removed)})
     wrap_key = c.family_key if visibility == "shared" else user_key
     doc_id, _ = store_document(c, user_id, visibility, wrap_key, pages, meta, source="share")
@@ -609,16 +609,17 @@ async def inbox(request: Request, visibility: Literal["private", "shared"] = "sh
 
 
 def prepare_pages(raw: list[tuple[bytes, str, str]], c: AppContext | None = None,
-                  removed: list[str] | None = None) -> list:
+                  removed: list[str] | None = None, source: str = "app") -> list:
     """(Daten, MIME, Dateiname) → geprüfte, normalisierte Seiten mit Prüfsumme des Originals.
 
     Sicherheit (nur hier, also nur beim Erfassen und Importieren):
-    - Virenscan aller Dateien, wenn eingerichtet (422 bei Fund, 503 wenn der Dienst fehlt)
+    - Virenscan aller Dateien, wenn eingerichtet und für diese Quelle (app/share/mail) eingeschaltet
+      (422 bei Fund, 503 wenn der Dienst fehlt)
     - PDFs werden entschärft; was entfernt wurde, landet in `removed`
     """
     if c is not None:
         try:
-            c.virus.check(raw)
+            c.virus.check(raw, source)
         except virusscan.Infected as exc:
             raise HTTPException(422, f"{exc} – nicht gespeichert") from exc
         except virusscan.Unavailable as exc:
