@@ -175,3 +175,28 @@ button.cell:active, a.cell:active { background: var(--fill); }
 details.cell summary { color: var(--accent); cursor: pointer; list-style: none; }
 details.cell summary::-webkit-details-marker { display: none; }
 pre.ocr { white-space: pre-wrap; word-break: break-word; font: 13px/1.45 ui-monospace, "SF Mono", Menlo, monospace; color: var(--label2); margin: 10px 0 0; max-height: 50vh; overflow: auto; user-select: text; }
+
+/* Schritt 3: Ordnen und Finden */
+.chips { display: flex; gap: 8px; overflow-x: auto; padding: 10px 0 2px; scrollbar-width: none; }
+.chips::-webkit-scrollbar { display: none; }
+.chips.wrap { flex-wrap: wrap; overflow: visible; padding: 0; }
+.chip { flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px; border: 0; border-radius: 16px; padding: 6px 12px; font-size: 15px; background: var(--card); color: var(--label); cursor: pointer; }
+.chip svg { width: 14px; height: 14px; }
+.chip.filter { color: var(--accent); }
+.chip.on { background: var(--accent); color: #fff; }
+.chip .sub { color: var(--label2); font-size: 13px; }
+.dot { width: 10px; height: 10px; border-radius: 5px; flex-shrink: 0; display: inline-block; background: #C7C7CC; }
+.cell > .dot { width: 12px; height: 12px; border-radius: 6px; }
+.summary { color: var(--label2); font-size: 13px; margin: 14px 16px -12px; }
+.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 8px; }
+.stats div { background: var(--card); border-radius: var(--radius); padding: 14px 16px; display: flex; flex-direction: column; gap: 2px; }
+.stats b { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.stats span { color: var(--label2); font-size: 13px; }
+.indent-text { padding-left: 14px; color: var(--label); }
+.group.year .cell .value { font-variant-numeric: tabular-nums; }
+.palette { display: grid; grid-template-columns: repeat(auto-fill, minmax(34px, 1fr)); gap: 12px; }
+.swatch { width: 34px; height: 34px; border-radius: 17px; border: 0; cursor: pointer; box-shadow: inset 0 0 0 2px rgba(0,0,0,.05); }
+.swatch.on { box-shadow: 0 0 0 3px var(--card), 0 0 0 5px var(--label3); }
+.cell input.left { text-align: left; }
+.doc-cell .meta .dot { width: 8px; height: 8px; }
+.navbtn svg { width: 22px; height: 22px; }

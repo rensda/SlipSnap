@@ -23,6 +23,10 @@ const ICONS = {
   shield: '<path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/>',
   logout: '<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l5-5-5-5M15 12H3"/>',
   trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+  chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  filter: '<path d="M4 6h16M7 12h10M10 18h4"/>',
+  tag: '<path d="M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9z"/><circle cx="8" cy="8" r="1.5"/>',
+  folderTag: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M8 13h8"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
 };
 function icon(name, cls = "") {
@@ -242,7 +246,23 @@ function showRecoveryCode(code) {
 }
 
 // ---------------------------------------------------------------- Zustand und Routing
-const state = { user: null, setupRequired: false, version: "", docs: null, filter: "all", query: "", capture: [] };
+const state = { user: null, setupRequired: false, version: "", docs: null, summary: null, filter: "all", query: "", capture: [],
+  filters: { year: "", month: "", category: "", doc_type: "", tag: "" }, categories: null, types: null };
+
+async function loadCategories(force = false) {
+  if (!state.categories || force) state.categories = (await api("/api/categories")).categories;
+  return state.categories;
+}
+async function loadTypes() {
+  if (!state.types) state.types = (await api("/api/docs/types")).types;
+  return state.types;
+}
+function categoryOptions(selected, firstLabel = "Keine", firstValue = "") {
+  return `<option value="${firstValue}" ${selected === "" || selected == null ? "selected" : ""}>${esc(firstLabel)}</option>` +
+    (state.categories || []).map((c) => `<option value="${c.id}" ${String(c.id) === String(selected) ? "selected" : ""}>${esc(c.name)}</option>`).join("");
+}
+const dot = (color) => `<span class="dot" data-color="${esc(color || "#C7C7CC")}"></span>`;
+function paintDots(root = document) { $$(".dot[data-color]", root).forEach((d) => (d.style.background = d.dataset.color)); }
 
 async function refreshStatus() {
   const s = await api("/api/status", { allow401: true });
@@ -270,6 +290,8 @@ async function route() {
   if (hash === "/" || hash === "") return viewDocs();
   if (hash.startsWith("/dokument/")) return viewDoc(hash.split("/")[2]);
   if (hash === "/erfassen") return viewCapture();
+  if (hash === "/uebersicht") return viewOverview();
+  if (hash === "/kategorien") return viewCategories();
   if (hash === "/einstellungen") return viewSettings();
   if (hash === "/benutzer") return viewUsers();
   if (hash === "/passkeys") return viewPasskeys();
@@ -355,12 +377,15 @@ async function viewDocs() {
   setTabs("docs");
   render(`<div class="navbar large"><h1>Dokumente</h1>
     <label class="search">${icon("search")}<input id="q" type="search" placeholder="Suchen" value="${esc(state.query)}"></label>
-    <div class="segmented" id="seg"><button data-f="all">Alle</button><button data-f="private">Nur für mich</button><button data-f="shared">Für alle</button></div></div>
+    <div class="segmented" id="seg"><button data-f="all">Alle</button><button data-f="private">Nur für mich</button><button data-f="shared">Für alle</button></div>
+    <div class="chips" id="chips"></div></div>
     <main id="list"><div class="empty"><span class="spinner"></span></div></main>`);
   $$("#seg button").forEach((b) => {
     b.classList.toggle("on", b.dataset.f === state.filter);
-    b.onclick = () => { state.filter = b.dataset.f; $$("#seg button").forEach((x) => x.classList.toggle("on", x === b)); drawList(); };
+    b.onclick = () => { state.filter = b.dataset.f; $$("#seg button").forEach((x) => x.classList.toggle("on", x === b)); loadDocs(); };
   });
+  await loadCategories().catch(() => {});
+  drawChips();
   $("#q").oninput = (e) => {
     state.query = e.target.value;
     clearTimeout(viewDocs._t);
@@ -371,8 +396,12 @@ async function viewDocs() {
 
 async function loadDocs() {
   try {
-    const q = state.query.trim();
-    state.docs = (await api("/api/docs" + (q ? `?q=${encodeURIComponent(q)}` : ""))).documents;
+    const params = new URLSearchParams();
+    if (state.query.trim()) params.set("q", state.query.trim());
+    if (state.filter !== "all") params.set("visibility", state.filter);
+    for (const [k, v] of Object.entries(state.filters)) if (v !== "" && v != null) params.set(k === "category" ? "category" : k, v);
+    const res = await api("/api/docs" + (params.toString() ? `?${params}` : ""));
+    state.docs = res.documents; state.summary = res.summary;
   } catch (e) { toast(e.message); state.docs = []; }
   drawList();
   // Solange Texte erkannt werden, Liste gelegentlich aktualisieren
@@ -385,10 +414,11 @@ async function loadDocs() {
 function drawList() {
   const list = $("#list");
   if (!list) return;
-  const docs = (state.docs || []).filter((d) => state.filter === "all" || d.visibility === state.filter);
+  const docs = state.docs || [];
+  const filtered = state.query.trim() || state.filter !== "all" || Object.values(state.filters).some((v) => v !== "");
   if (!docs.length) {
-    list.innerHTML = `<div class="empty">${icon("receipt", "big")}<h2>${state.query.trim() || (state.docs && state.docs.length) ? "Nichts gefunden" : "Noch keine Dokumente"}</h2>
-      <p>${state.query.trim() || (state.docs && state.docs.length) ? "Versuche einen anderen Suchbegriff." : "Tippe auf „Erfassen“, um deinen ersten Beleg zu fotografieren."}</p></div>`;
+    list.innerHTML = `<div class="empty">${icon("receipt", "big")}<h2>${filtered ? "Nichts gefunden" : "Noch keine Dokumente"}</h2>
+      <p>${filtered ? "Versuche einen anderen Suchbegriff oder Filter." : "Tippe auf „Erfassen“, um deinen ersten Beleg zu fotografieren."}</p></div>`;
     return;
   }
   const groups = new Map();
@@ -398,12 +428,125 @@ function drawList() {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(d);
   }
-  list.innerHTML = [...groups].map(([k, items]) => `<div class="section-title">${esc(k)}</div><div class="group">${items.map((d) => `
+  const sum = state.summary ? `<div class="summary">${state.summary.count} ${state.summary.count === 1 ? "Dokument" : "Dokumente"}${Number(state.summary.total) ? ` · ${fmtAmount(state.summary.total, "EUR")}` : ""}</div>` : "";
+  list.innerHTML = sum + [...groups].map(([k, items]) => `<div class="section-title">${esc(k)}</div><div class="group">${items.map((d) => `
     <a class="cell doc-cell indent" href="#/dokument/${d.id}">${thumbHtml(d)}
       <div class="grow"><div class="row-between"><span class="title ellipsis">${esc(docTitle(d))}</span><span class="amount">${fmtAmount(d.meta.amount, d.meta.currency)}</span></div>
       <div class="meta">${d.visibility === "private" ? icon("lock") : icon("people")}<span>${esc(fmtDate(docDate(d)))}</span>
-      <span class="pill">${esc(d.meta.doc_type)}</span>${d.ocr_status === "pending" ? '<span class="pill working">Text wird erkannt…</span>' : ""}${d.is_owner ? "" : `<span>· ${esc(d.owner.name)}</span>`}</div></div>
+      ${d.category ? `${dot(d.category.color)}<span class="ellipsis">${esc(d.category.name)}</span>` : ""}
+      ${d.category ? "" : `<span class="pill">${esc(d.meta.doc_type)}</span>`}${d.ocr_status === "pending" ? '<span class="pill working">Text wird erkannt…</span>' : ""}${d.is_owner ? "" : `<span>· ${esc(d.owner.name)}</span>`}</div></div>
       ${icon("chev", "chev")}</a>`).join("")}</div>`).join("");
+  paintDots(list);
+}
+
+function drawChips() {
+  const el = $("#chips");
+  if (!el) return;
+  const f = state.filters;
+  const cat = (state.categories || []).find((c) => String(c.id) === String(f.category));
+  const chips = [];
+  if (f.year) chips.push(["year", f.month ? `${MONTHS[f.month - 1]} ${f.year}` : String(f.year)]);
+  else if (f.month) chips.push(["month", MONTHS[f.month - 1]]);
+  if (f.category) chips.push(["category", f.category === "none" ? "Ohne Kategorie" : cat ? cat.name : "Kategorie"]);
+  if (f.doc_type) chips.push(["doc_type", f.doc_type]);
+  if (f.tag) chips.push(["tag", `#${f.tag}`]);
+  el.innerHTML = `<button class="chip filter" id="fbtn">${icon("filter")} Filter</button>` +
+    chips.map(([k, label]) => `<button class="chip on" data-k="${k}">${esc(label)} ${icon("x")}</button>`).join("");
+  $("#fbtn").onclick = filterSheet;
+  $$(".chip[data-k]", el).forEach((b) => (b.onclick = () => {
+    if (b.dataset.k === "year") { f.year = ""; f.month = ""; } else f[b.dataset.k] = "";
+    drawChips(); loadDocs();
+  }));
+}
+
+async function filterSheet() {
+  const [cats, types, ov] = await Promise.all([loadCategories(), loadTypes(), api("/api/docs/overview")]);
+  const f = state.filters;
+  const years = ov.years.map((y) => y.year);
+  openSheet(`${sheetNav("Filter", "Abbrechen", '<button class="navbtn right" id="ok">Anwenden</button>')}<main>
+    <div class="section-title">Zeitraum</div><div class="group">
+      <div class="cell"><label for="fy">Jahr</label><select id="fy"><option value="">Alle</option>${years.map((y) => `<option ${String(y) === String(f.year) ? "selected" : ""}>${y}</option>`).join("")}</select></div>
+      <div class="cell"><label for="fm">Monat</label><select id="fm"><option value="">Alle</option>${MONTHS.map((m, i) => `<option value="${i + 1}" ${String(i + 1) === String(f.month) ? "selected" : ""}>${m}</option>`).join("")}</select></div>
+    </div>
+    <div class="section-title">Einordnung</div><div class="group">
+      <div class="cell"><label for="fc">Kategorie</label><select id="fc">${categoryOptions(f.category, "Alle", "")}<option value="none" ${f.category === "none" ? "selected" : ""}>Ohne Kategorie</option></select></div>
+      <div class="cell"><label for="ft">Art</label><select id="ft"><option value="">Alle</option>${types.map((t) => `<option ${t === f.doc_type ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></div>
+      <div class="cell"><label for="fg">Schlagwort</label><select id="fg"><option value="">Alle</option>${ov.tags.map((t) => `<option ${t.name === f.tag ? "selected" : ""}>${esc(t.name)}</option>`).join("")}</select></div>
+    </div>
+    <div class="stack-gap"><p></p><button class="btn secondary" id="reset">Alle Filter zurücksetzen</button></div></main>`, (el, close) => {
+    $("#ok", el).onclick = () => {
+      Object.assign(f, { year: $("#fy", el).value, month: $("#fm", el).value, category: $("#fc", el).value, doc_type: $("#ft", el).value, tag: $("#fg", el).value });
+      close(); drawChips(); loadDocs();
+    };
+    $("#reset", el).onclick = () => { Object.assign(f, { year: "", month: "", category: "", doc_type: "", tag: "" }); close(); drawChips(); loadDocs(); };
+  });
+}
+
+// ---------------------------------------------------------------- Übersicht
+async function viewOverview() {
+  setTabs("overview");
+  render(`<div class="navbar large"><h1>Übersicht</h1></div><main id="ov"><div class="empty"><span class="spinner dark"></span></div></main>`);
+  let ov;
+  try { ov = await api("/api/docs/overview"); } catch (e) { toast(e.message); return; }
+  const go = (filters) => { Object.assign(state.filters, { year: "", month: "", category: "", doc_type: "", tag: "" }, filters); state.query = ""; location.hash = "#/"; };
+  const cell = (attrs, left, count, total) => `<button class="cell" ${attrs}>${left}<span class="value">${count}${Number(total) ? ` · ${fmtAmount(total, "EUR")}` : ""}</span>${icon("chev", "chev")}</button>`;
+  $("#ov").innerHTML = !ov.summary.count ? `<div class="empty">${icon("chart", "big")}<h2>Noch nichts da</h2><p>Sobald Dokumente erfasst sind, siehst du hier Jahre, Monate und Kategorien.</p></div>` : `
+    <div class="stats"><div><b>${ov.summary.count}</b><span>Dokumente</span></div><div><b>${fmtAmount(ov.summary.total, "EUR") || "–"}</b><span>Summe</span></div></div>
+    <div class="section-title">Jahre und Monate</div>
+    ${ov.years.map((y) => `<div class="group year">
+      ${cell(`data-y="${y.year}"`, `<span class="grow"><b>${y.year}</b></span>`, y.count, y.total)}
+      ${y.months.map((m) => cell(`data-y="${y.year}" data-m="${m.month}"`, `<span class="grow indent-text">${MONTHS[m.month - 1]}</span>`, m.count, m.total)).join("")}
+    </div><p></p>`).join("")}
+    <div class="section-title">Kategorien</div><div class="group">
+      ${ov.categories.map((c) => cell(`data-c="${c.id ?? "none"}"`, `${dot(c.color)}<span class="grow">${esc(c.name)}</span>`, c.count, c.total)).join("")}</div>
+    <div class="section-title">Dokumentart</div><div class="group">
+      ${ov.types.map((t) => cell(`data-t="${esc(t.name)}"`, `<span class="grow">${esc(t.name)}</span>`, t.count, t.total)).join("")}</div>
+    ${ov.tags.length ? `<div class="section-title">Schlagwörter</div><div class="chips wrap">${ov.tags.map((t) => `<button class="chip" data-g="${esc(t.name)}">#${esc(t.name)} <span class="sub">${t.count}</span></button>`).join("")}</div>` : ""}`;
+  paintDots($("#ov"));
+  $$("[data-y]").forEach((b) => (b.onclick = () => go({ year: b.dataset.y, month: b.dataset.m || "" })));
+  $$("[data-c]").forEach((b) => (b.onclick = () => go({ category: b.dataset.c })));
+  $$("[data-t]").forEach((b) => (b.onclick = () => go({ doc_type: b.dataset.t })));
+  $$("[data-g]").forEach((b) => (b.onclick = () => go({ tag: b.dataset.g })));
+}
+
+// ---------------------------------------------------------------- Kategorien verwalten
+const PALETTE = ["#34C759", "#FF2D55", "#FF9500", "#A2845E", "#AF52DE", "#5856D6", "#007AFF", "#FF3B30", "#FFCC00", "#30B0C7", "#636366", "#32ADE6", "#8E8E93"];
+
+async function viewCategories() {
+  setTabs("settings");
+  const cats = await loadCategories(true);
+  render(`<div class="navbar"><div class="row"><a class="navbtn" href="#/einstellungen">${icon("back")} Einstellungen</a><div class="title-inline">Kategorien</div>
+    <button class="navbtn right" id="add" aria-label="Kategorie hinzufügen">${icon("plus")}</button></div></div><main>
+    <div class="section-title">Für die ganze Familie</div><div class="group">${cats.map((c) => `
+      <button class="cell" data-id="${c.id}">${dot(c.color)}<span class="grow">${esc(c.name)}</span>${icon("chev", "chev")}</button>`).join("")}</div>
+    <div class="section-foot">Bekannte Händler (z. B. BILLA, dm, OMV) werden nach der Texterkennung automatisch eingeordnet.</div></main>`);
+  paintDots();
+  $("#add").onclick = () => categorySheet(null);
+  $$("[data-id]").forEach((b) => (b.onclick = () => categorySheet(cats.find((c) => c.id === +b.dataset.id))));
+}
+
+function categorySheet(cat) {
+  let color = cat ? cat.color : PALETTE[0];
+  openSheet(`${sheetNav(cat ? "Kategorie" : "Neue Kategorie", "Abbrechen", '<button class="navbtn right" id="ok">Sichern</button>')}<main>
+    <div class="section-title"></div><div class="group"><div class="cell"><input id="cn" class="left" placeholder="Name" value="${esc(cat ? cat.name : "")}"></div></div>
+    <div class="section-title">Farbe</div><div class="group"><div class="cell palette">${PALETTE.map((c) => `<button class="swatch" data-c="${c}" aria-label="${c}"></button>`).join("")}</div></div>
+    ${cat ? '<div class="section-title"></div><div class="group"><button class="cell destructive" id="del">Kategorie löschen</button></div><div class="section-foot">Dokumente dieser Kategorie gelten danach als „ohne Kategorie“.</div>' : ""}
+    </main>`, (el, close) => {
+    const paint = () => $$(".swatch", el).forEach((s) => { s.style.background = s.dataset.c; s.classList.toggle("on", s.dataset.c.toUpperCase() === color.toUpperCase()); });
+    paint();
+    $$(".swatch", el).forEach((s) => (s.onclick = () => { color = s.dataset.c; paint(); }));
+    $("#ok", el).onclick = (e) => busy(e.currentTarget, async () => {
+      const body = { name: $("#cn", el).value.trim(), color };
+      if (cat) await api(`/api/categories/${cat.id}`, { method: "PATCH", json: body });
+      else await api("/api/categories", { method: "POST", json: body });
+      close(); viewCategories();
+    });
+    const del = $("#del", el);
+    if (del) del.onclick = async () => {
+      if (del.dataset.confirm !== "1") { del.dataset.confirm = "1"; del.textContent = "Wirklich löschen?"; return; }
+      try { await api(`/api/categories/${cat.id}`, { method: "DELETE" }); close(); viewCategories(); } catch (e) { toast(e.message); }
+    };
+  });
 }
 
 // ---------------------------------------------------------------- Dokumentansicht
@@ -415,7 +558,8 @@ async function viewDoc(id) {
   revokeBlobs();
   let d;
   try { d = await api(`/api/docs/${id}`); } catch (e) { toast(e.message); location.hash = "#/"; return; }
-  const types = (await api("/api/docs/types")).types;
+  const types = await loadTypes();
+  await loadCategories();
   render(`<div class="navbar"><div class="row"><a class="navbtn" href="#/">${icon("back")} Dokumente</a>
       <div class="title-inline ellipsis">${esc(docTitle(d))}</div><button class="navbtn right" id="save">Sichern</button></div></div>
     <main><div class="pages ${d.pages.length > 1 ? "multi" : ""}" id="pages">${d.pages.map(() => '<div class="page"><span class="spinner"></span></div>').join("")}</div>
@@ -423,8 +567,10 @@ async function viewDoc(id) {
     <div class="section-title">Details</div><div class="group">
       <div class="cell"><label for="t">Titel</label><input id="t" value="${esc(d.meta.title)}" placeholder="${esc(d.meta.doc_type)}"></div>
       <div class="cell"><label for="ty">Art</label><select id="ty">${typeOptions(types, d.meta.doc_type)}</select></div>
+      <div class="cell"><label for="ca">Kategorie</label><select id="ca">${categoryOptions(d.meta.category_id)}</select></div>
       <div class="cell"><label for="dt">Datum</label><input id="dt" type="date" value="${esc(d.meta.doc_date || "")}"></div>
       <div class="cell"><label for="am">Betrag</label><input id="am" inputmode="decimal" placeholder="0,00" value="${esc(d.meta.amount ? String(d.meta.amount).replace(".", ",") : "")}"><span class="value">€</span></div>
+      <div class="cell"><label for="tg">Schlagwörter</label><input id="tg" placeholder="z. B. Steuer 2026, Garantie" value="${esc((d.meta.tags || []).join(", "))}"></div>
       <div class="cell stack"><label for="n" class="sub">Notizen</label><textarea id="n" placeholder="Optional">${esc(d.meta.notes)}</textarea></div>
     </div>
     ${suggestionsHtml(d)}
@@ -446,7 +592,8 @@ async function viewDoc(id) {
     b.onclick = () => { vis = b.dataset.v; $$("#vis button").forEach((x) => x.classList.toggle("on", x === b)); };
   });
   $("#save").onclick = (e) => busy(e.currentTarget, async () => {
-    const body = { title: $("#t").value, doc_type: $("#ty").value, doc_date: $("#dt").value || null, notes: $("#n").value, amount: $("#am").value.trim() || null };
+    const body = { title: $("#t").value, doc_type: $("#ty").value, doc_date: $("#dt").value || null, notes: $("#n").value, amount: $("#am").value.trim() || null,
+      category_id: $("#ca").value ? Number($("#ca").value) : null, tags: $("#tg").value.split(",").map((t) => t.trim()).filter(Boolean) };
     if (d.is_owner) body.visibility = vis;
     await api(`/api/docs/${id}`, { method: "PATCH", json: body });
     toast("Gesichert"); viewDoc(id);
@@ -515,7 +662,8 @@ function typeOptions(types, current) {
 // ---------------------------------------------------------------- Erfassen
 async function viewCapture() {
   setTabs("capture");
-  const types = (await api("/api/docs/types")).types;
+  const types = await loadTypes();
+  await loadCategories();
   render(`<div class="navbar large"><h1>Erfassen</h1></div><main>
     <div class="stack-gap"><button class="btn" id="cam">${icon("camera")} Foto aufnehmen</button>
     <button class="btn secondary" id="pick">${icon("folder")} Fotos oder PDFs wählen</button></div>
@@ -528,6 +676,7 @@ async function viewCapture() {
     <div class="section-foot" id="visHint"></div>
     <div class="section-title">Details</div><div class="group">
       <div class="cell"><label for="ty">Art</label><select id="ty"><option value="" selected>Automatisch</option>${typeOptions(types, "")}</select></div>
+      <div class="cell"><label for="ca">Kategorie</label><select id="ca">${categoryOptions("", "Automatisch", "")}</select></div>
       <div class="cell"><label for="t">Titel</label><input id="t" placeholder="Automatisch (Händler)"></div>
       <div class="cell"><label for="dt">Datum</label><input id="dt" type="date"></div>
     </div>
@@ -552,6 +701,7 @@ async function viewCapture() {
     fd.append("doc_type", $("#ty").value);
     fd.append("title", $("#t").value);
     fd.append("doc_date", $("#dt").value);
+    fd.append("category_id", $("#ca").value);
     const d = await api("/api/docs", { method: "POST", form: fd });
     state.capture = [];
     toast("Gesichert");
@@ -588,6 +738,8 @@ function viewSettings() {
       <button class="cell indent" id="rc"><span class="badge-ico bg-green">${icon("shield")}</span><span class="grow">Neuer Wiederherstellungsschlüssel</span>${icon("chev", "chev")}</button>
       <button class="cell indent" id="pp"><span class="badge-ico bg-indigo">${icon("lock")}</span><span class="grow">Passphrase festlegen</span>${icon("chev", "chev")}</button>
     </div>
+    <div class="section-title">Ordnung</div><div class="group">
+      <a class="cell indent" href="#/kategorien"><span class="badge-ico bg-orange">${icon("folderTag")}</span><span class="grow">Kategorien</span>${icon("chev", "chev")}</a></div>
     ${u.is_admin ? `<div class="section-title">Verwaltung</div><div class="group">
       <a class="cell indent" href="#/benutzer"><span class="badge-ico bg-orange">${icon("people")}</span><span class="grow">Benutzer</span>${icon("chev", "chev")}</a></div>` : ""}
     <div class="section-title"></div><div class="group"><button class="cell destructive" id="lo">Abmelden</button></div>

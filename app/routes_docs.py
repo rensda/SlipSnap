@@ -7,7 +7,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, Field
 
 from . import crypto
@@ -48,9 +48,13 @@ def _text(row, dek: bytes) -> str:
     return crypto.decrypt(dek, row["ocr_text"], _aad(row["id"], "text")).decode()
 
 
-def _serialize(conn, row, dek: bytes, user: CurrentUser, with_text: bool = False) -> dict:
+def _serialize(conn, row, dek: bytes, user: CurrentUser, with_text: bool = False, cats: dict | None = None) -> dict:
     meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(row["id"], "meta")))
     meta.pop("doc_type_auto", None)
+    meta.pop("category_auto", None)
+    if cats is None:
+        cats = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, color FROM categories")}
+    category = cats.get(meta.get("category_id"))
     owner = conn.execute("SELECT display_name FROM users WHERE id=?", (row["owner_id"],)).fetchone()
     pages = conn.execute(
         "SELECT page_no, mime, size, has_thumb FROM document_pages WHERE document_id=? ORDER BY page_no", (row["id"],)
@@ -63,6 +67,7 @@ def _serialize(conn, row, dek: bytes, user: CurrentUser, with_text: bool = False
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "meta": meta,
+        "category": category,
         "ocr_status": row["ocr_status"],
         **({"text": _text(row, dek)} if with_text else {}),
         "pages": [dict(p) | {"has_thumb": bool(p["has_thumb"])} for p in pages],
@@ -78,32 +83,110 @@ def _matches(doc: dict, text: str, terms: list[str]) -> bool:
     m = doc["meta"]
     hay = " ".join(str(x or "") for x in (
         m.get("title"), m.get("doc_type"), m.get("notes"), m.get("amount"), doc["owner"]["name"],
+        (doc.get("category") or {}).get("name"), " ".join(m.get("tags") or []),
         " ".join(m.get("original_names") or []), text,
     )).lower()
     return all(t in hay for t in terms)
 
 
+def doc_day(doc: dict) -> str:
+    return doc["meta"].get("doc_date") or doc["created_at"][:10]
+
+
+def _visible(c: AppContext, user: CurrentUser, conn):
+    """Alle Dokumente, die der Benutzer sehen und entschlüsseln kann."""
+    cats = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, color FROM categories")}
+    rows = conn.execute(
+        "SELECT * FROM documents WHERE visibility='shared' OR owner_id=? ORDER BY created_at DESC", (user.id,)
+    ).fetchall()
+    for row in rows:
+        try:
+            _, dek = _load(c, user, conn, row["id"])
+            doc = _serialize(conn, row, dek, user, cats=cats)
+        except (crypto.DecryptionError, HTTPException):
+            continue
+        if row["ocr_status"] == "pending":
+            c.ocr.enqueue(row["id"], dek)
+        yield row, dek, doc
+
+
+def _total(docs: list[dict]) -> str:
+    total = sum((Decimal(d["meta"]["amount"]) for d in docs
+                 if d["meta"].get("amount") and (d["meta"].get("currency") or "EUR") == "EUR"), Decimal(0))
+    return f"{total:.2f}"
+
+
 @router.get("")
-def list_docs(q: str = "", c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
+def list_docs(
+    q: str = "",
+    year: int | None = None,
+    month: int | None = Query(default=None, ge=1, le=12),
+    category: str | None = None,
+    doc_type: str | None = None,
+    tag: str | None = None,
+    visibility: Literal["private", "shared"] | None = None,
+    c: AppContext = Depends(ctx),
+    user: CurrentUser = Depends(current_user),
+):
     terms = [t for t in q.lower().split() if t][:10]
     out = []
     with c.db.connect() as conn:
-        rows = conn.execute(
-            "SELECT * FROM documents WHERE visibility='shared' OR owner_id=? ORDER BY created_at DESC", (user.id,)
-        ).fetchall()
-        for row in rows:
-            try:
-                _, dek = _load(c, user, conn, row["id"])
-                doc = _serialize(conn, row, dek, user)
-                if row["ocr_status"] == "pending":
-                    c.ocr.enqueue(row["id"], dek)
-                if terms and not _matches(doc, _text(row, dek), terms):
-                    continue
-                out.append(doc)
-            except (crypto.DecryptionError, HTTPException):
+        for row, dek, doc in _visible(c, user, conn):
+            day = doc_day(doc)
+            if year and int(day[:4]) != year:
                 continue
-    out.sort(key=lambda d: (d["meta"].get("doc_date") or d["created_at"][:10], d["created_at"]), reverse=True)
-    return {"documents": out}
+            if month and int(day[5:7]) != month:
+                continue
+            if category is not None:
+                cid = (doc.get("category") or {}).get("id")
+                if (category == "none" and cid is not None) or (category != "none" and str(cid) != category):
+                    continue
+            if doc_type and doc["meta"].get("doc_type") != doc_type:
+                continue
+            if tag and tag.lower() not in [t.lower() for t in doc["meta"].get("tags") or []]:
+                continue
+            if visibility and doc["visibility"] != visibility:
+                continue
+            if terms and not _matches(doc, _text(row, dek), terms):
+                continue
+            out.append(doc)
+    out.sort(key=lambda d: (doc_day(d), d["created_at"]), reverse=True)
+    return {"documents": out, "summary": {"count": len(out), "total": _total(out)}}
+
+
+@router.get("/overview")
+def overview(c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
+    """Anzahl und Summen nach Jahr/Monat, Kategorie, Art und Schlagwort."""
+    with c.db.connect() as conn:
+        docs = [doc for _, _, doc in _visible(c, user, conn)]
+        cats = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, color, sort FROM categories")}
+    years: dict[int, dict[int, list]] = {}
+    by_cat: dict = {}
+    by_type: dict = {}
+    by_tag: dict = {}
+    for d in docs:
+        day = doc_day(d)
+        years.setdefault(int(day[:4]), {}).setdefault(int(day[5:7]), []).append(d)
+        cid = (d.get("category") or {}).get("id")
+        by_cat.setdefault(cid, []).append(d)
+        by_type.setdefault(d["meta"].get("doc_type") or "Sonstiges", []).append(d)
+        for t in d["meta"].get("tags") or []:
+            by_tag.setdefault(t, []).append(d)
+    return {
+        "years": [
+            {"year": y, "count": sum(len(v) for v in months.values()), "total": _total([x for v in months.values() for x in v]),
+             "months": [{"month": m, "count": len(v), "total": _total(v)} for m, v in sorted(months.items(), reverse=True)]}
+            for y, months in sorted(years.items(), reverse=True)
+        ],
+        "categories": sorted(
+            [{"id": cid, "name": cats[cid]["name"] if cid in cats else "Ohne Kategorie",
+              "color": cats[cid]["color"] if cid in cats else "#C7C7CC", "count": len(v), "total": _total(v),
+              "_sort": cats[cid]["sort"] if cid in cats else 1000}
+             for cid, v in by_cat.items()], key=lambda x: x["_sort"]),
+        "types": [{"name": k, "count": len(v), "total": _total(v)} for k, v in sorted(by_type.items())],
+        "tags": [{"name": k, "count": len(v)} for k, v in sorted(by_tag.items(), key=lambda kv: (-len(kv[1]), kv[0].lower()))],
+        "summary": {"count": len(docs), "total": _total(docs)},
+    }
 
 
 @router.post("")
@@ -114,6 +197,8 @@ async def create_doc(
     title: str = Form(""),
     doc_date: str = Form(""),
     notes: str = Form(""),
+    category_id: str = Form(""),
+    tags: str = Form(""),
     c: AppContext = Depends(ctx),
     user: CurrentUser = Depends(current_user),
 ):
@@ -130,7 +215,10 @@ async def create_doc(
         except UnsupportedFile as exc:
             raise HTTPException(415, str(exc)) from exc
 
-    meta = _clean_meta({"title": title, "doc_type": doc_type, "doc_date": doc_date, "notes": notes})
+    meta = _clean_meta({"title": title, "doc_type": doc_type, "doc_date": doc_date, "notes": notes,
+                        "category_id": category_id or None, "tags": tags.split(",")})
+    if not category_id.strip():
+        meta["category_auto"] = True  # Kategorie wird nach der Texterkennung vorgeschlagen
     if not doc_type.strip():
         meta["doc_type_auto"] = True  # Art wird nach der Texterkennung vorgeschlagen
     meta["original_names"] = [name[:200] for _, name in pages]
@@ -169,7 +257,20 @@ def _clean_meta(m: dict) -> dict:
         "doc_date": None,
         "amount": None,
         "currency": None,
+        "category_id": None,
+        "tags": [],
     }
+    if m.get("category_id") not in (None, ""):
+        try:
+            out["category_id"] = int(m["category_id"])
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(400, "Ungültige Kategorie") from exc
+    seen = set()
+    for t in m.get("tags") or []:
+        t = str(t).strip().lstrip("#")[:30]
+        if t and t.lower() not in seen and len(out["tags"]) < 20:
+            seen.add(t.lower())
+            out["tags"].append(t)
     if m.get("amount") not in (None, ""):
         try:
             amount = Decimal(str(m["amount"]).replace(",", ".").replace(" ", ""))
@@ -213,6 +314,8 @@ class UpdateDoc(BaseModel):
     doc_date: str | None = None
     notes: str | None = Field(default=None, max_length=5000)
     amount: str | None = Field(default=None, max_length=20)
+    category_id: int | None = None
+    tags: list[str] | None = Field(default=None, max_length=20)
     visibility: Literal["private", "shared"] | None = None
 
 
@@ -227,6 +330,8 @@ def update_doc(doc_id: str, body: UpdateDoc, c: AppContext = Depends(ctx), user:
             meta.update(_clean_meta(meta | changes))
             if "doc_type" in changes:
                 meta.pop("doc_type_auto", None)
+            if "category_id" in changes:
+                meta.pop("category_auto", None)
         wrapped = row["wrapped_key"]
         if visibility and visibility != row["visibility"]:
             if row["owner_id"] != user.id:
