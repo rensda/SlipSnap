@@ -202,6 +202,12 @@ ITEM_SKIP = re.compile(
 ITEM_PRICE = re.compile(r"^(.*?[A-Za-zÄÖÜäöüß].*?)\s+(-?\d{1,4}(?:\.\d{3})*,\d{2})\s*(?:[A-H]|\*|€|EUR)?\s*$")
 ITEM_QTY = re.compile(r"^\s*(\d+(?:,\d+)?)\s*(?:stk\.?|st\.?|kg)?\s*[x×*]\s*(-?\d+,\d{2})(?:\s+(-?\d+,\d{2}))?", re.I)
 MAX_ITEMS = 150
+# Hinweis auf den Preis vor der Aktion – niemals ein eigener Artikel
+OLD_PRICE = re.compile(r"\balt(?:er|\.)?\s*preis\b", re.I)
+
+
+def is_item_name(name: str) -> bool:
+    return not OLD_PRICE.search(name or "")
 
 
 def _dec(s: str) -> Decimal:
@@ -213,6 +219,7 @@ def find_items(text: str) -> list[dict]:
     items: list[dict] = []
     qty_pending = None
     name_only = None  # Artikelname ohne Preis (z. B. Obst, Preis folgt in der Gewichtszeile)
+    last_text = None  # letzte Zeile ohne Preis, für „alter Preis“-Zeilen
     for raw in text.splitlines():
         line = re.sub(r"\s+", " ", raw).strip()
         if not line:
@@ -230,14 +237,22 @@ def find_items(text: str) -> list[dict]:
                 prev["qty"] = float(qty)  # Mengenzeile unter dem Artikel
             else:
                 qty_pending = (qty, total)  # Mengenzeile über dem Artikel
-            name_only = None
+            name_only = last_text = None
             continue
         m = ITEM_PRICE.match(line)
+        if OLD_PRICE.search(line):
+            # „alter Preis: 20,25   15,19“: der letzte Betrag ist der neue Preis des Artikels darüber
+            if m and last_text and re.search(r"\d,\d{2}.*\d,\d{2}", line):
+                items.append({"name": last_text[:80], "qty": 1.0, "price": f"{_dec(m.group(2)):.2f}"})
+            name_only = last_text = None
+            continue
         if not m or ITEM_SKIP.search(m.group(1)):
+            last_text = line.strip(" .:-*") if re.fullmatch(r"[A-Za-zÄÖÜäöüß][\w ÄÖÜäöüß.,%/&'-]{1,60}", line) \
+                and not ITEM_SKIP.search(line) else None
             name_only = line.strip(" .:-*") if (items or qty_pending) and re.fullmatch(r"[A-Za-zÄÖÜäöüß][\w ÄÖÜäöüß.,%/&'-]{1,60}", line) \
                 and not ITEM_SKIP.search(line) else None
             continue
-        name_only = None
+        name_only = last_text = None
         name = re.sub(r"\s+\d+(?:,\d+)?\s*[x×*]\s*\d+,\d{2}$", "", m.group(1)).strip(" .:-*")
         if len(re.sub(r"[^A-Za-zÄÖÜäöüß]", "", name)) < 2:
             continue

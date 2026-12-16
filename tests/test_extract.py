@@ -151,3 +151,11 @@ def test_product_stats():
         {"name": "Milch", "count": 2, "total": "4.27", "last_price": "1.49"},
         {"name": "Brot", "count": 1, "total": "2.49", "last_price": "2.49"},
     ]
+
+
+def test_old_price_is_never_an_item():
+    text = "SPAR\nPREMIUM WILDLACHS\nalter Preis: 20,25   15,19 B\nPHILADELPHIA 2,49 A\nalter Preis: 2,99\nAlt. Preis 9,98 7,48\nSUMME 25,16"
+    items = extract.find_items(text)
+    assert [(i["name"], i["price"]) for i in items] == [("PREMIUM WILDLACHS", "15.19"), ("PHILADELPHIA", "2.49")]
+    assert not extract.is_item_name("alter Preis: 9,98") and extract.is_item_name("Altbier")
+
