@@ -11,6 +11,8 @@ import pytest
 from app import backup, backup_crypto, targets
 from app.backup_service import BackupService
 from app.cloud import CloudError
+from smbprotocol.exceptions import SMBOSError
+from smbprotocol.header import NtStatus
 
 PASS = "korrekt pferd batterie heftklammer"
 
@@ -220,10 +222,14 @@ class FakeSmb:
         return open(self._p(unc), mode)
 
     def remove(self, unc):
-        os.remove(self._p(unc))
+        p = self._p(unc)
+        if not p.exists():
+            # wie smbprotocol: SMBOSError ist ein OSError mit errno 2, aber kein FileNotFoundError
+            raise SMBOSError(NtStatus.STATUS_OBJECT_NAME_NOT_FOUND, unc)
+        os.remove(p)
 
-    def rename(self, a, b):
-        os.rename(self._p(a), self._p(b))
+    def replace(self, a, b):
+        os.replace(self._p(a), self._p(b))
 
 
 def test_smb_target_with_fake_server(app, admin, tmp_path, monkeypatch):
