@@ -197,6 +197,9 @@ def _dup_map(docs: list[dict]) -> dict[str, list[str]]:
     for d in docs:
         for h in d["meta"].get("hashes") or []:
             groups.setdefault(("h", h), set()).add(d["id"])
+        r = d["meta"].get("rksv")
+        if isinstance(r, dict) and r.get("cash_register") and r.get("receipt_no"):
+            groups.setdefault(("r", r["cash_register"], r["receipt_no"]), set()).add(d["id"])
         k = _same_receipt_key(d)
         if k:
             groups.setdefault(("k",) + k, set()).add(d["id"])
