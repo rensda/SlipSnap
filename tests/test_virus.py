@@ -1,0 +1,119 @@
+"""Virenscan (ClamAV-Protokoll) und PDF-Entschärfung."""
+import io
+import socket
+import struct
+import threading
+
+from PIL import Image
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import DictionaryObject, NameObject, TextStringObject
+
+from app import pdfsafe, virusscan
+
+
+def fake_clamd():
+    """Minimaler clamd: PING, VERSION, INSTREAM (meldet EICAR als Fund)."""
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen()
+
+    def serve():
+        while True:
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            with conn:
+                cmd = b""
+                while not cmd.endswith(b"\0"):
+                    cmd += conn.recv(1)
+                if cmd == b"zPING\0":
+                    conn.sendall(b"PONG\0")
+                elif cmd == b"zVERSION\0":
+                    conn.sendall(b"ClamAV 1.5.5/28210/test\0")
+                elif cmd == b"zINSTREAM\0":
+                    data = b""
+                    while True:
+                        n = struct.unpack("!L", conn.recv(4, socket.MSG_WAITALL))[0]
+                        if not n:
+                            break
+                        data += conn.recv(n, socket.MSG_WAITALL)
+                    hit = b"EICAR-STANDARD-ANTIVIRUS-TEST-FILE" in data
+                    conn.sendall(b"stream: Eicar-Test-Signature FOUND\0" if hit else b"stream: OK\0")
+
+    threading.Thread(target=serve, daemon=True).start()
+    return srv
+
+
+def pdf_bytes():
+    buf = io.BytesIO()
+    Image.new("RGB", (300, 400), "white").save(buf, "PDF")
+    return buf.getvalue()
+
+
+def evil_pdf():
+    w = PdfWriter(clone_from=PdfReader(io.BytesIO(pdf_bytes())))
+    js = DictionaryObject({NameObject("/S"): NameObject("/JavaScript"), NameObject("/JS"): TextStringObject("app.alert(1)")})
+    w.root_object[NameObject("/OpenAction")] = w._add_object(js)
+    launch = DictionaryObject({NameObject("/S"): NameObject("/Launch"), NameObject("/F"): TextStringObject("cmd.exe")})
+    w.pages[0][NameObject("/AA")] = DictionaryObject({NameObject("/O"): w._add_object(launch)})
+    w.add_attachment("evil.exe", b"MZ")
+    out = io.BytesIO()
+    w.write(out)
+    return out.getvalue()
+
+
+def test_clean_pdf_stays_byte_identical():
+    pdf = pdf_bytes()
+    out, found = pdfsafe.sanitize(pdf)
+    assert out is pdf and found == []
+
+
+def test_active_content_is_removed():
+    out, found = pdfsafe.sanitize(evil_pdf())
+    assert found == ["Automatische Aktion", "Eingebettete Datei", "JavaScript", "Programmstart"]
+    assert pdfsafe.inspect(out) == set()
+    assert b"app.alert" not in out and b"cmd.exe" not in out and b"evil.exe" not in out
+    assert len(PdfReader(io.BytesIO(out)).pages) == 1
+
+
+def test_upload_is_sanitized_and_noted(admin):
+    r = admin.client.post("/api/docs", data={"visibility": "shared"},
+                          files=[("files", ("x.pdf", evil_pdf(), "application/pdf"))])
+    assert r.status_code == 200
+    assert r.json()["meta"]["notes"] == ("Sicherheit: aus dem PDF entfernt: Automatische Aktion, "
+                                         "Eingebettete Datei, JavaScript, Programmstart")
+
+
+def test_clamav_protocol_and_settings(app, admin):
+    srv = fake_clamd()
+    port = srv.getsockname()[1]
+    try:
+        assert virusscan.ping("127.0.0.1", port).startswith("ClamAV")
+        virusscan.scan_bytes("127.0.0.1", port, pdf_bytes())
+        try:
+            virusscan.scan_bytes("127.0.0.1", port, virusscan.eicar())
+            raise AssertionError("kein Fund")
+        except virusscan.Infected as exc:
+            assert exc.signature == "Eicar-Test-Signature"
+
+        # Einschalten nur, wenn erreichbar
+        r = admin.client.post("/api/virus-scan", json={"enabled": True, "host": "127.0.0.1", "port": 1})
+        assert r.status_code == 400 and "nicht erreichbar" in r.json()["detail"]
+        assert admin.client.post("/api/virus-scan/test", json={"host": "127.0.0.1", "port": port}).json()["ok"]
+        r = admin.client.post("/api/virus-scan", json={"enabled": True, "host": "127.0.0.1", "port": port})
+        assert r.status_code == 200 and r.json()["enabled"]
+
+        ok = admin.client.post("/api/docs", data={"visibility": "shared"},
+                               files=[("files", ("r.pdf", pdf_bytes(), "application/pdf"))])
+        assert ok.status_code == 200
+        bad = admin.client.post("/api/docs", data={"visibility": "shared"},
+                                files=[("files", ("r.txt.pdf", virusscan.eicar(), "application/pdf"))])
+        assert bad.status_code == 422 and "Eicar-Test-Signature" in bad.json()["detail"]
+    finally:
+        srv.close()
+    # Dienst weg: keine neuen Dokumente
+    app.state.ctx.virus.save(port=1)
+    r = admin.client.post("/api/docs", data={"visibility": "shared"},
+                          files=[("files", ("r.pdf", pdf_bytes(), "application/pdf"))])
+    assert r.status_code == 503 and "nicht erreichbar" in r.json()["detail"]

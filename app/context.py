@@ -45,6 +45,9 @@ class AppContext:
         from .backup_service import BackupService
 
         ctx.backup = BackupService(ctx)
+        from .virusscan import VirusScanner
+
+        ctx.virus = VirusScanner(ctx)
         from .mail_import import MailImporter
 
         ctx.mail = MailImporter(ctx)

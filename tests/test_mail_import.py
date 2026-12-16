@@ -188,9 +188,56 @@ def test_more_folders_and_junk(app, admin):
         "folder": "INBOX, Rechnungen, Gibtsnicht", "include_junk": True})
     assert r.status_code == 200 and r.json()["include_junk"] is True
     r = admin.client.post("/api/mail-import/run").json()
-    assert r["imported"] == 2 and r["skipped"] == 1
+    assert r["imported"] == 1 and r["skipped"] == 2
     assert r["ok"] is False and r["error"] == "Ordner nicht gefunden: Gibtsnicht"
-    titles = sorted(d["meta"]["notes"] for d in admin.client.get("/api/docs").json()["documents"])
-    assert titles == ["Per E-Mail von rechnung@shop.example: ASFINAG Rechnung", "Per E-Mail von rechnung@shop.example: Strom"]
     log = admin.client.get("/api/mail-import").json()["skipped_log"]
-    assert log[0]["subject"] == "Newsletter" and log[0]["folder"] == "INBOX"
+    reasons = {e["subject"]: (e["folder"], e["reason"]) for e in log}
+    assert reasons["Newsletter"] == ("INBOX", "Kein PDF- oder Bild-Anhang")
+    assert reasons["ASFINAG Rechnung"] == ("Junk", "Spam-Ordner: wird nur mit eingeschaltetem Virenscan übernommen")
+
+    # Mit Virenscan: PDF aus dem Spam-Ordner wird übernommen und als „Spam“ markiert, Bilder nicht
+    class Scanner:
+        enabled = True
+        def check(self, files):
+            pass
+    ctx.virus = Scanner()
+    fake.folders["Junk"][b"8"] = message("ASFINAG Rechnung 2", parts=[(pdf, "application", "pdf", "RE.pdf", False)])
+    fake.folders["Junk"][b"9"] = message("Foto", parts=[(jpeg_bytes() * 40, "image", "jpeg", "x.jpg", False)])
+    r = admin.client.post("/api/mail-import/run").json()
+    assert r["imported"] == 1 and r["skipped"] == 1
+    docs = {d["meta"]["notes"]: d["meta"]["tags"] for d in admin.client.get("/api/docs").json()["documents"]}
+    assert docs["Per E-Mail von rechnung@shop.example: ASFINAG Rechnung 2"] == ["E-Mail", "Spam"]
+    assert docs["Per E-Mail von rechnung@shop.example: Strom"] == ["E-Mail"]
+    log = admin.client.get("/api/mail-import").json()["skipped_log"]
+    assert log[0]["subject"] == "Foto" and log[0]["reason"] == "Spam-Ordner: nur PDF-Anhänge werden übernommen"
+
+
+def test_virus_found_is_reported(app, admin):
+    from app import virusscan
+    pdf = pdf_bytes()
+    fake = FolderImap({"INBOX": {b"1": message("Rechnung", parts=[(pdf, "application", "pdf", "r.pdf", False)])}})
+    ctx = app.state.ctx
+    ctx.mail = MailImporter(ctx, connect_fn=lambda cfg: fake)
+    me = next(u["id"] for u in admin.client.get("/api/users").json()["users"])
+    ctx.mail.save(owner_id=me, host="imap.example.com", username="x", password="y")
+
+    class Scanner:
+        enabled = True
+        error = virusscan.Infected("Eicar-Test-Signature")
+        def check(self, files):
+            raise self.error
+    ctx.virus = Scanner()
+    # Dienst nicht erreichbar: Mail bleibt ungelesen, Grund wird angezeigt
+    Scanner.error = virusscan.Unavailable("Virenscan nicht erreichbar (clamav:3310)")
+    assert ctx.mail.run()["imported"] == 0 and fake.seen == set()
+    assert admin.client.get("/api/mail-import").json()["skipped_log"][0]["reason"].startswith("Virenscan nicht erreichbar")
+    ctx.mail.run()
+    assert len(admin.client.get("/api/mail-import").json()["skipped_log"]) == 1  # Wiederholung nur einmal gelistet
+    # Fund: nicht übernommen, als gelesen markiert
+    Scanner.error = virusscan.Infected("Eicar-Test-Signature")
+    assert ctx.mail.run()["imported"] == 0 and fake.seen == {("INBOX", b"1")}
+    assert admin.client.get("/api/mail-import").json()["skipped_log"][0]["reason"] == \
+        "Schadsoftware gefunden: Eicar-Test-Signature – nicht gespeichert"
+    # Upload in der App ebenso
+    r = admin.client.post("/api/docs", data={"visibility": "shared"}, files=[("files", ("r.pdf", pdf, "application/pdf"))])
+    assert r.status_code == 422 and "Eicar" in r.json()["detail"]

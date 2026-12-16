@@ -156,10 +156,13 @@ class MailImporter:
         def note_skip(msg, reason, folder):
             sender = parseaddr(_text(msg.get("From"))) if msg is not None else ("", "")
             result["skipped"] += 1
-            skipped_log.insert(0, {"at": datetime.now().isoformat(timespec="seconds"), "folder": folder,
-                                   "from": (sender[1] or sender[0])[:200],
-                                   "subject": _text(msg.get("Subject")).strip()[:200] if msg is not None else "",
-                                   "reason": reason, "parts": parts_summary(msg) if msg is not None else []})
+            entry = {"at": datetime.now().isoformat(timespec="seconds"), "folder": folder,
+                     "from": (sender[1] or sender[0])[:200],
+                     "subject": _text(msg.get("Subject")).strip()[:200] if msg is not None else "",
+                     "reason": reason, "parts": parts_summary(msg) if msg is not None else []}
+            same = ("folder", "from", "subject", "reason")  # wiederholte Versuche nur einmal anzeigen
+            skipped_log[:] = [e for e in skipped_log if any(e.get(k) != entry[k] for k in same)]
+            skipped_log.insert(0, entry)
 
         try:
             owner = self._owner(cfg.get("owner_id"))
@@ -177,7 +180,7 @@ class MailImporter:
                     uids = (data[0] or b"").split()[:budget] if typ == "OK" else []
                     budget -= len(uids)
                     for uid in uids:
-                        self._one(conn, uid, folder, owner, result, note_skip)
+                        self._one(conn, uid, folder, owner, result, note_skip, junk=folder in self._junk)
                     if budget <= 0:
                         break
                 if missing:
@@ -198,14 +201,20 @@ class MailImporter:
     def folders(self, conn, cfg: dict) -> list[str]:
         """Eingestellte Ordner (durch Komma getrennt), auf Wunsch plus Spam/Junk-Ordner des Postfachs."""
         out = [f.strip() for f in (cfg.get("folder") or "INBOX").split(",") if f.strip()] or ["INBOX"]
+        self._junk = set()
         if cfg.get("include_junk"):
             for name in junk_folders(conn):
+                self._junk.add(name)
                 if name not in out:
                     out.append(name)
         return out
 
-    def _one(self, conn, uid, folder, owner, result, note_skip) -> None:
-        """Eine Nachricht übernehmen oder mit Grund als „nicht übernommen“ vermerken."""
+    def _one(self, conn, uid, folder, owner, result, note_skip, junk: bool = False) -> None:
+        """Eine Nachricht übernehmen oder mit Grund als „nicht übernommen“ vermerken.
+
+        Aus Spam/Junk-Ordnern nur PDFs und nur mit eingeschaltetem Virenscan; sie bekommen das Schlagwort „Spam“."""
+        from fastapi import HTTPException
+
         from . import routes_docs as docs
 
         typ, msg_data = conn.uid("FETCH", uid, "(BODY.PEEK[])")
@@ -215,19 +224,36 @@ class MailImporter:
             return  # bleibt ungelesen, nächster Versuch beim nächsten Abruf
         msg = email.message_from_bytes(raw)
         files = attachments(msg)
+        if junk and files:
+            if not self.ctx.virus.enabled:
+                note_skip(msg, "Spam-Ordner: wird nur mit eingeschaltetem Virenscan übernommen", folder)
+                conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
+                return
+            if any(m != "application/pdf" for _, m, _ in files):
+                note_skip(msg, "Spam-Ordner: nur PDF-Anhänge werden übernommen", folder)
+                conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
+                return
         if not files:
             note_skip(msg, "Kein PDF- oder Bild-Anhang", folder)
         else:
+            removed: list[str] = []
             try:
-                pages = docs.prepare_pages(files)
+                pages = docs.prepare_pages(files, self.ctx, removed)
+            except HTTPException as exc:
+                note_skip(msg, str(exc.detail), folder)
+                if exc.status_code == 503:
+                    return  # Virenscan nicht erreichbar: ungelesen lassen, beim nächsten Abruf nochmals
+                conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
+                return
             except Exception:  # noqa: BLE001 – unbrauchbarer Anhang: Nachricht überspringen
                 note_skip(msg, "Anhang konnte nicht gelesen werden", folder)
             else:
                 sender = parseaddr(_text(msg.get("From")))
                 subject = _text(msg.get("Subject")).strip()
+                note = f"Per E-Mail von {sender[1] or sender[0]}" + (f": {subject}" if subject else "")
                 meta = docs._clean_meta({
-                    "notes": f"Per E-Mail von {sender[1] or sender[0]}" + (f": {subject}" if subject else ""),
-                    "tags": ["E-Mail"],
+                    "notes": "\n".join(x for x in (note, docs.security_note(removed)) if x),
+                    "tags": ["E-Mail", "Spam"] if junk else ["E-Mail"],
                 })
                 try:
                     docs.store_document(self.ctx, owner, "shared", self.ctx.family_key, pages, meta,
