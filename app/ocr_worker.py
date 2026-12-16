@@ -91,6 +91,12 @@ class OcrWorker:
             if meta.get("doc_type_auto") and found["doc_type"]:
                 meta["doc_type"] = found["doc_type"]
             meta.pop("doc_type_auto", None)
+            if meta.get("category_auto"):
+                name = extract.guess_category(meta.get("title") or found["merchant"], meta.get("doc_type"))
+                cat = conn.execute("SELECT id FROM categories WHERE name=?", (name,)).fetchone() if name else None
+                if cat:
+                    meta["category_id"] = cat["id"]
+            meta.pop("category_auto", None)
             conn.execute(
                 "UPDATE documents SET meta=?, ocr_text=?, ocr_status='done' WHERE id=?",
                 (crypto.encrypt(dek, json.dumps(meta).encode(), _aad(doc_id, "meta")),

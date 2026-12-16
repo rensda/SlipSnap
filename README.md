@@ -8,7 +8,7 @@ Belege und Dokumente mit dem Handy erfassen und verschlüsselt archivieren – e
 |---|---|---|
 | 1 | Grundgerüst, Benutzer, Passkeys, Verschlüsselung, PWA, Erfassen | ✅ |
 | 2 | OCR (Tesseract, lokal), Händler/Datum/Betrag erkennen | ✅ |
-| 3 | Kategorien, Jahr/Monat, Volltextsuche | geplant |
+| 3 | Kategorien, Schlagwörter, Jahr/Monat, Filter, Übersicht mit Summen | ✅ |
 | 4 | PDF-Export, Druck, verschlüsseltes Backup (OneDrive, Google Drive, iCloud) | geplant |
 
 ## Sicherheit
