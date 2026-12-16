@@ -646,13 +646,31 @@ async function viewDoc(id) {
   const pages = $$("#pages .page");
   d.pages.forEach(async (p, i) => {
     try {
+      if (p.mime === "application/pdf") {
+        // PDFs als Bilder anzeigen – iOS Safari stellt PDFs in iframes nicht zuverlässig dar
+        const load = async (n) => {
+          const r = await fetch(`/api/docs/${id}/pages/${p.page_no}/render?p=${n}`, { credentials: "same-origin" });
+          if (!r.ok) throw new Error();
+          const u = URL.createObjectURL(await r.blob());
+          blobUrls.push(u);
+          return [u, Number(r.headers.get("X-Page-Count") || 1)];
+        };
+        const [first, count] = await load(1);
+        pages[i].classList.add("pdf");
+        pages[i].innerHTML = `<img src="${first}" alt="Seite 1">`;
+        for (let n = 2; n <= Math.min(count, 30); n++) {
+          if (!pages[i].isConnected) return;
+          const [u] = await load(n);
+          pages[i].insertAdjacentHTML("beforeend", `<img src="${u}" alt="Seite ${n}">`);
+        }
+        pages[i].insertAdjacentHTML("beforeend", `<a class="linkbtn" href="/api/docs/${esc(id)}/pages/${p.page_no}" target="_blank" rel="noopener">PDF öffnen${count > 30 ? ` (${count} Seiten)` : ""}</a>`);
+        return;
+      }
       const res = await fetch(`/api/docs/${id}/pages/${p.page_no}`, { credentials: "same-origin" });
       if (!res.ok) throw new Error();
       const url = URL.createObjectURL(await res.blob());
       blobUrls.push(url);
-      pages[i].innerHTML = p.mime === "application/pdf"
-        ? `<iframe src="${url}" title="PDF"></iframe><a class="linkbtn" href="${url}" target="_blank" rel="noopener">PDF öffnen</a>`
-        : `<img src="${url}" alt="Seite ${p.page_no}">`;
+      pages[i].innerHTML = `<img src="${url}" alt="Seite ${p.page_no}">`;
     } catch { pages[i].textContent = "Seite konnte nicht geladen werden"; }
   });
 }

@@ -107,6 +107,31 @@ def pdf_thumbnail(data: bytes, size=(480, 480)) -> bytes | None:
         return buf.getvalue()
 
 
+def pdf_page_count(data: bytes) -> int:
+    from pypdf import PdfReader
+
+    try:
+        return len(PdfReader(io.BytesIO(data)).pages)
+    except Exception:
+        return 1
+
+
+def render_pdf_page(data: bytes, page: int, long_side: int = 1800) -> bytes | None:
+    """Eine PDF-Seite als JPEG – für die Anzeige (iOS Safari zeigt PDFs in iframes nicht zuverlässig an)."""
+    if not shutil.which("pdftoppm"):
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        pdf = Path(tmp) / "doc.pdf"
+        pdf.write_bytes(data)
+        res = subprocess.run(["pdftoppm", "-r", "150", "-scale-to", str(long_side), "-jpeg", "-jpegopt", "quality=85",
+                              "-f", str(page), "-l", str(page), "-singlefile", str(pdf), str(Path(tmp) / "r")],
+                             capture_output=True, timeout=60)
+        out = Path(tmp) / "r.jpg"
+        if res.returncode != 0 or not out.exists():
+            return None
+        return out.read_bytes()
+
+
 def recognize(pages: list[tuple[str, bytes]]) -> str:
     texts = []
     for mime, data in pages:

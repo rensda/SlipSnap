@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
-from . import crypto, export
+from . import crypto, export, ocr
 from .context import AppContext
 from .deps import CurrentUser, ctx, current_user
 from .storage import UnsupportedFile, normalize_upload
@@ -391,6 +391,28 @@ def get_page(doc_id: str, page_no: int, thumb: bool = False, c: AppContext = Dep
     data = c.files.read_page(doc_id, page_no, dek, thumb=thumb)
     return Response(data, media_type="image/jpeg" if thumb else page["mime"],
                     headers={"Cache-Control": "private, max-age=3600"})
+
+
+@router.get("/{doc_id}/pages/{page_no}/render")
+def render_page(doc_id: str, page_no: int, p: int = Query(1, ge=1, le=500), c: AppContext = Depends(ctx),
+                user: CurrentUser = Depends(current_user)):
+    """PDF-Seite p als Bild. X-Page-Count nennt die Seitenzahl des PDFs."""
+    with c.db.connect() as conn:
+        _, dek = _load(c, user, conn, doc_id)
+        page = conn.execute(
+            "SELECT mime FROM document_pages WHERE document_id=? AND page_no=?", (doc_id, page_no)
+        ).fetchone()
+    if page is None or page["mime"] != "application/pdf":
+        raise HTTPException(404, "Nicht gefunden")
+    data = c.files.read_page(doc_id, page_no, dek)
+    count = ocr.pdf_page_count(data)
+    if p > count:
+        raise HTTPException(404, "Nicht gefunden")
+    img = ocr.render_pdf_page(data, p)
+    if img is None:
+        raise HTTPException(500, "Seite konnte nicht dargestellt werden")
+    return Response(img, media_type="image/jpeg",
+                    headers={"Cache-Control": "private, max-age=3600", "X-Page-Count": str(count)})
 
 
 @router.get("/{doc_id}/export.pdf")
