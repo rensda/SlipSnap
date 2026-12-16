@@ -450,7 +450,7 @@ function drawList() {
       <div class="grow"><div class="row-between"><span class="title ellipsis">${esc(docTitle(d))}</span><span class="amount">${fmtAmount(d.meta.amount, d.meta.currency)}</span></div>
       <div class="meta">${d.visibility === "private" ? icon("lock") : icon("people")}<span>${esc(fmtDate(docDate(d)))}</span>
       ${d.category ? `${dot(d.category.color)}<span class="ellipsis">${esc(d.category.name)}</span>` : ""}
-      ${d.category ? "" : `<span class="pill">${esc(d.meta.doc_type)}</span>`}${d.ocr_status === "pending" ? '<span class="pill working">Text wird erkannt…</span>' : ""}${d.is_owner ? "" : `<span>· ${esc(d.owner.name)}</span>`}</div></div>
+      ${d.category ? "" : `<span class="pill">${esc(d.meta.doc_type)}</span>`}${d.ocr_status === "pending" ? '<span class="pill working">Text wird erkannt…</span>' : ""}${d.duplicates && d.duplicates.length ? '<span class="pill warn">Duplikat?</span>' : ""}${d.is_owner ? "" : `<span>· ${esc(d.owner.name)}</span>`}</div></div>
       ${icon("chev", "chev")}</a>`).join("")}</div>`).join("");
   paintDots(list);
 }
@@ -632,7 +632,10 @@ async function viewDoc(id) {
       <div class="title-inline ellipsis">${esc(docTitle(d))}</div><button class="navbtn right" id="save">Sichern</button></div></div>
     <main class="doc-main"><div class="doc-split"><div class="doc-preview"><div class="pages ${d.pages.length > 1 ? "multi" : ""}" id="pages">${d.pages.map(() => '<div class="page"><span class="spinner"></span></div>').join("")}</div>
     ${d.pages.length > 1 ? `<div class="section-foot">${d.pages.length} Seiten – seitlich wischen</div>` : ""}</div>
-    <div class="doc-side"><div class="section-title">Details</div><div class="group">
+    <div class="doc-side">${d.duplicates && d.duplicates.length ? `<div class="section-title">Mögliches Duplikat</div><div class="group">${d.duplicates.map((x) => `
+      <a class="cell indent" href="#/dokument/${esc(x.id)}"><span class="badge-ico bg-orange">${icon("doc")}</span><div class="grow"><div class="ellipsis">${esc(x.title || "Dokument")}</div><div class="sub">${esc(fmtDate(x.date))}</div></div>${icon("chev", "chev")}</a>`).join("")}</div>
+      <div class="section-foot">Gleiche Datei oder gleicher Händler, Datum und Betrag. Ist es doppelt erfasst, lösche eines der beiden.</div>` : ""}
+    <div class="section-title">Details</div><div class="group">
       <div class="cell"><label for="t">Titel</label><input id="t" value="${esc(d.meta.title)}" placeholder="${esc(d.meta.doc_type)}"></div>
       <div class="cell"><label for="ty">Art</label><select id="ty">${typeOptions(types, d.meta.doc_type)}</select></div>
       <div class="cell"><label for="ca">Kategorie</label><select id="ca">${categoryOptions(d.meta.category_id)}</select></div>
@@ -794,7 +797,7 @@ async function viewCapture() {
     fd.append("category_id", $("#ca").value);
     const d = await api("/api/docs", { method: "POST", form: fd });
     state.capture = [];
-    toast("Gesichert");
+    toast(d.duplicates && d.duplicates.length ? "Gesichert – diesen Beleg gibt es vermutlich schon" : "Gesichert");
     location.hash = `#/dokument/${d.id}`;
   });
 }

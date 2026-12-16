@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import os
@@ -172,16 +173,53 @@ class Filters:
         return True
 
 
-def _filtered(c: AppContext, user: CurrentUser, conn, f: Filters) -> list[tuple]:
-    out = [(row, dek, doc) for row, dek, doc in _visible(c, user, conn) if f.match(row, dek, doc)]
+def _filtered(c: AppContext, user: CurrentUser, conn, f: Filters, everything: list | None = None) -> list[tuple]:
+    src = everything if everything is not None else _visible(c, user, conn)
+    out = [(row, dek, doc) for row, dek, doc in src if f.match(row, dek, doc)]
     out.sort(key=lambda t: (doc_day(t[2]), t[2]["created_at"]), reverse=True)
     return out
+
+
+def _same_receipt_key(doc: dict):
+    """Gleicher Händler/Titel, Datum und Betrag → vermutlich derselbe Beleg."""
+    m = doc["meta"]
+    title = re.sub(r"\s+", " ", (m.get("title") or "")).strip().lower()
+    if not (title and m.get("doc_date") and m.get("amount")):
+        return None
+    return (title, m["doc_date"], m["amount"])
+
+
+def _dup_map(docs: list[dict]) -> dict[str, list[str]]:
+    """Dokument-ID → IDs möglicher Duplikate (gleiche Datei oder gleicher Beleg)."""
+    groups: dict = {}
+    for d in docs:
+        for h in d["meta"].get("hashes") or []:
+            groups.setdefault(("h", h), set()).add(d["id"])
+        k = _same_receipt_key(d)
+        if k:
+            groups.setdefault(("k",) + k, set()).add(d["id"])
+    out: dict[str, set] = {}
+    for ids in groups.values():
+        if len(ids) > 1:
+            for i in ids:
+                out.setdefault(i, set()).update(ids - {i})
+    return {i: sorted(v) for i, v in out.items()}
+
+
+def _dup_refs(doc: dict, others: list[dict]) -> list[dict]:
+    ids = set(_dup_map(others + [doc]).get(doc["id"], []))
+    return [{"id": d["id"], "title": d["meta"].get("title") or d["meta"].get("doc_type"), "date": doc_day(d)}
+            for d in others if d["id"] in ids]
 
 
 @router.get("")
 def list_docs(f: Filters = Depends(), c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     with c.db.connect() as conn:
-        out = [doc for _, _, doc in _filtered(c, user, conn, f)]
+        everything = list(_visible(c, user, conn))
+        dups = _dup_map([d for _, _, d in everything])
+        out = [doc for _, _, doc in _filtered(c, user, conn, f, everything)]
+    for d in out:
+        d["duplicates"] = dups.get(d["id"], [])
     return {"documents": out, "summary": {"count": len(out), "total": _total(out)}}
 
 
@@ -314,51 +352,74 @@ async def create_doc(
     if not files or len(files) > MAX_PAGES:
         raise HTTPException(400, f"Bitte 1 bis {MAX_PAGES} Dateien auswählen")
     limit = c.settings.max_upload_mb * 1024 * 1024
-    pages = []
+    raw = []
     for f in files:
         data = await f.read(limit + 1)
         if len(data) > limit:
             raise HTTPException(413, f"Datei zu groß (max. {c.settings.max_upload_mb} MB)")
-        try:
-            pages.append((normalize_upload(data, f.content_type or ""), f.filename or ""))
-        except UnsupportedFile as exc:
-            raise HTTPException(415, str(exc)) from exc
+        raw.append((data, f.content_type or "", f.filename or ""))
+    pages = prepare_pages(raw)
 
     if doc_type.strip():
         with c.db.connect() as conn:
             doc_type = dt.key_for(conn, doc_type)
     meta = _clean_meta({"title": title, "doc_type": doc_type, "doc_date": doc_date, "notes": notes,
                         "category_id": category_id or None, "tags": tags.split(",")})
-    if not category_id.strip():
+    wrap_key = c.family_key if visibility == "shared" else user.key
+    doc_id, dek = store_document(c, user.id, visibility, wrap_key, pages, meta,
+                                 auto_type=not doc_type.strip(), auto_category=not category_id.strip())
+    with c.db.connect() as conn:
+        row = conn.execute("SELECT * FROM documents WHERE id=?", (doc_id,)).fetchone()
+        result = _serialize(conn, row, dek, user)
+        others = [d for r, _, d in _visible(c, user, conn) if r["id"] != doc_id]
+    result["duplicates"] = _dup_refs(result, others)
+    return result
+
+
+def prepare_pages(raw: list[tuple[bytes, str, str]]) -> list:
+    """(Daten, MIME, Dateiname) → normalisierte Seiten mit Prüfsumme des Originals."""
+    pages = []
+    for data, mime, name in raw:
+        try:
+            pages.append((normalize_upload(data, mime), name, hashlib.sha256(data).hexdigest()))
+        except UnsupportedFile as exc:
+            raise HTTPException(415, str(exc)) from exc
+    return pages
+
+
+def store_document(c: AppContext, owner_id: int, visibility: str, wrap_key: bytes, pages: list, meta: dict,
+                   auto_type: bool = True, auto_category: bool = True) -> tuple[str, bytes]:
+    """Speichert ein neues Dokument verschlüsselt und stellt es in die Texterkennung."""
+    if not pages or len(pages) > MAX_PAGES:
+        raise HTTPException(400, f"Bitte 1 bis {MAX_PAGES} Dateien auswählen")
+    if auto_category:
         meta["category_auto"] = True  # Kategorie wird nach der Texterkennung vorgeschlagen
-    if not doc_type.strip():
+    if auto_type:
         meta["doc_type_auto"] = True  # Art wird nach der Texterkennung vorgeschlagen
-    meta["original_names"] = [name[:200] for _, name in pages]
+    meta["original_names"] = [name[:200] for _, name, _ in pages]
+    meta["hashes"] = [h for _, _, h in pages]
     doc_id = secrets.token_hex(16)
     dek = crypto.random_key()
-    wrap_key = c.family_key if visibility == "shared" else user.key
 
-    for i, ((content, _mime, thumb), _name) in enumerate(pages, start=1):
+    for i, ((content, _mime, thumb), _name, _h) in enumerate(pages, start=1):
         c.files.write_page(doc_id, i, dek, content, thumb)
     try:
         with c.db.transaction() as conn:
             conn.execute(
                 "INSERT INTO documents(id, owner_id, visibility, wrapped_key, meta) VALUES (?,?,?,?,?)",
-                (doc_id, user.id, visibility, crypto.encrypt(wrap_key, dek, _aad(doc_id, "key")),
+                (doc_id, owner_id, visibility, crypto.encrypt(wrap_key, dek, _aad(doc_id, "key")),
                  crypto.encrypt(dek, json.dumps(meta).encode(), _aad(doc_id, "meta"))),
             )
-            for i, ((content, mime, thumb), _name) in enumerate(pages, start=1):
+            for i, ((content, mime, thumb), _name, _h) in enumerate(pages, start=1):
                 conn.execute(
                     "INSERT INTO document_pages(document_id, page_no, mime, size, has_thumb) VALUES (?,?,?,?,?)",
                     (doc_id, i, mime, len(content), int(thumb is not None)),
                 )
-            row = conn.execute("SELECT * FROM documents WHERE id=?", (doc_id,)).fetchone()
-            result = _serialize(conn, row, dek, user)
     except BaseException:
         c.files.delete_document(doc_id)
         raise
     c.ocr.enqueue(doc_id, dek)
-    return result
+    return doc_id, dek
 
 
 def _clean_meta(m: dict) -> dict:
@@ -402,7 +463,10 @@ def _clean_meta(m: dict) -> dict:
 def get_doc(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     with c.db.connect() as conn:
         row, dek = _load(c, user, conn, doc_id)
-        return _serialize(conn, row, dek, user, with_text=True)
+        doc = _serialize(conn, row, dek, user, with_text=True)
+        others = [d for r, _, d in _visible(c, user, conn) if r["id"] != doc_id]
+    doc["duplicates"] = _dup_refs(doc, others)
+    return doc
 
 
 @router.get("/{doc_id}/pages/{page_no}")
