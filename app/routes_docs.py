@@ -22,7 +22,7 @@ from starlette.background import BackgroundTask
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from . import crypto, export, ocr
-from . import audit
+from . import audit, smart_search
 from . import trash as trash_mod
 from . import routes_doc_types as dt
 from .context import AppContext
@@ -153,7 +153,8 @@ class Filters:
         visibility: Literal["private", "shared"] | None = None,
         owner: int | None = None,
     ):
-        self.terms = [t for t in q.lower().split() if t][:10]
+        self.query = smart_search.parse(q)
+        self.terms = self.query.terms
         self.year, self.month, self.category = year, month, category
         self.doc_type, self.tag, self.visibility = doc_type, tag, visibility
         self.owner = owner
@@ -163,6 +164,8 @@ class Filters:
         if self.year and int(day[:4]) != self.year:
             return False
         if self.month and int(day[5:7]) != self.month:
+            return False
+        if self.query.smart and not self.query.match(day, doc["meta"].get("amount")):
             return False
         if self.category is not None and self.category != "":
             cid = (doc.get("category") or {}).get("id")
@@ -231,7 +234,8 @@ def list_docs(f: Filters = Depends(), c: AppContext = Depends(ctx), user: Curren
         out = [doc for _, _, doc in _filtered(c, user, conn, f, everything)]
     for d in out:
         d["duplicates"] = dups.get(d["id"], [])
-    return {"documents": out, "summary": {"count": len(out), "total": _total(out)}}
+    return {"documents": out, "summary": {"count": len(out), "total": _total(out)},
+            "query": {"labels": f.query.labels} if f.query.smart else None}
 
 
 def _export_name(doc: dict) -> str:
