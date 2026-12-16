@@ -7,7 +7,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import routes_admin, routes_auth, routes_docs
+from . import routes_admin, routes_auth, routes_categories, routes_docs
 from .config import Settings, load_settings
 from .context import AppContext
 
@@ -42,6 +42,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(routes_auth.router)
     app.include_router(routes_admin.router)
+    app.include_router(routes_categories.router)
     app.include_router(routes_docs.router)
 
     @app.get("/healthz", include_in_schema=False)

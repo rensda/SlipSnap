@@ -160,3 +160,26 @@ def extract(text: str) -> dict:
         "currency": "EUR" if amount is not None else None,
         "doc_type": guess_type(text),
     }
+
+
+MERCHANT_CATEGORY = {
+    "Lebensmittel": ["BILLA PLUS", "BILLA", "SPAR", "EUROSPAR", "INTERSPAR", "HOFER", "LIDL", "PENNY", "MPREIS",
+                     "UNIMARKT", "ALDI", "REWE", "EDEKA", "NETTO", "KAUFLAND"],
+    "Drogerie": ["dm", "BIPA", "MÜLLER"],
+    "Wohnen": ["IKEA", "XXXLUTZ", "MÖBELIX", "KIKA", "LEINER"],
+    "Haushalt": ["OBI", "BAUHAUS", "HORNBACH", "LAGERHAUS"],
+    "Elektronik": ["MEDIAMARKT", "MEDIA MARKT", "SATURN"],
+    "Kleidung": ["H&M", "ZARA", "C&A", "DEICHMANN"],
+    "Freizeit & Essen": ["LIBRO", "THALIA", "HERVIS", "INTERSPORT", "DECATHLON", "MCDONALD'S", "BURGER KING", "STARBUCKS"],
+    "Auto & Mobilität": ["SHELL", "OMV", "BP", "ENI", "JET", "TURMÖL", "AVIA", "ÖBB"],
+    "Gesundheit": ["APOTHEKE"],
+    "Energie & Telefon": ["A1", "MAGENTA", "DREI", "WIEN ENERGIE", "EVN", "VERBUND"],
+}
+_MERCHANT_TO_CATEGORY = {m.upper(): cat for cat, ms in MERCHANT_CATEGORY.items() for m in ms}
+TYPE_CATEGORY = {"Versicherung": "Versicherung", "Behörde": "Steuer & Behörden", "Gesundheit": "Gesundheit"}
+
+
+def guess_category(merchant: str | None, doc_type: str | None) -> str | None:
+    if merchant and merchant.upper() in _MERCHANT_TO_CATEGORY:
+        return _MERCHANT_TO_CATEGORY[merchant.upper()]
+    return TYPE_CATEGORY.get(doc_type or "")
