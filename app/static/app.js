@@ -296,12 +296,14 @@ async function route() {
   if (hash === "/" || hash === "") return viewDocs();
   if (hash.startsWith("/dokument/")) return viewDoc(hash.split("/")[2]);
   if (hash === "/erfassen") return viewCapture();
+  if (hash === "/geteilt") return takeShared();
   if (hash === "/uebersicht") return viewOverview();
   if (hash === "/kategorien") return viewCategories();
   if (hash === "/arten") return viewDocTypes();
   if (hash === "/einstellungen") return viewSettings();
   if (hash === "/benutzer") return viewUsers();
   if (hash === "/passkeys") return viewPasskeys();
+  if (hash === "/teilen") return viewShareSetup();
   if (hash.split("?")[0] === "/backup" && state.user.is_admin) return viewBackup(new URLSearchParams(hash.split("?")[1] || ""));
   app.innerHTML = ""; location.hash = "#/";
 }
@@ -753,8 +755,30 @@ function typeOptions(types, current) {
 }
 
 // ---------------------------------------------------------------- Erfassen
+// Über das Teilen-Menü (Android) empfangene Dateien vom Service Worker übernehmen
+async function takeShared() {
+  await loadShared();
+  location.replace("#/erfassen");
+}
+
+async function loadShared() {
+  if (!window.caches) return;
+  try {
+    if (await caches.has("slipsnap-share")) {
+      const cache = await caches.open("slipsnap-share");
+      for (const req of await cache.keys()) {
+        const res = await cache.match(req);
+        const blob = await res.blob();
+        state.capture.push(new File([blob], decodeURIComponent(res.headers.get("X-Name") || "datei"), { type: blob.type }));
+      }
+      await caches.delete("slipsnap-share");
+    }
+  } catch (e) { toast("Geteilte Dateien konnten nicht übernommen werden"); }
+}
+
 async function viewCapture() {
   setTabs("capture");
+  await loadShared(); // z. B. wenn vor dem Teilen erst angemeldet werden musste
   const types = await loadTypes();
   await loadCategories();
   render(`<div class="navbar large"><h1>Erfassen</h1></div><main>
@@ -831,6 +855,8 @@ function viewSettings() {
       <button class="cell indent" id="rc"><span class="badge-ico bg-green">${icon("shield")}</span><span class="grow">Neuer Wiederherstellungsschlüssel</span>${icon("chev", "chev")}</button>
       <button class="cell indent" id="pp"><span class="badge-ico bg-indigo">${icon("lock")}</span><span class="grow">Passphrase festlegen</span>${icon("chev", "chev")}</button>
     </div>
+    <div class="section-title">Erfassen</div><div class="group">
+      <a class="cell indent" href="#/teilen"><span class="badge-ico bg-green">${icon("share")}</span><span class="grow">Vom iPhone teilen</span>${icon("chev", "chev")}</a></div>
     <div class="section-title">Ordnung</div><div class="group">
       <a class="cell indent" href="#/kategorien"><span class="badge-ico bg-orange">${icon("folderTag")}</span><span class="grow">Kategorien</span>${icon("chev", "chev")}</a>
       <a class="cell indent" href="#/arten"><span class="badge-ico bg-indigo">${icon("doc")}</span><span class="grow">Arten</span>${icon("chev", "chev")}</a></div>
@@ -844,6 +870,42 @@ function viewSettings() {
     (el, close) => { $("#go", el).onclick = async () => { try { const r = await api("/api/recovery-code", { method: "POST" }); close(); await showRecoveryCode(r.recovery_code); } catch (e) { toast(e.message); } }; });
   $("#pp").onclick = async () => { const p = await askPassphrase(); if (p) { try { await api("/api/passphrase", { method: "POST", json: { passphrase: p } }); toast("Passphrase gespeichert"); } catch (e) { toast(e.message); } } };
   $("#lo").onclick = async () => { await api("/api/logout", { method: "POST" }); state.user = null; state.docs = null; location.hash = "#/"; route(); };
+}
+
+// ---------------------------------------------------------------- Teilen vom iPhone (Kurzbefehl)
+async function viewShareSetup(token = null) {
+  setTabs("settings");
+  const st = await api("/api/upload-token");
+  const url = `${location.origin}/api/inbox`;
+  const step = (n, html) => `<div class="cell"><span class="badge-ico bg-gray step">${n}</span><div class="grow">${html}</div></div>`;
+  render(`<div class="navbar"><div class="row"><a class="navbtn" href="#/einstellungen">${icon("back")} Einstellungen</a><div class="title-inline">Vom iPhone teilen</div><span class="navbtn"></span></div></div><main>
+    <p class="section-foot">Am iPhone kann eine Web-App nicht direkt im Teilen-Menü erscheinen. Mit einem Kurzbefehl schickst du Fotos und PDFs (z.&nbsp;B. aus Mail oder der Banking-App) trotzdem mit einem Tipp an SlipSnap. Unter Android erscheint SlipSnap direkt im Teilen-Menü.</p>
+    <div class="section-title">Dein Upload-Schlüssel</div><div class="group">
+      ${token ? `<div class="cell"><div class="grow"><div class="code small" id="tok">${esc(token)}</div><div class="sub">Nur jetzt sichtbar. Kopiere ihn in den Kurzbefehl.</div></div></div>
+        <button class="cell action" id="cpt">Schlüssel kopieren</button>`
+        : `<div class="cell"><span class="grow">${st.exists ? "Vorhanden" : "Noch keiner"}</span>${st.exists ? `<span class="value">seit ${esc(fmtDate(st.created_at))}</span>` : ""}</div>`}
+      <button class="cell action" id="new">${st.exists ? "Neuen Schlüssel erzeugen" : "Schlüssel erzeugen"}</button>
+      ${st.exists && !token ? '<button class="cell destructive" id="del">Schlüssel löschen</button>' : ""}</div>
+    <div class="section-foot">Wer den Schlüssel hat, kann Dokumente in deinem Namen hochladen, aber keine ansehen. Ein neuer Schlüssel macht den alten ungültig.</div>
+    <div class="section-title">Kurzbefehl einrichten (einmalig)</div><div class="group">
+      ${step(1, "App <b>Kurzbefehle</b> öffnen → <b>+</b> (neuer Kurzbefehl).")}
+      ${step(2, "Unten auf <b>ⓘ</b> → <b>Im Share-Sheet anzeigen</b> einschalten. Oben bei „Empfängt“: <b>Bilder</b>, <b>PDFs</b> und <b>Dateien</b>.")}
+      ${step(3, `Aktion <b>Inhalte von URL abrufen</b> hinzufügen. URL:<div class="code small sel">${esc(url)}</div>Für „Nur für mich“ statt „Für alle“ an die URL <b>?visibility=private</b> anhängen.`)}
+      ${step(4, "Bei der Aktion auf <b>▸</b>: Methode <b>POST</b>. Header hinzufügen: Schlüssel <b>Authorization</b>, Wert <b>Bearer </b> + dein Upload-Schlüssel (mit Leerzeichen dazwischen).")}
+      ${step(5, "Haupttext anfordern: <b>Formular</b>. Neues Feld vom Typ <b>Datei</b>, Schlüssel <b>files</b>, Wert <b>Kurzbefehleingabe</b>.")}
+      ${step(6, "Optional: Aktion <b>Mitteilung anzeigen</b> mit „In SlipSnap gesichert“. Kurzbefehl z.&nbsp;B. „An SlipSnap“ nennen.")}
+    </div>
+    <div class="section-foot">Danach im Teilen-Menü einer Datei „An SlipSnap“ wählen. Funktioniert im Heimnetz. Die Texterkennung läuft wie beim Erfassen automatisch.</div>
+    <div class="stack-gap"><p></p><button class="btn secondary" id="cpu">URL kopieren</button></div></main>`);
+  const copy = async (text) => { try { await navigator.clipboard.writeText(text); toast("Kopiert"); } catch { toast("Kopieren nicht möglich"); } };
+  $("#cpu").onclick = () => copy(url);
+  const cpt = $("#cpt"); if (cpt) cpt.onclick = () => copy(token);
+  $("#new").onclick = (e) => busy(e.currentTarget, async () => { const r = await api("/api/upload-token", { method: "POST" }); viewShareSetup(r.token); });
+  const del = $("#del");
+  if (del) del.onclick = async () => {
+    if (del.dataset.confirm !== "1") { del.dataset.confirm = "1"; del.textContent = "Wirklich löschen?"; return; }
+    try { await api("/api/upload-token", { method: "DELETE" }); viewShareSetup(); } catch (e) { toast(e.message); }
+  };
 }
 
 async function viewPasskeys() {

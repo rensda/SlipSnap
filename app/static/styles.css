@@ -270,3 +270,7 @@ a.btn { text-decoration: none; }
   body[data-tab="overview"] { --content: 900px; }
 }
 @media (min-width: 1000px) and (max-height: 700px) { .doc-preview { position: static; } }
+
+.code.small { font-size: 13px; letter-spacing: 0; word-break: break-all; text-align: left; padding: 6px 0; }
+.code.sel { user-select: all; -webkit-user-select: all; }
+.badge-ico.step { font-size: 13px; font-weight: 600; color: #fff; }

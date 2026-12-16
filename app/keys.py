@@ -20,9 +20,11 @@ def add_wrap(conn, user_id: int, user_key: bytes, kind: str, secret, credential_
         wk = crypto.wrap_key_from_passphrase(secret, salt)
     elif kind == "recovery":
         wk = crypto.wrap_key_from_recovery(secret, salt)
+    elif kind == "upload":
+        wk = crypto.wrap_key_from_token(secret, salt)
     else:
         raise ValueError(kind)
-    if kind in ("passphrase", "recovery"):
+    if kind in ("passphrase", "recovery", "upload"):
         conn.execute("DELETE FROM key_wraps WHERE user_id = ? AND kind = ?", (user_id, kind))
     conn.execute(
         "INSERT INTO key_wraps(user_id, kind, credential_id, salt, wrapped) VALUES (?,?,?,?,?)",
@@ -45,6 +47,8 @@ def unwrap(conn, user_id: int, kind: str, secret, credential_id: bytes | None = 
             wk = crypto.wrap_key_from_prf(secret, row["salt"])
         elif kind == "passphrase":
             wk = crypto.wrap_key_from_passphrase(secret, row["salt"])
+        elif kind == "upload":
+            wk = crypto.wrap_key_from_token(secret, row["salt"])
         else:
             wk = crypto.wrap_key_from_recovery(secret, row["salt"])
         try:
