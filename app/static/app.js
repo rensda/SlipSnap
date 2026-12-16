@@ -539,12 +539,16 @@ async function viewOverview() {
       ${ov.categories.map((c) => cell(`data-c="${c.id ?? "none"}"`, `${dot(c.color)}<span class="grow">${esc(c.name)}</span>`, c.count, c.total)).join("")}</div>
     <div class="section-title">Dokumentart</div><div class="group">
       ${ov.types.map((t) => cell(`data-t="${esc(t.name)}"`, `<span class="grow">${esc(t.name)}</span>`, t.count, t.total)).join("")}</div>
+    ${ov.products && ov.products.length ? `<div class="section-title">Häufigste Produkte</div><div class="group">
+      ${ov.products.map((p) => `<button class="cell" data-p="${esc(p.name)}"><div class="grow"><div class="ellipsis">${esc(p.name)}</div><div class="sub">${p.count}× gekauft${p.last_price ? ` · zuletzt ${fmtAmount(p.last_price, "EUR")}` : ""}</div></div><span class="value">${fmtAmount(p.total, "EUR")}</span>${icon("chev", "chev")}</button>`).join("")}</div>
+      <div class="section-foot">Aus den Einzelposten der Kassenbons. Tippen zeigt alle Belege mit diesem Produkt.</div>` : ""}
     ${ov.tags.length ? `<div class="section-title">Schlagwörter</div><div class="chips wrap">${ov.tags.map((t) => `<button class="chip" data-g="${esc(t.name)}">#${esc(t.name)} <span class="sub">${t.count}</span></button>`).join("")}</div>` : ""}`;
   paintDots($("#ov"));
   $$("[data-y]").forEach((b) => (b.onclick = () => go({ year: b.dataset.y, month: b.dataset.m || "" })));
   $$("[data-c]").forEach((b) => (b.onclick = () => go({ category: b.dataset.c })));
   $$("[data-t]").forEach((b) => (b.onclick = () => go({ doc_type: b.dataset.t })));
   $$("[data-g]").forEach((b) => (b.onclick = () => go({ tag: b.dataset.g })));
+  $$("[data-p]").forEach((b) => (b.onclick = () => { go({}); state.query = b.dataset.p; }));
   $$("#ov [data-o]").forEach((b) => (b.onclick = () => { state.ovOwner = b.dataset.o; viewOverview(); }));
 }
 
@@ -649,6 +653,7 @@ async function viewDoc(id) {
       <div class="cell stack"><label for="n" class="sub">Notizen</label><textarea id="n" placeholder="Optional">${esc(d.meta.notes)}</textarea></div>
     </div>
     ${suggestionsHtml(d)}
+    ${itemsHtml(d.meta.items)}
     ${rksvHtml(d.meta.rksv)}
     <div class="section-title">Erkannter Text</div><div class="group">
       ${d.ocr_status === "pending" ? '<div class="cell sub"><span class="spinner dark"></span> Text wird erkannt…</div>'
@@ -750,6 +755,15 @@ function suggestionsHtml(d) {
   return `<div class="section-title">Erkannt</div><div class="group">${rows.map(([f, label, v, , shown]) => `
     <div class="cell"><span class="grow"><span class="sub">${label}</span><br>${esc(shown)}</span>
     <button class="navbtn right" data-apply="${f}" data-value="${esc(v)}">Übernehmen</button></div>`).join("")}</div>`;
+}
+
+// Einzelposten des Kassenbons
+function itemsHtml(items) {
+  if (!items || !items.length) return "";
+  const qty = (q) => q && q !== 1 ? `${Number(q).toLocaleString("de-AT", { maximumFractionDigits: 3 })} × ` : "";
+  return `<div class="section-title">Einzelposten (${items.length})</div><div class="group">
+    <details class="cell stack"><summary>Artikel anzeigen</summary>${items.map((it) => `
+      <div class="row-between item-row"><span class="ellipsis">${qty(it.qty)}${esc(it.name)}</span><span class="value">${fmtAmount(it.price, "EUR")}</span></div>`).join("")}</details></div>`;
 }
 
 // QR-Code der Registrierkasse (RKSV): exakte Werte vom Beleg

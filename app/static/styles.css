@@ -274,3 +274,4 @@ a.btn { text-decoration: none; }
 .code.small { font-size: 13px; letter-spacing: 0; word-break: break-all; text-align: left; padding: 6px 0; }
 .code.sel { user-select: all; -webkit-user-select: all; }
 .badge-ico.step { font-size: 13px; font-weight: 600; color: #fff; }
+.item-row { padding: 4px 0; font-size: 15px; }
