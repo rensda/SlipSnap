@@ -20,6 +20,9 @@ Belege und Dokumente mit dem Handy erfassen und verschlüsselt archivieren – e
 * **Wiederherstellungsschlüssel:** Jeder Benutzer erhält bei der Registrierung einen. Ohne ihn sind private Dokumente bei Verlust aller Passkeys nicht mehr lesbar.
 * **Geräte ohne PRF-Unterstützung:** Dann wird beim Einrichten eine Passphrase festgelegt (Argon2id).
 * Bilder werden beim Speichern gedreht und von Metadaten (z. B. GPS) befreit.
+* **Ohne root:** Der Server gibt beim Start die root-Rechte ab und läuft als `99:100` (nobody:users, wie bei Unraid üblich). `/data` und `/keys` werden dafür beim Start diesem Benutzer zugeordnet. Andere IDs über `SLIPSNAP_UID`/`SLIPSNAP_GID`.
+* **Uploads:** Bilder über 120 Megapixel werden abgelehnt (Schutz vor „Dekompressionsbomben“), PDF-Seiten werden für die Texterkennung auf max. 3600 Pixel begrenzt.
+* **Prüfung bei jedem Build:** `pip-audit` (Python-Pakete) und Trivy (Betriebssystem-Pakete im Image); bei bekannten, behebbaren Lücken der Stufe HIGH/CRITICAL schlägt der Build fehl und es wird kein Image veröffentlicht.
 
 ## Installation auf Unraid
 

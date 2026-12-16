@@ -85,3 +85,22 @@ def test_multi_page_document(admin):
 def test_requires_login(app):
     from conftest import new_client
     assert new_client(app).get("/api/docs").status_code == 401
+
+
+def test_pdf_page_render(admin):
+    import io as _io
+
+    from PIL import Image as _Img
+    buf = _io.BytesIO()
+    _Img.new("RGB", (600, 800), "white").save(buf, "PDF", save_all=True,
+                                              append_images=[_Img.new("RGB", (600, 800), "gray")])
+    r = admin.client.post("/api/docs", data={"visibility": "private"},
+                          files=[("files", ("scan.pdf", buf.getvalue(), "application/pdf"))])
+    assert r.status_code == 200, r.text
+    doc_id = r.json()["id"]
+    r = admin.client.get(f"/api/docs/{doc_id}/pages/1/render?p=2")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+    assert r.headers["x-page-count"] == "2" and r.content[:2] == b"\xff\xd8"
+    assert admin.client.get(f"/api/docs/{doc_id}/pages/1/render?p=3").status_code == 404
+    img = admin.upload("private").json()
+    assert admin.client.get(f"/api/docs/{img['id']}/pages/1/render").status_code == 404

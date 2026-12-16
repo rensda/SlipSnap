@@ -83,7 +83,7 @@ def pdf_text(data: bytes) -> str:
             return text
         if not shutil.which("pdftoppm"):
             return text
-        subprocess.run(["pdftoppm", "-r", "300", "-gray", "-png", "-l", str(MAX_PDF_PAGES), str(pdf), str(Path(tmp) / "p")],
+        subprocess.run(["pdftoppm", "-r", "300", "-scale-to", "3600", "-gray", "-png", "-l", str(MAX_PDF_PAGES), str(pdf), str(Path(tmp) / "p")],
                        capture_output=True, timeout=TIMEOUT * 2, check=True)
         parts = [ocr_image(p.read_bytes()) for p in sorted(Path(tmp).glob("p-*.png"))]
         return "\n\f\n".join(parts)
@@ -95,7 +95,7 @@ def pdf_thumbnail(data: bytes, size=(480, 480)) -> bytes | None:
     with tempfile.TemporaryDirectory() as tmp:
         pdf = Path(tmp) / "doc.pdf"
         pdf.write_bytes(data)
-        res = subprocess.run(["pdftoppm", "-r", "60", "-png", "-f", "1", "-l", "1", "-singlefile", str(pdf), str(Path(tmp) / "t")],
+        res = subprocess.run(["pdftoppm", "-r", "60", "-scale-to", "600", "-png", "-f", "1", "-l", "1", "-singlefile", str(pdf), str(Path(tmp) / "t")],
                              capture_output=True, timeout=60)
         out = Path(tmp) / "t.png"
         if res.returncode != 0 or not out.exists():
@@ -105,6 +105,31 @@ def pdf_thumbnail(data: bytes, size=(480, 480)) -> bytes | None:
         buf = io.BytesIO()
         img.save(buf, "JPEG", quality=80)
         return buf.getvalue()
+
+
+def pdf_page_count(data: bytes) -> int:
+    from pypdf import PdfReader
+
+    try:
+        return len(PdfReader(io.BytesIO(data)).pages)
+    except Exception:
+        return 1
+
+
+def render_pdf_page(data: bytes, page: int, long_side: int = 1800) -> bytes | None:
+    """Eine PDF-Seite als JPEG – für die Anzeige (iOS Safari zeigt PDFs in iframes nicht zuverlässig an)."""
+    if not shutil.which("pdftoppm"):
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        pdf = Path(tmp) / "doc.pdf"
+        pdf.write_bytes(data)
+        res = subprocess.run(["pdftoppm", "-r", "150", "-scale-to", str(long_side), "-jpeg", "-jpegopt", "quality=85",
+                              "-f", str(page), "-l", str(page), "-singlefile", str(pdf), str(Path(tmp) / "r")],
+                             capture_output=True, timeout=60)
+        out = Path(tmp) / "r.jpg"
+        if res.returncode != 0 or not out.exists():
+            return None
+        return out.read_bytes()
 
 
 def recognize(pages: list[tuple[str, bytes]]) -> str:

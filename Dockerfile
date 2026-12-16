@@ -14,12 +14,16 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 # Texterkennung (Tesseract, Deutsch + Englisch) und PDF-Werkzeuge
 RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
  && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng poppler-utils tzdata \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# pip und setuptools werden zur Laufzeit nicht gebraucht (weniger Angriffsfläche, keine veralteten Pakete im Image)
+RUN pip install --no-cache-dir -r requirements.txt \
+ && pip uninstall -y pip setuptools wheel \
+ && rm -rf /usr/local/lib/python3.13/ensurepip/_bundled
 COPY app ./app
 
 LABEL org.opencontainers.image.title="SlipSnap" \
