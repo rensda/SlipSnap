@@ -1,0 +1,66 @@
+"""FastAPI-Anwendung."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import routes_admin, routes_auth, routes_docs
+from .config import Settings, load_settings
+from .context import AppContext
+
+STATIC = Path(__file__).parent / "static"
+UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
+
+CSP = (
+    "default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; "
+    "object-src 'none'; frame-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+)
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or load_settings()
+    app = FastAPI(title="SlipSnap", version=settings.version, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.ctx = AppContext.create(settings)
+
+    @app.middleware("http")
+    async def security(request: Request, call_next):
+        # Schutz vor Cross-Site-Anfragen: schreibende API-Aufrufe nur von der eigenen Origin
+        if request.method in UNSAFE and request.url.path.startswith("/api/"):
+            if request.headers.get("origin") != settings.origin:
+                return JSONResponse({"detail": "Ungültige Herkunft der Anfrage"}, status_code=403)
+        response = await call_next(request)
+        response.headers.setdefault("Content-Security-Policy", CSP)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+        if request.url.path.startswith("/api/") and "Cache-Control" not in response.headers:
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    app.include_router(routes_auth.router)
+    app.include_router(routes_admin.router)
+    app.include_router(routes_docs.router)
+
+    @app.get("/healthz", include_in_schema=False)
+    def healthz():
+        return {"ok": True, "version": settings.version}
+
+    @app.get("/sw.js", include_in_schema=False)
+    def service_worker():
+        return FileResponse(STATIC / "sw.js", media_type="text/javascript",
+                            headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
+
+    @app.get("/manifest.webmanifest", include_in_schema=False)
+    def manifest():
+        return FileResponse(STATIC / "manifest.webmanifest", media_type="application/manifest+json")
+
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+    @app.get("/", include_in_schema=False)
+    def index():
+        return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+
+    return app
