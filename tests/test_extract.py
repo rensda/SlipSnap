@@ -55,3 +55,14 @@ def test_invalid_dates_ignored():
 def test_total_split_over_two_lines_and_card_payment():
     assert extract.find_amount("SUMME EUR\n14,46\nDanke") == extract.Decimal("14.46")
     assert extract.find_amount("Milch\nSUMME EUR\nBankomat 14,46\n12.12.2026") == extract.Decimal("14.46")
+
+
+def test_merchant_skips_address_lines():
+    text = "Ignaz-Glaser-Strasse 2\n5020 Salzburg\nTel. 0662 123456\nBananen 1,99\nSUMME 63,83\n"
+    assert extract.find_merchant(text) != "Ignaz-Glaser-Strasse 2"
+    assert extract.find_merchant("Hauptstraße 12\n1010 Wien\nCafé Sonne\n") == "Café Sonne"
+
+
+def test_merchant_from_web_address():
+    text = "Ignaz-Glaser-Strasse 2\n5020 Salzburg\nBananen 1,99\nSUMME 63,83\nDanke! www.spar.at\n"
+    assert extract.find_merchant(text) == "SPAR"

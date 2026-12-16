@@ -21,6 +21,14 @@ KNOWN_MERCHANTS = [
     "DREI", "WIEN ENERGIE", "EVN", "VERBUND",
 ]
 
+# Adresszeilen sind kein Händlername: Straße + Hausnummer oder PLZ + Ort
+ADDRESS = re.compile(
+    r"(stra(ss|ß)e|str\.|gasse|weg|platz|allee|ring|ufer|zeile|g(ü|ue)rtel|kai|damm|chaussee)\s*\d"
+    r"|^\s*(a-|d-|at-|de-)?\d{4,5}\s+[a-zäöü]",
+    re.I,
+)
+WEB_DOMAIN = re.compile(r"(?:www\.|@|https?://)([a-z0-9äöü-]+)\.(?:at|de|com|eu|ch)\b", re.I)
+
 TOTAL_WORDS = re.compile(
     r"(zu\s*zahlen|gesamtbetrag|rechnungsbetrag|endbetrag|gesamtsumme|summe|gesamt|total|betrag|zahlbetrag|bar|karte)",
     re.I,
@@ -125,10 +133,16 @@ def find_merchant(text: str) -> str | None:
             best = (pos.start(), name)
     if best:
         return best[1] if best[1] != "dm" else "dm"
+    # Logo oft nur als Bild: dann verrät die Web- oder Mail-Adresse den Händler (z. B. www.spar.at)
+    domains = {d.lower() for d in WEB_DOMAIN.findall(text)}
+    for name in KNOWN_MERCHANTS:
+        slug = re.sub(r"[^a-z0-9]", "", name.lower().replace("ö", "oe").replace("ü", "ue").replace("ä", "ae"))
+        if len(slug) >= 3 and slug in domains:
+            return name
     for line in head:
         clean = line.strip(" *-_=|.:")
         letters = sum(ch.isalpha() for ch in clean)
-        if letters >= 3 and letters / max(len(clean), 1) > 0.6 and not re.search(
+        if letters >= 3 and letters / max(len(clean), 1) > 0.6 and not ADDRESS.search(clean) and not re.search(
             r"rechnung|beleg|kassa|bon|datum|tel|www|http|uid|filiale", clean, re.I
         ):
             return clean[:60].title() if clean.isupper() else clean[:60]
