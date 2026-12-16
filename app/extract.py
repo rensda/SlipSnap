@@ -18,7 +18,7 @@ KNOWN_MERCHANTS = [
     "LAGERHAUS", "MEDIAMARKT", "MEDIA MARKT", "SATURN", "LIBRO", "THALIA", "XXXLUTZ", "MÖBELIX", "KIKA", "LEINER",
     "H&M", "ZARA", "C&A", "DEICHMANN", "HERVIS", "INTERSPORT", "DECATHLON", "SHELL", "OMV", "BP", "ENI", "JET",
     "TURMÖL", "AVIA", "MCDONALD'S", "BURGER KING", "STARBUCKS", "AMAZON", "APOTHEKE", "ÖBB", "A1", "MAGENTA",
-    "DREI", "WIEN ENERGIE", "EVN", "VERBUND",
+    "DREI", "WIEN ENERGIE", "EVN", "VERBUND", "ASFINAG",
 ]
 
 # Adresszeilen sind kein Händlername: Straße + Hausnummer oder PLZ + Ort
@@ -30,6 +30,8 @@ ADDRESS = re.compile(
 # Eigenmarken, die eindeutig auf eine Kette hinweisen (wenn das Logo nicht lesbar ist)
 HOUSE_BRANDS = [
     (re.compile(r"\bS[- ]?BUDGET\b|\bSPAR ?(NATUR|BIO|PREMIUM|VITAL|VEGGIE|ENJOY)", re.I), "SPAR"),
+    # Firmenname der ASFINAG, wenn das Logo nur als Bild vorliegt
+    (re.compile(r"Autobahnen[- ]*\s*und\s*Schnellstra(ß|ss)en", re.I), "ASFINAG"),
 ]
 WEB_DOMAIN = re.compile(r"(?:www\.|@|https?://)(?:[a-z0-9äöü-]+\.)*?([a-z0-9äöü-]+)\.(?:at|de|com|eu|ch)\b", re.I)
 
@@ -288,7 +290,7 @@ MERCHANT_CATEGORY = {
     "Elektronik": ["MEDIAMARKT", "MEDIA MARKT", "SATURN"],
     "Kleidung": ["H&M", "ZARA", "C&A", "DEICHMANN"],
     "Freizeit & Essen": ["LIBRO", "THALIA", "HERVIS", "INTERSPORT", "DECATHLON", "MCDONALD'S", "BURGER KING", "STARBUCKS"],
-    "Auto & Mobilität": ["SHELL", "OMV", "BP", "ENI", "JET", "TURMÖL", "AVIA", "ÖBB"],
+    "Auto & Mobilität": ["SHELL", "OMV", "BP", "ENI", "JET", "TURMÖL", "AVIA", "ÖBB", "ASFINAG"],
     "Gesundheit": ["APOTHEKE"],
     "Energie & Telefon": ["A1", "MAGENTA", "DREI", "WIEN ENERGIE", "EVN", "VERBUND"],
 }

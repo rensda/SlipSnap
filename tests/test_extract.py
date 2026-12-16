@@ -159,3 +159,11 @@ def test_old_price_is_never_an_item():
     assert [(i["name"], i["price"]) for i in items] == [("PREMIUM WILDLACHS", "15.19"), ("PHILADELPHIA", "2.49")]
     assert not extract.is_item_name("alter Preis: 9,98") and extract.is_item_name("Altbier")
 
+
+
+def test_asfinag_always_recognized():
+    head = "Autobahnen- und Schnellstraßen-\nFinanzierungs-AG\nA-1030 Wien, Schnirchgasse 17\nUID: ATU 43143200\n"
+    assert extract.find_merchant(head + "Kontakt:\nASFINAG Service-Center\nwww.asfinag.at\nRechnung") == "ASFINAG"
+    assert extract.find_merchant(head + "Rechnung\nGesamt Brutto: 7,50 €") == "ASFINAG"  # ohne Domain
+    assert extract.find_merchant("AUTOBAHNEN- UND SCHNELLSTRASSEN-FINANZIERUNGS-AKTIENGESELLSCHAFT\nRechnung") == "ASFINAG"
+    assert extract.guess_category("ASFINAG", "Rechnung") == "Auto & Mobilität"
