@@ -1,6 +1,7 @@
 """Dokumente erfassen, ansehen, bearbeiten und löschen."""
 from __future__ import annotations
 
+import asyncio
 import csv
 import hashlib
 import io
@@ -14,10 +15,11 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from . import crypto, export, ocr
 from . import routes_doc_types as dt
@@ -374,6 +376,38 @@ async def create_doc(
         others = [d for r, _, d in _visible(c, user, conn) if r["id"] != doc_id]
     result["duplicates"] = _dup_refs(result, others)
     return result
+
+
+inbox_router = APIRouter()
+
+
+@inbox_router.post("/api/inbox")
+async def inbox(request: Request, visibility: Literal["private", "shared"] = "shared", c: AppContext = Depends(ctx)):
+    """Dateien vom iPhone-Kurzbefehl (Teilen-Menü). Anmeldung per persönlichem Upload-Schlüssel."""
+    from .routes_auth import user_from_upload_token
+
+    auth = request.headers.get("authorization", "")
+    found = user_from_upload_token(c, auth[7:].strip()) if auth.lower().startswith("bearer ") else None
+    if found is None:
+        await asyncio.sleep(1)
+        raise HTTPException(401, "Upload-Schlüssel ungültig")
+    user_id, user_key = found
+    limit = c.settings.max_upload_mb * 1024 * 1024
+    form = await request.form(max_files=MAX_PAGES, max_fields=20, max_part_size=limit)
+    raw = []
+    for _name, f in form.multi_items():
+        if isinstance(f, StarletteUploadFile):
+            data = await f.read(limit + 1)
+            if len(data) > limit:
+                raise HTTPException(413, f"Datei zu groß (max. {c.settings.max_upload_mb} MB)")
+            raw.append((data, f.content_type or "", f.filename or ""))
+    if not raw:
+        raise HTTPException(400, "Keine Datei erhalten")
+    pages = prepare_pages(raw)
+    meta = _clean_meta({"tags": []})
+    wrap_key = c.family_key if visibility == "shared" else user_key
+    doc_id, _ = store_document(c, user_id, visibility, wrap_key, pages, meta)
+    return {"ok": True, "id": doc_id, "message": "In SlipSnap gesichert"}
 
 
 def prepare_pages(raw: list[tuple[bytes, str, str]]) -> list:

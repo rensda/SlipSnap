@@ -384,6 +384,43 @@ def passkey_delete(cred_id: str, c: AppContext = Depends(ctx), user: CurrentUser
     return {"ok": True}
 
 
+# --- Upload-Schlüssel (Teilen vom iPhone per Kurzbefehl) ---------------------
+
+@router.get("/upload-token")
+def upload_token_status(c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
+    with c.db.connect() as conn:
+        row = conn.execute("SELECT created_at FROM key_wraps WHERE user_id=? AND kind='upload'", (user.id,)).fetchone()
+    return {"exists": row is not None, "created_at": row["created_at"] if row else None}
+
+
+@router.post("/upload-token")
+def upload_token_new(c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
+    """Neuer Upload-Schlüssel; ein vorhandener wird ungültig. Wird nur einmal angezeigt."""
+    token = f"ss1_{user.id}_{secrets.token_urlsafe(32)}"
+    with c.db.transaction() as conn:
+        keys.add_wrap(conn, user.id, user.key, "upload", token)
+    return {"token": token, "url": f"{c.settings.origin}/api/inbox"}
+
+
+@router.delete("/upload-token")
+def upload_token_delete(c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
+    with c.db.transaction() as conn:
+        conn.execute("DELETE FROM key_wraps WHERE user_id=? AND kind='upload'", (user.id,))
+    return {"ok": True}
+
+
+def user_from_upload_token(c: AppContext, token: str) -> tuple[int, bytes] | None:
+    parts = token.split("_", 2)
+    if len(parts) != 3 or parts[0] != "ss1" or not parts[1].isdigit() or len(token) > 200:
+        return None
+    user_id = int(parts[1])
+    with c.db.connect() as conn:
+        if conn.execute("SELECT 1 FROM users WHERE id=? AND status='active'", (user_id,)).fetchone() is None:
+            return None
+        user_key = keys.unwrap(conn, user_id, "upload", token)
+    return (user_id, user_key) if user_key else None
+
+
 class Passphrase(BaseModel):
     passphrase: str = Field(min_length=MIN_PASSPHRASE, max_length=500)
 

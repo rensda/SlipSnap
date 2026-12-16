@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import routes_admin, routes_auth, routes_backup, routes_categories, routes_doc_types, routes_docs
@@ -30,7 +30,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
     @app.middleware("http")
     async def security(request: Request, call_next):
         # Schutz vor Cross-Site-Anfragen: schreibende API-Aufrufe nur von der eigenen Origin
-        if request.method in UNSAFE and request.url.path.startswith("/api/"):
+        if request.method in UNSAFE and request.url.path.startswith("/api/") and request.url.path != "/api/inbox":
             if request.headers.get("origin") != settings.origin:
                 return JSONResponse({"detail": "Ungültige Herkunft der Anfrage"}, status_code=403)
         response = await call_next(request)
@@ -46,6 +46,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
     app.include_router(routes_admin.router)
     app.include_router(routes_categories.router)
     app.include_router(routes_doc_types.router)
+    app.include_router(routes_docs.inbox_router)
     app.include_router(routes_docs.router)
     app.include_router(routes_backup.router)
 
@@ -57,6 +58,11 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
     def service_worker():
         return FileResponse(STATIC / "sw.js", media_type="text/javascript",
                             headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
+
+    @app.post("/share", include_in_schema=False)
+    def share_fallback():
+        # Normalerweise fängt der Service Worker das ab; ohne ihn einfach zum Erfassen
+        return RedirectResponse("/#/erfassen", status_code=303)
 
     @app.get("/manifest.webmanifest", include_in_schema=False)
     def manifest():
