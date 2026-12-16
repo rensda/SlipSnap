@@ -395,7 +395,7 @@ function thumbHtml(d) {
 async function viewDocs() {
   setTabs("docs");
   render(`<div class="navbar large"><h1>Dokumente</h1>
-    <label class="search">${icon("search")}<input id="q" type="search" placeholder="Suchen" value="${esc(state.query)}"></label>
+    <label class="search">${icon("search")}<input id="q" type="search" placeholder="Suchen, z. B. Spar Dezember über 50 €" value="${esc(state.query)}"></label>
     <div class="segmented" id="seg"><button data-f="all">Alle</button><button data-f="private">Nur für mich</button><button data-f="shared">Für alle</button></div>
     <div class="chips" id="chips"></div></div>
     <main id="list"><div class="empty"><span class="spinner"></span></div></main>`);
@@ -425,8 +425,8 @@ async function loadDocs() {
   try {
     const params = docParams();
     const res = await api("/api/docs" + (params.toString() ? `?${params}` : ""));
-    state.docs = res.documents; state.summary = res.summary;
-  } catch (e) { toast(e.message); state.docs = []; }
+    state.docs = res.documents; state.summary = res.summary; state.smart = res.query;
+  } catch (e) { toast(e.message); state.docs = []; state.smart = null; }
   drawList();
   // Solange Texte erkannt werden, Liste gelegentlich aktualisieren
   clearTimeout(loadDocs._t);
@@ -439,9 +439,10 @@ function drawList() {
   const list = $("#list");
   if (!list) return;
   const docs = state.docs || [];
+  const smart = state.smart && state.query.trim() ? `<div class="smart-hint">${icon("search")}<span>Gesucht: ${state.smart.labels.map((l) => `<b>${esc(l)}</b>`).join(" · ")}</span></div>` : "";
   const filtered = state.query.trim() || state.filter !== "all" || Object.values(state.filters).some((v) => v !== "");
   if (!docs.length) {
-    list.innerHTML = `<div class="empty">${icon("receipt", "big")}<h2>${filtered ? "Nichts gefunden" : "Noch keine Dokumente"}</h2>
+    list.innerHTML = smart + `<div class="empty">${icon("receipt", "big")}<h2>${filtered ? "Nichts gefunden" : "Noch keine Dokumente"}</h2>
       <p>${filtered ? "Versuche einen anderen Suchbegriff oder Filter." : "Tippe auf „Erfassen“, um deinen ersten Beleg zu fotografieren."}</p></div>`;
     return;
   }
@@ -455,7 +456,7 @@ function drawList() {
   const qs = docParams().toString();
   const sum = state.summary ? `<div class="summary row-between"><span>${state.summary.count} ${state.summary.count === 1 ? "Dokument" : "Dokumente"}${Number(state.summary.total) ? ` · ${fmtAmount(state.summary.total, "EUR")}` : ""}</span>
     <a class="inline-link" href="${esc(`/api/docs/export.zip${qs ? `?${qs}` : ""}`)}" data-file>${icon("archive")} Als ZIP</a></div>` : "";
-  list.innerHTML = sum + [...groups].map(([k, items]) => `<div class="section-title">${esc(k)}</div><div class="group">${items.map((d) => `
+  list.innerHTML = smart + sum + [...groups].map(([k, items]) => `<div class="section-title">${esc(k)}</div><div class="group">${items.map((d) => `
     <a class="cell doc-cell indent" href="#/dokument/${d.id}">${thumbHtml(d)}
       <div class="grow"><div class="row-between"><span class="title ellipsis">${esc(docTitle(d))}</span><span class="amount">${fmtAmount(d.meta.amount, d.meta.currency)}</span></div>
       <div class="meta">${d.visibility === "private" ? icon("lock") : icon("people")}<span>${esc(fmtDate(docDate(d)))}</span>
