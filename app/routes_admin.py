@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from webauthn.helpers import base64url_to_bytes, bytes_to_base64url
 
 from .context import AppContext
 from .deps import CurrentUser, admin_user, ctx
@@ -119,3 +120,48 @@ def delete_user(user_id: int, c: AppContext = Depends(ctx), me: CurrentUser = De
         c.files.delete_document(doc_id)
     c.sessions.delete_user(user_id)
     return {"ok": True, "deleted_private_documents": len(private)}
+
+
+# --- Passkeys anderer Benutzer ------------------------------------------------
+# Der Admin sieht nur Name und Datum. Beim Entfernen wird auch die an diesen Passkey
+# gebundene Schlüsselhülle gelöscht (ON DELETE CASCADE). Der Benutzerschlüssel selbst
+# wird dabei nie entschlüsselt: der Admin erhält keinen Zugriff auf private Dokumente.
+
+@router.get("/{user_id}/passkeys")
+def user_passkeys(user_id: int, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+    with c.db.connect() as conn:
+        user = conn.execute("SELECT 1 FROM users WHERE id=?", (user_id,)).fetchone()
+        if user is None:
+            raise HTTPException(404, "Nicht gefunden")
+        rows = conn.execute(
+            "SELECT id, name, created_at, last_used_at FROM credentials WHERE user_id=? ORDER BY created_at",
+            (user_id,),
+        ).fetchall()
+        recovery = conn.execute(
+            "SELECT 1 FROM key_wraps WHERE user_id=? AND kind='recovery'", (user_id,)
+        ).fetchone() is not None
+    return {
+        "passkeys": [{"id": bytes_to_base64url(r["id"]), "name": r["name"], "created_at": r["created_at"],
+                      "last_used_at": r["last_used_at"]} for r in rows],
+        "has_recovery": recovery,
+    }
+
+
+@router.delete("/{user_id}/passkeys/{cred_id}")
+def user_passkey_delete(user_id: int, cred_id: str, c: AppContext = Depends(ctx),
+                        me: CurrentUser = Depends(admin_user)):
+    try:
+        raw = base64url_to_bytes(cred_id)
+    except ValueError:
+        raise HTTPException(404, "Nicht gefunden") from None
+    with c.db.transaction() as conn:
+        if not conn.execute("SELECT 1 FROM credentials WHERE id=? AND user_id=?", (raw, user_id)).fetchone():
+            raise HTTPException(404, "Nicht gefunden")
+        count = conn.execute("SELECT COUNT(*) FROM credentials WHERE user_id=?", (user_id,)).fetchone()[0]
+        if user_id == me.id and count <= 1:
+            raise HTTPException(400, "Deinen letzten Passkey kannst du nicht entfernen")
+        conn.execute("DELETE FROM credentials WHERE id=? AND user_id=?", (raw, user_id))
+        left = count - 1
+    if user_id != me.id:
+        c.sessions.delete_user(user_id)  # angemeldete Geräte des Benutzers abmelden
+    return {"ok": True, "remaining": left}

@@ -68,6 +68,7 @@ button.cell:active, a.cell:active { background: var(--fill); }
 .cell .value { color: var(--label2); }
 .cell .chev { color: var(--label3); width: 14px; height: 14px; }
 .cell.destructive { color: var(--red); justify-content: center; }
+.navbtn.destructive-text { color: var(--red); }
 .cell.action { color: var(--accent); }
 .cell input, .cell select, .cell textarea { border: 0; background: transparent; outline: none; flex: 1; min-width: 0; text-align: right; }
 .cell.stack { flex-direction: column; align-items: stretch; }
