@@ -117,3 +117,64 @@ def test_clamav_protocol_and_settings(app, admin):
     r = admin.client.post("/api/docs", data={"visibility": "shared"},
                           files=[("files", ("r.pdf", pdf_bytes("blue"), "application/pdf"))])
     assert r.status_code == 503 and "nicht erreichbar" in r.json()["detail"]
+
+
+def test_scan_switches_per_source(app, admin):
+    srv = fake_clamd()
+    port = srv.getsockname()[1]
+    try:
+        r = admin.client.post("/api/virus-scan", json={"enabled": True, "host": "127.0.0.1", "port": port,
+                                                       "scan_app": False})
+        assert r.json()["scan_app"] is False and r.json()["scan_mail"] is True and r.json()["scan_share"] is True
+        v = app.state.ctx.virus
+        assert not v.on("app") and v.on("mail") and v.on("share")
+        try:
+            v.check([(virusscan.eicar(), "application/pdf", "x")], "mail")
+            raise AssertionError("kein Fund")
+        except virusscan.Infected:
+            pass
+        v.check([(virusscan.eicar(), "application/pdf", "x")], "app")  # Schalter aus: keine Prüfung
+    finally:
+        srv.close()
+
+
+def wait_job(client):
+    import time
+    for _ in range(200):
+        job = client.get("/api/virus-scan/all").json()["job"]
+        if not job["running"]:
+            return job
+        time.sleep(0.05)
+    raise AssertionError("Prüfung endet nicht")
+
+
+def test_scan_all_existing_documents(app, family):
+    from app import routes_docs
+    admin, anna = family
+    ctx = app.state.ctx
+    # Bestand aus der Zeit ohne Virenscan: ein verseuchtes „für alle“-Dokument, ein sauberes privates
+    bad_id, _ = routes_docs.store_document(ctx, 1, "shared", ctx.family_key,
+                                           [((virusscan.eicar(), "application/pdf", None), "alt.pdf", "h1")],
+                                           {"title": "Alte Rechnung"})
+    assert admin.client.post("/api/docs", data={"visibility": "private"},
+                             files=[("files", ("p.pdf", pdf_bytes("green"), "application/pdf"))]).status_code == 200
+    assert anna.client.post("/api/docs", data={"visibility": "private"},
+                            files=[("files", ("a.pdf", pdf_bytes("blue"), "application/pdf"))]).status_code == 200
+
+    assert admin.client.post("/api/virus-scan/all").status_code == 400  # Virenscan aus
+    srv = fake_clamd()
+    port = srv.getsockname()[1]
+    try:
+        assert admin.client.post("/api/virus-scan", json={"enabled": True, "host": "127.0.0.1", "port": port}).status_code == 200
+        assert admin.client.post("/api/virus-scan/all").status_code == 200
+        job = wait_job(admin.client)
+        assert job["error"] == "" and job["total"] == 2 and job["done"] == 2 and job["pages"] == 2
+        assert [(f["id"], f["title"], f["signature"]) for f in job["found"]] == [(bad_id, "Alte Rechnung", "Eicar-Test-Signature")]
+        assert job["others_private"] == 1  # Annas privates Dokument kann nur Anna prüfen
+        # Anna prüft selbst: ihr privates + das „für alle“-Dokument
+        assert anna.client.post("/api/virus-scan/all").status_code == 200
+        job = wait_job(anna.client)
+        assert job["total"] == 2 and len(job["found"]) == 1 and job["others_private"] == 1
+    finally:
+        srv.close()
+    assert admin.client.post("/api/virus-scan/all").status_code == 503
