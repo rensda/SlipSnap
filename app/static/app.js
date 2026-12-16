@@ -299,6 +299,7 @@ async function route() {
   if (hash === "/erfassen") return viewCapture();
   if (hash === "/geteilt") return takeShared();
   if (hash === "/uebersicht") return viewOverview();
+  if (hash.split("?")[0] === "/trends") return viewTrends(new URLSearchParams(hash.split("?")[1] || ""));
   if (hash === "/kategorien") return viewCategories();
   if (hash === "/arten") return viewDocTypes();
   if (hash === "/einstellungen") return viewSettings();
@@ -530,6 +531,7 @@ async function viewOverview() {
     ${other ? `<div class="section-foot">Nur Dokumente, die ${esc(other.name)} für alle freigegeben hat. Private Dokumente anderer sind nicht sichtbar.</div>` : ""}
     ${!state.ovOwner && ov.owners.length > 1 ? `<div class="section-title">Pro Person</div><div class="group">
       ${ov.owners.map((o) => cell(`data-o="${o.id}"`, `<span class="grow">${esc(o.name)}${o.is_me ? ' <span class="sub">(ich)</span>' : ""}</span>`, o.count, o.total)).join("")}</div>` : ""}
+    <div class="group"><a class="cell indent" href="#/trends"><span class="badge-ico bg-orange">${icon("chart")}</span><span class="grow">Ausgaben-Trends</span><span class="value sub">Vorjahresvergleich</span>${icon("chev", "chev")}</a></div>
     <div class="section-title">Jahre und Monate</div>
     ${ov.years.map((y) => `<div class="group year">
       ${cell(`data-y="${y.year}"`, `<span class="grow"><b>${y.year}</b></span>`, y.count, y.total)}
@@ -550,6 +552,66 @@ async function viewOverview() {
   $$("[data-g]").forEach((b) => (b.onclick = () => go({ tag: b.dataset.g })));
   $$("[data-p]").forEach((b) => (b.onclick = () => { go({}); state.query = b.dataset.p; }));
   $$("#ov [data-o]").forEach((b) => (b.onclick = () => { state.ovOwner = b.dataset.o; viewOverview(); }));
+}
+
+// ---------------------------------------------------------------- Ausgaben-Trends
+function deltaHtml(cur, prev) {
+  const c = Number(cur), p = Number(prev);
+  if (!p) return c ? '<span class="delta">neu</span>' : "";
+  const d = Math.round(((c - p) / p) * 100);
+  return `<span class="delta ${d > 0 ? "up" : d < 0 ? "down" : ""}">${d > 0 ? "+" : ""}${d} %</span>`;
+}
+
+function monthChart(months, year) {
+  const narrow = innerWidth < 700, W = narrow ? 360 : 640, H = narrow ? 200 : 220, padL = narrow ? 34 : 44, padB = 24, padT = 10;
+  const max = Math.max(1, ...months.flatMap((m) => [Number(m.total), Number(m.prev_total)]));
+  const nice = (() => { const e = 10 ** Math.floor(Math.log10(max)); return Math.ceil(max / e / (max / e > 5 ? 2 : 1)) * e * (max / e > 5 ? 2 : 1); })();
+  const y = (v) => padT + (H - padT - padB) * (1 - v / nice);
+  const slot = (W - padL) / 12, bw = Math.max(4, slot / 2 - 4);
+  const ticks = [0, nice / 2, nice];
+  const bar = (x, v, cls) => { const top = y(v), h = H - padB - top; if (h <= 0) return "";
+    const r = Math.min(4, bw / 2, h); // abgerundet nur am Datenende, am Boden gerade
+    return `<path class="${cls}" d="M${x},${H - padB} V${top + r} Q${x},${top} ${x + r},${top} H${x + bw - r} Q${x + bw},${top} ${x + bw},${top + r} V${H - padB} Z"/>`; };
+  return `<svg class="trend-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Ausgaben pro Monat ${year} und ${year - 1}">
+    ${ticks.map((t) => `<line class="grid" x1="${padL}" x2="${W}" y1="${y(t)}" y2="${y(t)}"/><text class="axis" x="${padL - 6}" y="${y(t) + 4}" text-anchor="end">${Math.round(t).toLocaleString("de-AT")}</text>`).join("")}
+    ${months.map((m, i) => { const x = padL + i * slot + (slot - 2 * bw - 2) / 2;
+      return `${bar(x, Number(m.prev_total), "prev")}${bar(x + bw + 2, Number(m.total), "cur")}
+        <text class="axis" x="${padL + i * slot + slot / 2}" y="${H - 6}" text-anchor="middle">${MONTHS[i].slice(0, 3)}</text>
+        <rect class="hit" data-i="${i}" x="${padL + i * slot}" y="0" width="${slot}" height="${H - padB}"/>`; }).join("")}
+  </svg>`;
+}
+
+async function viewTrends(params) {
+  setTabs("overview");
+  const q = new URLSearchParams();
+  if (params.get("jahr")) q.set("year", params.get("jahr"));
+  if (state.ovOwner) q.set("owner", state.ovOwner);
+  const t = await api(`/api/docs/trends?${q}`);
+  const yrs = [...new Set([...t.years, t.year])].sort((a, b) => b - a);
+  render(`<div class="navbar"><div class="row"><a class="navbtn" href="#/uebersicht">${icon("back")} Übersicht</a><div class="title-inline">Ausgaben-Trends</div>
+      <select class="navbtn right plain" id="yr" aria-label="Jahr">${yrs.map((y) => `<option ${y === t.year ? "selected" : ""}>${y}</option>`).join("")}</select></div></div><main>
+    <div class="group"><div class="cell hero-num"><div class="grow"><div class="sub">Ausgaben ${t.year}</div><div class="big">${fmtAmount(t.summary.total, "EUR") || "0,00 €"}</div>
+      <div class="sub">${t.year - 1}: ${fmtAmount(t.summary.prev_total, "EUR") || "0,00 €"} ${deltaHtml(t.summary.total, t.summary.prev_total)}</div></div></div></div>
+    <div class="section-title">Pro Monat</div><div class="group"><div class="cell stack chart-wrap">
+      <div class="legend"><span><i class="sw cur"></i>${t.year}</span><span><i class="sw prev"></i>${t.year - 1}</span></div>
+      ${monthChart(t.months, t.year)}<div class="tip hidden" id="tip"></div></div></div>
+    <div class="section-title">Händler ${t.year}</div><div class="group">${t.merchants.length ? t.merchants.map((m) => `
+      <div class="cell"><span class="grow ellipsis">${esc(m.name)}</span><span class="value">${fmtAmount(m.total, "EUR")} ${deltaHtml(m.total, m.prev_total)}</span></div>`).join("") : '<div class="cell sub">Keine Beträge</div>'}</div>
+    <div class="section-title">Kategorien ${t.year}</div><div class="group">${t.categories.map((c) => `
+      <div class="cell">${dot(c.color)}<span class="grow ellipsis">${esc(c.name)}</span><span class="value">${fmtAmount(c.total, "EUR") || "0,00 €"} ${deltaHtml(c.total, c.prev_total)}</span></div>`).join("")}</div>
+    <div class="section-foot">Nur Dokumente mit Betrag in Euro${state.ovOwner ? " der gewählten Person" : ""}, die du sehen darfst. Prozent = Veränderung zum Vorjahr.</div></main>`);
+  paintDots();
+  $("#yr").onchange = (e) => { location.hash = `#/trends?jahr=${e.target.value}`; };
+  const tip = $("#tip"), wrap = $(".chart-wrap");
+  $$(".trend-chart .hit").forEach((h) => {
+    const show = () => { const m = t.months[+h.dataset.i];
+      tip.innerHTML = `<b>${MONTHS[+h.dataset.i]}</b><br>${t.year}: ${fmtAmount(m.total, "EUR") || "0,00 €"}<br>${t.year - 1}: ${fmtAmount(m.prev_total, "EUR") || "0,00 €"}`;
+      const r = h.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
+      tip.style.left = `${Math.min(wr.width - 150, Math.max(0, r.left - wr.left + r.width / 2 - 70))}px`;
+      tip.classList.remove("hidden"); $$(".trend-chart .hit").forEach((x) => x.classList.toggle("on", x === h)); };
+    h.addEventListener("mouseenter", show); h.addEventListener("click", show);
+  });
+  wrap.addEventListener("mouseleave", () => { tip.classList.add("hidden"); $$(".trend-chart .hit").forEach((x) => x.classList.remove("on")); });
 }
 
 // ---------------------------------------------------------------- Kategorien verwalten
