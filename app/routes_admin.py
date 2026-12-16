@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from webauthn.helpers import base64url_to_bytes, bytes_to_base64url
 
+from . import audit
 from .context import AppContext
 from .deps import CurrentUser, admin_user, ctx
 from .routes_auth import hash_token
@@ -113,7 +114,9 @@ def delete_user(user_id: int, c: AppContext = Depends(ctx), me: CurrentUser = De
         conn.execute("UPDATE documents SET owner_id=? WHERE owner_id=? AND visibility='shared'", (me.id, user_id))
         private = [r["id"] for r in conn.execute(
             "SELECT id FROM documents WHERE owner_id=? AND visibility='private'", (user_id,))]
+        name = conn.execute("SELECT display_name FROM users WHERE id=?", (user_id,)).fetchone()["display_name"]
         conn.execute("DELETE FROM users WHERE id=?", (user_id,))
+        audit.log(conn, me.id, "user_delete", None, None, None, user=name, private_docs=len(private))
         if _active_admins(conn) == 0:
             raise HTTPException(400, "Es muss mindestens einen aktiven Administrator geben")
     for doc_id in private:

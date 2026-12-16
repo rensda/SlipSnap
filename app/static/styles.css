@@ -294,3 +294,7 @@ a.btn { text-decoration: none; }
 .delta.up { color: var(--red); } .delta.down { color: var(--green); }
 .hero-num .big { font-size: 34px; font-weight: 700; letter-spacing: -.5px; margin: 2px 0; }
 select.plain { background: none; border: 0; color: var(--accent); font: inherit; text-align: right; }
+.nowrap { white-space: nowrap; }
+.cell.audit { align-items: flex-start; }
+.cell.audit .grow { line-height: 1.35; }
+.cell.audit .sub { padding-top: 2px; }
