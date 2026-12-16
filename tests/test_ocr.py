@@ -1,0 +1,102 @@
+import io
+import shutil
+
+import pytest
+from PIL import Image, ImageDraw, ImageFont
+
+from app import ocr
+
+needs_tesseract = pytest.mark.skipif(not shutil.which("tesseract"), reason="Tesseract fehlt")
+FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+
+
+def receipt_image() -> bytes:
+    img = Image.new("RGB", (900, 1500), "white")
+    d = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.truetype(FONT, 42)
+    except OSError:
+        pytest.skip("Schrift fehlt")
+    lines = ["SPAR Wien Mitte", "", "Milch           1,29", "Butter          2,99", "", "SUMME EUR       4,28", "", "Datum 14.11.2026"]
+    for i, line in enumerate(lines):
+        d.text((60, 80 + i * 90), line, fill="black", font=font)
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=95)
+    return buf.getvalue()
+
+
+@needs_tesseract
+def test_ocr_image_reads_text():
+    text = ocr.ocr_image(receipt_image())
+    assert "SPAR" in text and "4,28" in text
+
+
+@needs_tesseract
+def test_document_gets_ocr_and_fields(admin, app):
+    r = admin.client.post("/api/docs", data={"visibility": "private"},
+                          files=[("files", ("bon.jpg", receipt_image(), "image/jpeg"))])
+    assert r.status_code == 200, r.text
+    doc_id = r.json()["id"]
+    app.state.ctx.ocr.wait(120)
+    d = admin.client.get(f"/api/docs/{doc_id}").json()
+    assert d["ocr_status"] == "done"
+    assert "SPAR" in d["text"]
+    assert d["meta"]["title"] == "SPAR"
+    assert d["meta"]["amount"] == "4.28"
+    assert d["meta"]["doc_date"] == "2026-11-14"
+    assert d["meta"]["doc_type"] == "Kassenbon"
+    # Volltextsuche findet den Beleg über den erkannten Text
+    assert [x["id"] for x in admin.client.get("/api/docs", params={"q": "butter"}).json()["documents"]] == [doc_id]
+    assert admin.client.get("/api/docs", params={"q": "kaviar"}).json()["documents"] == []
+
+
+@needs_tesseract
+def test_user_values_are_not_overwritten(admin, app):
+    r = admin.client.post("/api/docs", data={"visibility": "shared", "title": "Mein Titel", "doc_date": "2026-01-02",
+                                             "doc_type": "Garantie"},
+                          files=[("files", ("bon.jpg", receipt_image(), "image/jpeg"))])
+    app.state.ctx.ocr.wait(120)
+    m = admin.client.get(f"/api/docs/{r.json()['id']}").json()["meta"]
+    assert (m["title"], m["doc_date"], m["doc_type"]) == ("Mein Titel", "2026-01-02", "Garantie")
+    assert m["extracted"]["merchant"] == "SPAR"
+
+
+@needs_tesseract
+def test_text_pdf_and_thumbnail(admin, app):
+    pdf = text_pdf("Rechnung Nr. 5 Rechnungsbetrag 99,90 EUR vom 01.12.2026")
+    r = admin.client.post("/api/docs", data={"visibility": "private"}, files=[("files", ("r.pdf", pdf, "application/pdf"))])
+    app.state.ctx.ocr.wait(120)
+    d = admin.client.get(f"/api/docs/{r.json()['id']}").json()
+    assert d["meta"]["amount"] == "99.90" and d["meta"]["doc_type"] == "Rechnung"
+    if shutil.which("pdftoppm"):
+        assert d["pages"][0]["has_thumb"] is True
+
+
+def test_private_ocr_text_is_encrypted(admin, app, settings):
+    r = admin.upload("private", notes="")
+    app.state.ctx.ocr.wait(120)
+    from app.db import is_plain_sqlite
+    assert not is_plain_sqlite(settings.db_path)
+
+
+def text_pdf(text: str) -> bytes:
+    """Minimales PDF mit eingebettetem Text (Helvetica)."""
+    stream = f"BT /F1 12 Tf 50 750 Td ({text}) Tj ET".encode()
+    objs = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for i, o in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n".encode() + o + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objs)+1}\n0000000000 65535 f \n".encode()
+    for off in offsets:
+        out += f"{off:010d} 00000 n \n".encode()
+    out += f"trailer\n<< /Size {len(objs)+1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    return bytes(out)

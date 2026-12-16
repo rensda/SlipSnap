@@ -5,7 +5,7 @@ from app.db import Database, is_plain_sqlite
 def test_database_is_encrypted_and_migrated(tmp_path):
     key = crypto.random_key()
     db = Database(tmp_path / "x.db", key, tmp_path / "b")
-    assert db.migrate() == [1]
+    assert db.migrate()[:2] == [1, 2]
     assert db.migrate() == []
     assert not is_plain_sqlite(tmp_path / "x.db")
     with db.connect() as conn:

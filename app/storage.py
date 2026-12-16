@@ -67,6 +67,10 @@ class FileStore:
         if thumb:
             self._atomic(d / f"{page_no}.thumb.bin", crypto.encrypt(dek, thumb, f"{doc_id}/{page_no}/thumb"))
 
+    def write_thumb(self, doc_id: str, page_no: int, dek: bytes, thumb: bytes) -> None:
+        d = self._dir(doc_id)
+        self._atomic(d / f"{page_no}.thumb.bin", crypto.encrypt(dek, thumb, f"{doc_id}/{page_no}/thumb"))
+
     def read_page(self, doc_id: str, page_no: int, dek: bytes, thumb: bool = False) -> bytes:
         suffix = "thumb.bin" if thumb else "bin"
         part = "thumb" if thumb else "file"
