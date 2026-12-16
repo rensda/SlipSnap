@@ -20,6 +20,7 @@ class AppContext:
     ocr: "object" = None
     settings_store: "object" = None
     backup: "object" = None
+    mail: "object" = None
 
     @classmethod
     def create(cls, settings: Settings) -> "AppContext":
@@ -43,4 +44,7 @@ class AppContext:
         from .backup_service import BackupService
 
         ctx.backup = BackupService(ctx)
+        from .mail_import import MailImporter
+
+        ctx.mail = MailImporter(ctx)
         return ctx
