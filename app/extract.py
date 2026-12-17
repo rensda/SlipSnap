@@ -208,8 +208,44 @@ MAX_ITEMS = 150
 OLD_PRICE = re.compile(r"\balt(?:er|\.)?\s*preis\b", re.I)
 
 
+# Rabatte bleiben als Einzelposten (damit die Summe stimmt), immer negativ, und zählen nie als Produkt.
+DISCOUNT = re.compile(r"rabatt|nachlass|ersparnis|erspart|gespart|ermäßigung|ermässigung|aktionsvorteil", re.I)
+# Zeilen eines Kassenbons, die nie ein Einzelposten sind: Summen, Steuer, Zahlung, Rückgeld, Bonusprogramme.
+# Gilt auch nachträglich für schon gespeicherte Belege (beim Anzeigen gefiltert).
+NOT_ITEM_ANYWHERE = re.compile(
+    r"summe|rückgeld|rueckgeld|wechselgeld|"
+    r"mehrwertsteuer|umsatzsteuer|kartenzahlung|barzahlung",
+    re.I,
+)
+NOT_ITEM_WHOLE = re.compile(  # nur als ganze Zeile, damit „Barilla“ oder „Total Gel“ Produkte bleiben
+    r"^(gesamt|total|zahlung|zahlbetrag|bezahlt|betrag|saldo|bar|netto|brutto|steuer|karte|gegeben|retour|"
+    r"punkte|bonus|eur|€)\b[\s:.,]*(?:€|eur|%|\d.*)?$",
+    re.I,
+)
+NOT_ITEM_START = re.compile(
+    r"^(zu\s*zahlen|mwst|m\.w\.st|ust\b|bankomat|kredit\s*karte|debit|visa\b|master\s*card|maestro|v\s*pay|"
+    r"apple\s*pay|google\s*pay|gutschein|trinkgeld|jö\b|joe\b)",
+    re.I,
+)
+
+
 def is_item_name(name: str) -> bool:
-    return not OLD_PRICE.search(name or "")
+    n = (name or "").strip(" .:-*")
+    return len(re.sub(r"[^A-Za-zÄÖÜäöüß]", "", n)) >= 2 and not (OLD_PRICE.search(n) or NOT_ITEM_ANYWHERE.search(n) or NOT_ITEM_WHOLE.search(n)
+                                    or NOT_ITEM_START.search(n))
+
+
+def clean_items(items: list) -> list:
+    """Nachträglich für gespeicherte Belege: Nicht-Produkte weg, Rabatte negativ."""
+    out = []
+    for it in items or []:
+        name = str(it.get("name", ""))
+        if not is_item_name(name):
+            continue
+        if DISCOUNT.search(name) and not str(it.get("price", "")).startswith("-"):
+            it = {**it, "price": f"-{it.get('price')}"}
+        out.append(it)
+    return out
 
 
 def _dec(s: str) -> Decimal:
@@ -258,7 +294,11 @@ def find_items(text: str) -> list[dict]:
         name = re.sub(r"\s+\d+(?:,\d+)?\s*[x×*]\s*\d+,\d{2}$", "", m.group(1)).strip(" .:-*")
         if len(re.sub(r"[^A-Za-zÄÖÜäöüß]", "", name)) < 2:
             continue
+        if not is_item_name(name):
+            continue
         price = _dec(m.group(2))
+        if DISCOUNT.search(name) and price > 0:
+            price = -price
         qty = qty_pending[0] if qty_pending and qty_pending[1] == price else 1
         items.append({"name": name[:80], "qty": float(qty), "price": f"{price:.2f}"})
         qty_pending = None

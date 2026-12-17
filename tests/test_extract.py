@@ -167,3 +167,24 @@ def test_asfinag_always_recognized():
     assert extract.find_merchant(head + "Rechnung\nGesamt Brutto: 7,50 €") == "ASFINAG"  # ohne Domain
     assert extract.find_merchant("AUTOBAHNEN- UND SCHNELLSTRASSEN-FINANZIERUNGS-AKTIENGESELLSCHAFT\nRechnung") == "ASFINAG"
     assert extract.guess_category("ASFINAG", "Rechnung") == "Auto & Mobilität"
+
+
+def test_totals_discounts_payment_are_never_items():
+    for name in ["Zwischensumme €", "SUMME EUR", "MwSt 10%", "Bar", "Rückgeld",
+                 "Bankomat", "Kreditkarte", "jö Bonus", "Gesamt", "Zu zahlen", "Total EUR", "Gegeben", "€"]:
+        assert not extract.is_item_name(name), name
+    for name in ["WELLNESS SCHINKEN", "Barilla Spaghetti", "Total Gel", "Bonbons", "Kartoffeln", "Ustersbacher",
+                 "S-BUDGET MOZZA-RELLA"]:
+        assert extract.is_item_name(name), name
+    # Zwischensumme vor den Artikeln (OCR-Reihenfolge) und Rabatt zwischen den Artikeln
+    text = "SPAR\nZwischensumme € 68,25\nWELLNESS SCHINKEN 2,49 A\nRabatt € 2,35\nPHILADELPHIA 2,49 A\nSUMME 68,25"
+    assert [(i["name"], i["price"]) for i in extract.find_items(text)] == [
+        ("WELLNESS SCHINKEN", "2.49"), ("Rabatt €", "-2.35"), ("PHILADELPHIA", "2.49")]
+    # gespeicherte Belege: Zwischensumme fällt weg, Rabatt wird negativ und damit kein Produkt
+    old = [{"name": "Zwischensumme €", "qty": 1, "price": "68.25"}, {"name": "Rabatt €", "qty": 1, "price": "2.35"},
+           {"name": "Milch", "qty": 1, "price": "1.29"}]
+    assert extract.clean_items(old) == [{"name": "Rabatt €", "qty": 1, "price": "-2.35"},
+                                        {"name": "Milch", "qty": 1, "price": "1.29"}]
+    from app.routes_docs import _products
+    docs = [{"created_at": "2026-12-01T00:00:00Z", "meta": {"doc_date": "2026-12-01", "items": extract.clean_items(old)}}]
+    assert [p["name"] for p in _products(docs)] == ["Milch"]

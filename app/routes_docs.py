@@ -68,7 +68,7 @@ def _serialize(conn, row, dek: bytes, user: CurrentUser, with_text: bool = False
     meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(row["id"], "meta")))
     meta.pop("doc_type_auto", None)
     if meta.get("items"):  # ältere Erkennung hielt „alter Preis: …“ für einen Artikel
-        meta["items"] = [it for it in meta["items"] if extract.is_item_name(str(it.get("name", "")))]
+        meta["items"] = extract.clean_items(meta["items"])
     meta.pop("category_auto", None)
     if cats is None:
         cats = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, color FROM categories")}
