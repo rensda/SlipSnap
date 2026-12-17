@@ -1,6 +1,6 @@
 # SlipSnap
 
-Belege und Dokumente mit dem Handy erfassen und verschlüsselt archivieren – ein „Paperless Office“ für die Familie, als einzelner Docker-Container auf Unraid. Keine Cloud, keine externen Dienste.
+Belege und Dokumente mit dem Handy oder Dekstop Browser erfassen und verschlüsselt archivieren – ein „Paperless Office“ für die Familie, als einzelner Docker-Container auf Unraid. Keine Cloud, keine externen Dienste.
 
 ## Architektur
 
