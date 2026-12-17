@@ -105,15 +105,62 @@ class MailImporter:
         self.ctx = ctx
         self._connect = connect_fn
         self._lock = threading.Lock()
+        self._cfg_lock = threading.RLock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
     # --- Einstellungen ---------------------------------------------------------
+    # Gespeichert wird {"accounts": [Konto, …]}. Ein Konto enthält Zugangsdaten, Ordner, Besitzer, Intervall,
+    # letzten Abruf und die Liste „Nicht übernommen“. Ältere Installationen hatten ein einziges Konto direkt
+    # unter SETTINGS_KEY: das wird beim Lesen zum ersten Konto (id „1“).
+    def accounts(self) -> list[dict]:
+        cfg = self.ctx.settings_store.get(SETTINGS_KEY, {}) or {}
+        if "accounts" in cfg:
+            return list(cfg["accounts"])
+        if any(cfg.get(k) for k in ("host", "username", "password", "owner_id", "enabled")):
+            return [{**cfg, "id": "1"}]
+        return []
+
+    def _write(self, accounts: list[dict]) -> None:
+        self.ctx.settings_store.set(SETTINGS_KEY, {"accounts": accounts})
+
+    def account(self, account_id: str) -> dict | None:
+        return next((a for a in self.accounts() if a["id"] == account_id), None)
+
+    def add_account(self, **fields) -> dict:
+        with self._cfg_lock:
+            accounts = self.accounts()
+            new_id = str(max((int(a["id"]) for a in accounts if str(a["id"]).isdigit()), default=0) + 1)
+            acc = {**fields, "id": new_id}
+            self._write(accounts + [acc])
+            return acc
+
+    def update_account(self, account_id: str, **changes) -> dict:
+        with self._cfg_lock:
+            accounts = self.accounts()
+            for i, a in enumerate(accounts):
+                if a["id"] == account_id:
+                    accounts[i] = {**a, **changes, "id": account_id}
+                    self._write(accounts)
+                    return accounts[i]
+        raise KeyError(account_id)
+
+    def delete_account(self, account_id: str) -> bool:
+        with self._cfg_lock:
+            accounts = self.accounts()
+            rest = [a for a in accounts if a["id"] != account_id]
+            self._write(rest)
+            return len(rest) != len(accounts)
+
     def config(self) -> dict:
-        return self.ctx.settings_store.get(SETTINGS_KEY, {}) or {}
+        """Erstes Konto (für Tests und einfache Aufrufer)."""
+        accounts = self.accounts()
+        return accounts[0] if accounts else {}
 
     def save(self, **changes) -> dict:
-        return self.ctx.settings_store.update(SETTINGS_KEY, **changes)
+        """Erstes Konto ändern bzw. anlegen."""
+        first = self.config()
+        return self.update_account(first["id"], **changes) if first else self.add_account(**changes)
 
     # --- Zeitplan ----------------------------------------------------------------
     def start(self) -> None:
@@ -126,30 +173,51 @@ class MailImporter:
 
     def _loop(self) -> None:
         while not self._stop.wait(60):
-            try:
-                cfg = self.config()
-                if not cfg.get("enabled"):
-                    continue
-                last = cfg.get("last_run")
-                every = int(cfg.get("interval") or 15)
-                if last and (datetime.now() - datetime.fromisoformat(last)).total_seconds() < every * 60:
-                    continue
-                self.run()
-            except Exception:  # noqa: BLE001
-                log.exception("E-Mail-Import fehlgeschlagen")
+            for acc in self.accounts():
+                try:
+                    if not acc.get("enabled"):
+                        continue
+                    last = acc.get("last_run")
+                    every = int(acc.get("interval") or 15)
+                    if last and (datetime.now() - datetime.fromisoformat(last)).total_seconds() < every * 60:
+                        continue
+                    self.run(acc["id"])
+                except Exception:  # noqa: BLE001
+                    log.exception("E-Mail-Import fehlgeschlagen")
 
     # --- Abruf -------------------------------------------------------------------
-    def run(self) -> dict:
-        """Holt ungelesene Nachrichten und legt pro Nachricht mit Anhängen ein Dokument an."""
+    def run(self, account_id: str | None = None) -> dict:
+        """Holt ungelesene Nachrichten und legt pro Nachricht mit Anhängen ein Dokument an.
+
+        Ohne account_id: das erste Konto (bzw. bei run_all alle eingeschalteten)."""
         if not self._lock.acquire(blocking=False):
             return {"ok": False, "error": "Läuft bereits"}
         try:
-            return self._run()
+            acc = self.account(account_id) if account_id else self.config()
+            if not acc:
+                return {"ok": False, "imported": 0, "skipped": 0,
+                        "error": "Konto nicht gefunden" if account_id else "Kein E-Mail-Konto eingerichtet"}
+            return self._run(acc)
         finally:
             self._lock.release()
 
-    def _run(self) -> dict:
-        cfg = self.config()
+    def run_all(self) -> dict:
+        """Alle eingeschalteten Konten nacheinander abrufen; Summen und erster Fehler."""
+        total = {"ok": True, "imported": 0, "skipped": 0, "error": None}
+        for acc in self.accounts():
+            if not acc.get("enabled"):
+                continue
+            r = self.run(acc["id"])
+            total["imported"] += r.get("imported", 0)
+            total["skipped"] += r.get("skipped", 0)
+            if not r.get("ok"):
+                total["ok"] = False
+                label = acc.get("name") or acc.get("username") or acc["id"]
+                total["error"] = total["error"] or f"{label}: {r.get('error')}"
+        return total
+
+    def _run(self, cfg: dict) -> dict:
+        account_id = cfg["id"]
         result = {"ok": True, "imported": 0, "skipped": 0, "error": None}
         skipped_log = list(cfg.get("skipped_log") or [])
 
@@ -168,8 +236,8 @@ class MailImporter:
         if blocked:
             # Ohne Virenscan wird nichts abgeholt: E-Mails bleiben ungelesen und kommen beim nächsten Abruf dran.
             result.update(ok=False, error=blocked)
-            self.save(last_run=datetime.now().isoformat(timespec="seconds"),
-                      last_result={k: result[k] for k in ("ok", "imported", "skipped", "error")})
+            self.update_account(account_id, last_run=datetime.now().isoformat(timespec="seconds"),
+                                last_result={k: result[k] for k in ("ok", "imported", "skipped", "error")})
             return result
         try:
             owner = self._owner(cfg.get("owner_id"))
@@ -200,9 +268,9 @@ class MailImporter:
         except Exception as exc:  # noqa: BLE001
             log.warning("E-Mail-Import: %s", exc)
             result.update(ok=False, error=_message(exc))
-        self.save(last_run=datetime.now().isoformat(timespec="seconds"),
-                  last_result={k: result[k] for k in ("ok", "imported", "skipped", "error")},
-                  skipped_log=skipped_log[:SKIP_LOG])
+        self.update_account(account_id, last_run=datetime.now().isoformat(timespec="seconds"),
+                            last_result={k: result[k] for k in ("ok", "imported", "skipped", "error")},
+                            skipped_log=skipped_log[:SKIP_LOG])
         return result
 
     def folders(self, conn, cfg: dict) -> list[str]:
