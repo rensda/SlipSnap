@@ -342,7 +342,8 @@ async function route() {
   if (hash === "/benutzer") return viewUsers();
   if (hash === "/passkeys") return viewPasskeys();
   if (hash === "/teilen") return viewShareSetup();
-  if (hash === "/email-import" && state.user.is_admin) return viewMailImport();
+  if (hash === "/email-import" && state.user.is_admin) return viewMailAccounts();
+  if (hash.startsWith("/email-import/") && state.user.is_admin) return viewMailImport(hash.split("/")[2]);
   if (hash === "/virenscan") return viewVirusScan();
   if (hash.split("?")[0] === "/backup" && state.user.is_admin) return viewBackup(new URLSearchParams(hash.split("?")[1] || ""));
   app.innerHTML = ""; location.hash = "#/";
@@ -1274,15 +1275,46 @@ function viewSettings() {
 }
 
 // ---------------------------------------------------------------- E-Mail-Import (Admin)
-async function viewMailImport() {
+function mailStatus(a) {
+  const lr = a.last_result;
+  const when = a.last_run ? `${fmtDate(a.last_run)} ${new Date(a.last_run).toLocaleTimeString("de-AT", { hour: "2-digit", minute: "2-digit" })}` : "";
+  const what = lr ? (lr.ok ? `${lr.imported} übernommen, ${lr.skipped} nicht übernommen` : (lr.error || "Fehler")) : "Noch nie abgerufen";
+  return { what, when };
+}
+
+async function viewMailAccounts() {
   setTabs("settings");
-  const [cfg, { users }] = await Promise.all([api("/api/mail-import"), api("/api/users")]);
+  const [{ accounts }, { users }] = await Promise.all([api("/api/mail-import"), api("/api/users")]);
+  const owner = (id) => (users.find((u) => u.id === id) || {}).display_name || "";
+  render(`<div class="navbar"><div class="row"><a class="navbtn" href="#/einstellungen">${icon("back")} Einstellungen</a><div class="title-inline">E-Mail-Import</div></div></div><main>
+    <p class="section-foot">SlipSnap holt regelmäßig ungelesene E-Mails aus einem oder mehreren Postfächern und übernimmt PDF- und Bild-Anhänge als Dokument. Tipp: ein eigenes Postfach oder eine Weiterleitung nur für Rechnungen verwenden.</p>
+    <div class="section-title">Postfächer</div><div class="group">
+      ${accounts.map((a) => { const st = mailStatus(a); return `<a class="cell indent" href="#/email-import/${esc(a.id)}"><span class="badge-ico ${a.enabled ? "bg-indigo" : "bg-gray"}">${icon("mail")}</span>
+        <div class="grow"><div class="ellipsis">${esc(a.name || a.username || a.host || "Postfach")}</div>
+        <div class="sub ellipsis">${a.enabled ? "" : "Aus · "}${esc(st.what)}${st.when ? ` · ${esc(st.when)}` : ""}${a.owner_id ? ` · für ${esc(owner(a.owner_id))}` : ""}</div></div>${icon("chev", "chev")}</a>`; }).join("")}
+      <a class="cell action" href="#/email-import/neu">Postfach hinzufügen</a></div>
+    ${accounts.some((a) => a.enabled) ? `<div class="section-title"></div><div class="group"><button class="cell action" id="runall">Alle jetzt abrufen</button></div>` : ""}</main>`);
+  const r = $("#runall");
+  if (r) r.onclick = (e) => busy(e.currentTarget, async () => {
+    const res = await api("/api/mail-import/run", { method: "POST" });
+    toast(res.ok ? `${res.imported} Dokument(e) übernommen` : res.error); state.docs = null; viewMailAccounts();
+  });
+}
+
+async function viewMailImport(id) {
+  setTabs("settings");
+  const isNew = id === "neu";
+  const [{ accounts, intervals }, { users }] = await Promise.all([api("/api/mail-import"), api("/api/users")]);
+  const cfg = isNew ? { name: "", enabled: true, interval: 15, host: "", security: "ssl", port: 993, username: "", has_password: false,
+    folder: "INBOX", include_junk: false, owner_id: state.user.id, skipped_log: [] } : accounts.find((a) => a.id === id);
+  if (!cfg) { location.hash = "#/email-import"; return; }
+  cfg.intervals = intervals;
   const active = users.filter((u) => u.status === "active");
   const lr = cfg.last_result;
   const last = cfg.last_run ? `${fmtDate(cfg.last_run)} ${new Date(cfg.last_run).toLocaleTimeString("de-AT", { hour: "2-digit", minute: "2-digit" })}` : "";
-  render(`<div class="navbar"><div class="row"><a class="navbtn" href="#/einstellungen">${icon("back")} Einstellungen</a><div class="title-inline">E-Mail-Import</div><button class="navbtn right" id="save">Sichern</button></div></div><main>
-    <p class="section-foot">SlipSnap holt regelmäßig ungelesene E-Mails aus einem Postfach und übernimmt PDF- und Bild-Anhänge als Dokument. Tipp: ein eigenes Postfach oder eine Weiterleitung nur für Rechnungen verwenden.</p>
+  render(`<div class="navbar"><div class="row"><a class="navbtn" href="#/email-import">${icon("back")} E-Mail-Import</a><div class="title-inline">${isNew ? "Neues Postfach" : esc(cfg.name || cfg.username || "Postfach")}</div><button class="navbtn right" id="save">Sichern</button></div></div><main>
     <div class="section-title"></div><div class="group">
+      <div class="cell"><label for="nm">Name</label><input id="nm" placeholder="z. B. Rechnungen Rene" value="${esc(cfg.name)}"></div>
       <div class="cell"><span class="grow">Automatisch abrufen</span><label class="switch"><input type="checkbox" id="en" ${cfg.enabled ? "checked" : ""}><span></span></label></div>
       <div class="cell"><label for="iv">Alle</label><select id="iv">${cfg.intervals.map((m) => `<option value="${m}" ${m === cfg.interval ? "selected" : ""}>${m} Minuten</option>`).join("")}</select></div></div>
     <div class="section-title">Postfach (IMAP)</div><div class="group">
@@ -1297,24 +1329,39 @@ async function viewMailImport() {
     <div class="section-title">Importierte Dokumente</div><div class="group">
       <div class="cell"><label for="ow">Gehören</label><select id="ow"><option value="">Bitte wählen</option>${active.map((u) => `<option value="${u.id}" ${u.id === cfg.owner_id ? "selected" : ""}>${esc(u.display_name)}</option>`).join("")}</select></div></div>
     <div class="section-foot">Importe sind immer „Für alle“ sichtbar, weil der Server ohne Anmeldung keine privaten Dokumente verschlüsseln kann. Der Besitzer kann sie danach auf „Nur für mich“ stellen.</div>
-    <div class="section-title">Letzter Abruf</div><div class="group">
+    ${isNew ? "" : `<div class="section-title">Letzter Abruf</div><div class="group">
       <div class="cell"><span class="grow">${lr ? (lr.ok ? `${lr.imported} übernommen, ${lr.skipped} nicht übernommen` : esc(lr.error || "Fehler")) : "Noch nie"}</span><span class="value">${esc(last)}</span></div>
-      <button class="cell action" id="run">Jetzt abrufen</button></div>
+      <button class="cell action" id="run">Jetzt abrufen</button></div>`}
     ${cfg.skipped_log.length ? `<div class="section-title">Nicht übernommen</div><div class="group">${cfg.skipped_log.map((s) => `
       <details class="cell stack"><summary><div class="grow"><div class="ellipsis">${esc(s.subject || "(ohne Betreff)")}</div>
         <div class="sub ellipsis">${esc(s.from || "unbekannt")} · ${esc(fmtDate(s.at))}${s.folder ? ` · ${esc(s.folder)}` : ""}</div></div></summary>
         <div class="sub">${esc(s.reason)}</div>${(s.parts || []).length ? `<div class="sub">Inhalt: ${esc(s.parts.join(", "))}</div>` : ""}</details>`).join("")}</div>
-      <div class="section-foot">Nur ungelesene E-Mails werden abgerufen. Um eine E-Mail nochmals zu prüfen, im Postfach wieder als ungelesen markieren.</div>` : ""}</main>`);
-  const body = () => ({ enabled: $("#en").checked, interval: Number($("#iv").value), host: $("#ho").value.trim(), security: $("#se").value,
+      <div class="section-foot">Nur ungelesene E-Mails werden abgerufen. Um eine E-Mail nochmals zu prüfen, im Postfach wieder als ungelesen markieren.</div>` : ""}
+    ${isNew ? "" : `<div class="section-title"></div><div class="group"><button class="cell destructive" id="del">Postfach entfernen</button></div>
+      <div class="section-foot">Bereits übernommene Dokumente bleiben erhalten.</div>`}</main>`);
+  const body = () => ({ name: $("#nm").value.trim(), enabled: $("#en").checked, interval: Number($("#iv").value), host: $("#ho").value.trim(), security: $("#se").value,
     port: Number($("#po").value) || 993, username: $("#us").value.trim(), password: $("#pw").value || null,
     folder: $("#fo").value.trim() || "INBOX", include_junk: $("#jk").checked, owner_id: $("#ow").value ? Number($("#ow").value) : null });
   $("#se").onchange = () => { $("#po").value = $("#se").value === "ssl" ? 993 : 143; };
-  $("#save").onclick = (e) => busy(e.currentTarget, async () => { await api("/api/mail-import", { method: "POST", json: body() }); toast("Gesichert"); viewMailImport(); });
-  $("#run").onclick = (e) => busy(e.currentTarget, async () => {
-    await api("/api/mail-import", { method: "POST", json: body() });
-    const r = await api("/api/mail-import/run", { method: "POST" });
-    toast(r.ok ? `${r.imported} Dokument(e) übernommen` : r.error); state.docs = null; viewMailImport();
+  const save = async () => {
+    const r = isNew ? await api("/api/mail-import/accounts", { method: "POST", json: body() })
+      : await api(`/api/mail-import/accounts/${encodeURIComponent(id)}`, { method: "PUT", json: body() });
+    return r;
+  };
+  $("#save").onclick = (e) => busy(e.currentTarget, async () => {
+    const r = await save(); toast("Gesichert");
+    if (isNew) location.hash = `#/email-import/${r.id}`; else viewMailImport(id);
   });
+  const run = $("#run");
+  if (run) run.onclick = (e) => busy(e.currentTarget, async () => {
+    await save();
+    const r = await api(`/api/mail-import/accounts/${encodeURIComponent(id)}/run`, { method: "POST" });
+    toast(r.ok ? `${r.imported} Dokument(e) übernommen` : r.error); state.docs = null; viewMailImport(id);
+  });
+  const del = $("#del");
+  if (del) del.onclick = () => openSheet(`<main><p></p><div class="group"><div class="cell sub">Das Postfach wird nicht mehr abgerufen. Übernommene Dokumente bleiben.</div>
+      <button class="cell destructive" id="go">Postfach entfernen</button></div><p></p><div class="group"><button class="cell action" data-close>Abbrechen</button></div></main>`,
+    (el, close) => { $("#go", el).onclick = async () => { try { await api(`/api/mail-import/accounts/${encodeURIComponent(id)}`, { method: "DELETE" }); close(); location.hash = "#/email-import"; } catch (e) { toast(e.message); } }; });
 }
 
 // ---------------------------------------------------------------- Virenscan

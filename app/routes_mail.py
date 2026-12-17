@@ -1,4 +1,4 @@
-"""Einstellungen für den E-Mail-Import (nur Administratoren)."""
+"""Einstellungen für den E-Mail-Import (nur Administratoren). Mehrere Postfächer möglich."""
 from __future__ import annotations
 
 from typing import Literal
@@ -13,24 +13,26 @@ from .mail_import import INTERVALS
 router = APIRouter(prefix="/api/mail-import")
 
 
-def _public(cfg: dict) -> dict:
+def _public(acc: dict) -> dict:
     return {
-        "enabled": bool(cfg.get("enabled")),
-        "host": cfg.get("host", ""), "port": cfg.get("port", 993), "security": cfg.get("security", "ssl"),
-        "username": cfg.get("username", ""), "has_password": bool(cfg.get("password")),
-        "folder": cfg.get("folder", "INBOX"), "include_junk": bool(cfg.get("include_junk")), "owner_id": cfg.get("owner_id"),
-        "interval": cfg.get("interval", 15), "intervals": list(INTERVALS),
-        "last_run": cfg.get("last_run"), "last_result": cfg.get("last_result"),
-        "skipped_log": cfg.get("skipped_log") or [],
+        "id": acc["id"], "name": acc.get("name", ""),
+        "enabled": bool(acc.get("enabled")),
+        "host": acc.get("host", ""), "port": acc.get("port", 993), "security": acc.get("security", "ssl"),
+        "username": acc.get("username", ""), "has_password": bool(acc.get("password")),
+        "folder": acc.get("folder", "INBOX"), "include_junk": bool(acc.get("include_junk")),
+        "owner_id": acc.get("owner_id"), "interval": acc.get("interval", 15),
+        "last_run": acc.get("last_run"), "last_result": acc.get("last_result"),
+        "skipped_log": acc.get("skipped_log") or [],
     }
 
 
 @router.get("")
 def get_settings(c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
-    return _public(c.mail.config())
+    return {"accounts": [_public(a) for a in c.mail.accounts()], "intervals": list(INTERVALS)}
 
 
 class MailSettings(BaseModel):
+    name: str = Field(default="", max_length=100)
     enabled: bool = False
     host: str = Field(default="", max_length=200, pattern=r"^[A-Za-z0-9.\-]*$")
     port: int = Field(default=993, ge=1, le=65535)
@@ -43,23 +45,54 @@ class MailSettings(BaseModel):
     interval: int = 15
 
 
-@router.post("")
-def save_settings(body: MailSettings, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+def _check(c: AppContext, body: MailSettings, current: dict) -> dict:
     if body.interval not in INTERVALS:
         raise HTTPException(422, "Ungültiges Intervall")
     changes = body.model_dump(exclude={"password"})
     if body.password:
         changes["password"] = body.password
     if body.enabled:
-        cfg = c.mail.config() | changes
-        if not (cfg.get("host") and cfg.get("username") and cfg.get("password") and cfg.get("owner_id")):
+        acc = current | changes
+        if not (acc.get("host") and acc.get("username") and acc.get("password") and acc.get("owner_id")):
             raise HTTPException(400, "Server, Benutzername, Passwort und Besitzer sind nötig")
         with c.db.connect() as conn:
-            if conn.execute("SELECT 1 FROM users WHERE id=? AND status='active'", (cfg["owner_id"],)).fetchone() is None:
+            if conn.execute("SELECT 1 FROM users WHERE id=? AND status='active'", (acc["owner_id"],)).fetchone() is None:
                 raise HTTPException(400, "Besitzer nicht gefunden")
-    return _public(c.mail.save(**changes))
+    return changes
+
+
+def _get(c: AppContext, account_id: str) -> dict:
+    acc = c.mail.account(account_id)
+    if acc is None:
+        raise HTTPException(404, "Konto nicht gefunden")
+    return acc
+
+
+@router.post("/accounts")
+def add_account(body: MailSettings, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+    return _public(c.mail.add_account(**_check(c, body, {})))
+
+
+@router.put("/accounts/{account_id}")
+def save_account(account_id: str, body: MailSettings, c: AppContext = Depends(ctx),
+                 _: CurrentUser = Depends(admin_user)):
+    changes = _check(c, body, _get(c, account_id))
+    return _public(c.mail.update_account(account_id, **changes))
+
+
+@router.delete("/accounts/{account_id}")
+def delete_account(account_id: str, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+    _get(c, account_id)
+    c.mail.delete_account(account_id)
+    return {"ok": True}
+
+
+@router.post("/accounts/{account_id}/run")
+def run_account(account_id: str, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+    _get(c, account_id)
+    return c.mail.run(account_id)
 
 
 @router.post("/run")
-def run_now(c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
-    return c.mail.run()
+def run_all(c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+    return c.mail.run_all()
