@@ -79,21 +79,36 @@ class OcrWorker:
             found.update(date=receipt["date"], amount=receipt["amount"], currency="EUR",
                          doc_type=found["doc_type"] or "Kassenbon")
 
+        self._apply(doc_id, dek, text, found, receipt)
+
+    def _apply(self, doc_id: str, dek: bytes, text: str | None, found: dict, receipt: dict | None) -> None:
+        c = self.ctx
         with c.db.transaction() as conn:
-            row = conn.execute("SELECT meta FROM documents WHERE id=?", (doc_id,)).fetchone()
+            row = conn.execute("SELECT meta, ocr_text FROM documents WHERE id=?", (doc_id,)).fetchone()
             if row is None:
                 return  # inzwischen gelöscht
             meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(doc_id, "meta")))
+            ocr_text = row["ocr_text"]
             meta["items"] = found.pop("items", [])
+            before = meta.get("extracted") or {}
             meta["extracted"] = found
+            meta["extract_version"] = extract.VERSION
             if receipt:
                 meta["rksv"] = receipt
-            # Nur leere bzw. nicht vom Benutzer gesetzte Felder befüllen
-            if not meta.get("title") and found["merchant"]:
+            if text is None:  # nur neu auswerten: gespeicherten Text verwenden
+                text = crypto.decrypt(dek, ocr_text, _aad(doc_id, "text")).decode()
+
+            def untouched(field: str, key: str) -> bool:
+                """Leer oder noch genau der früher erkannte Wert (vom Benutzer nicht geändert)."""
+                return not meta.get(field) or (bool(before.get(key)) and meta.get(field) == before.get(key))
+
+            # Nur leere bzw. nicht vom Benutzer gesetzte Felder befüllen; „Text neu“ korrigiert so auch
+            # Werte, die eine ältere Erkennung falsch eingetragen hat
+            if untouched("title", "merchant") and found["merchant"]:
                 meta["title"] = found["merchant"]
-            if not meta.get("doc_date") and found["date"]:
+            if untouched("doc_date", "date") and found["date"]:
                 meta["doc_date"] = found["date"]
-            if not meta.get("amount") and found["amount"]:
+            if untouched("amount", "amount") and found["amount"]:
                 meta["amount"] = found["amount"]
                 meta["currency"] = found["currency"]
             if meta.get("doc_type_auto") and found["doc_type"] and conn.execute(
@@ -111,3 +126,44 @@ class OcrWorker:
                 (crypto.encrypt(dek, json.dumps(meta).encode(), _aad(doc_id, "meta")),
                  crypto.encrypt(dek, text.encode(), _aad(doc_id, "text")), doc_id),
             )
+
+    def refresh(self, doc_id: str, dek: bytes) -> None:
+        """Felder aus dem gespeicherten Text neu auswerten (nach einer verbesserten Erkennung), ohne OCR."""
+        with self._lock:
+            if doc_id in self._queued:
+                return
+            self._queued[doc_id] = self._pool.submit(self._run_refresh, doc_id, dek)
+
+    def _run_refresh(self, doc_id: str, dek: bytes) -> None:
+        try:
+            with self.ctx.db.connect() as conn:
+                row = conn.execute("SELECT meta, ocr_text, ocr_status FROM documents WHERE id=?", (doc_id,)).fetchone()
+            if row is None or row["ocr_status"] != "done" or not row["ocr_text"]:
+                return
+            meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(doc_id, "meta")))
+            if meta.get("extract_version", 1) >= extract.VERSION:
+                return
+            text = crypto.decrypt(dek, row["ocr_text"], _aad(doc_id, "text")).decode()
+            found = extract.extract(text)
+            receipt = meta.get("rksv")
+            if receipt:
+                found.update(date=receipt["date"], amount=receipt["amount"], currency="EUR",
+                             doc_type=found["doc_type"] or "Kassenbon")
+            self._apply(doc_id, dek, None, found, receipt)
+        except Exception:
+            log.exception("Neuauswertung für %s fehlgeschlagen", doc_id)
+        finally:
+            with self._lock:
+                self._queued.pop(doc_id, None)
+
+    def refresh_shared(self) -> None:
+        """Beim Start: alle „für alle“-Dokumente mit älterer Auswertung neu auswerten (Familienschlüssel)."""
+        with self.ctx.db.connect() as conn:
+            rows = conn.execute("SELECT id, wrapped_key FROM documents WHERE visibility='shared' "
+                                "AND ocr_status='done'").fetchall()
+        for row in rows:
+            try:
+                dek = crypto.decrypt(self.ctx.family_key, row["wrapped_key"], _aad(row["id"], "key"))
+            except crypto.DecryptionError:
+                continue
+            self.refresh(row["id"], dek)
