@@ -53,6 +53,10 @@ def _to_decimal(whole: str, cents: str) -> Decimal | None:
         return None
 
 
+# Wird erhöht, wenn sich die Felderkennung verbessert: gespeicherte Dokumente werden dann aus ihrem
+# schon erkannten Text neu ausgewertet (vom Benutzer geänderte Felder bleiben).
+VERSION = 2
+
 # Manche PDFs (z. B. Salzburg AG) setzen Ziffern einzeln: „119 , 49“ statt „119,49“
 SPACED_AMOUNT = re.compile(r"(?<=\d) +([,.]) +(?=\d{2}(?!\d))")
 

@@ -134,6 +134,8 @@ def _visible(c: AppContext, user: CurrentUser, conn):
             continue
         if row["ocr_status"] == "pending":
             c.ocr.enqueue(row["id"], dek)
+        elif row["ocr_status"] == "done" and doc["meta"].get("extract_version", 1) < extract.VERSION:
+            c.ocr.refresh(row["id"], dek)  # verbesserte Erkennung nachträglich anwenden
         yield row, dek, doc
 
 

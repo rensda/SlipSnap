@@ -224,3 +224,32 @@ def test_spaced_digits_and_merchant_from_domain():
     assert ex["amount"] == "119.49"
     assert ex["merchant"] == "Salzburg AG"
     assert extract.find_merchant("kostenlos erreichbar:\\nWir sind für Sie da") is None
+
+
+def test_old_documents_are_reevaluated(app, admin):
+    """Verbesserte Erkennung wird auf gespeicherte Dokumente angewendet; vom Benutzer Geändertes bleibt."""
+    import json
+    from app import crypto
+    from app.routes_docs import _aad, store_document
+    ctx = app.state.ctx
+    ids = []
+    for n in range(2):
+        doc_id, dek = store_document(ctx, 1, "shared", ctx.family_key,
+                                     [((b"\x89PNG", "image/png", None), "r.png", f"hash{n}")], {})
+        ctx.ocr.wait(10)
+        old = {"merchant": "kostenlos erreichbar:", "date": "2026-12-09", "amount": "30.11", "currency": "EUR",
+               "doc_type": "Rechnung"}
+        meta = {"title": old["merchant"], "doc_date": old["date"], "amount": old["amount"], "currency": "EUR",
+                "extracted": old}
+        if ids:
+            meta["amount"] = "99.00"  # vom Benutzer geändert
+        with ctx.db.transaction() as conn:
+            conn.execute("UPDATE documents SET meta=?, ocr_text=?, ocr_status='done' WHERE id=?",
+                         (crypto.encrypt(dek, json.dumps(meta).encode(), _aad(doc_id, "meta")),
+                          crypto.encrypt(dek, SALZBURG_AG.encode(), _aad(doc_id, "text")), doc_id))
+        ids.append(doc_id)
+    admin.client.get("/api/docs")
+    ctx.ocr.wait(10)
+    docs = {d["id"]: d["meta"] for d in admin.client.get("/api/docs").json()["documents"]}
+    assert docs[ids[0]]["amount"] == "119.49" and docs[ids[0]]["title"] == "Salzburg AG"
+    assert docs[ids[1]]["amount"] == "99.00" and docs[ids[1]]["extract_version"] == extract.VERSION

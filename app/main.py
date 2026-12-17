@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import threading
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -30,6 +31,8 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         app.state.ctx.backup.start_scheduler()
         app.state.ctx.mail.start()
         app.state.ctx.trash.start()
+        # verbesserte Felderkennung auf bestehende „für alle“-Dokumente anwenden (private beim Anmelden)
+        threading.Thread(target=app.state.ctx.ocr.refresh_shared, name="refresh", daemon=True).start()
 
     @app.middleware("http")
     async def security(request: Request, call_next):
