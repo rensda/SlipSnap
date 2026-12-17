@@ -1,4 +1,4 @@
-"""Duplikat-Erkennung: gleiche Datei oder gleicher Beleg (Titel, Datum, Betrag)."""
+"""Duplikat-Erkennung: nur gleiche Datei (SHA-256)."""
 from conftest import jpeg_bytes
 
 
@@ -40,18 +40,15 @@ def test_legacy_same_file_is_marked():
             {"id": "c", "meta": {"hashes": ["y"], "title": "BILLA", "doc_date": "2026-12-01", "amount": "1.00"}},
             {"id": "d", "meta": {"hashes": ["z"], "title": "BILLA", "doc_date": "2026-12-01", "amount": "1.00"}}]
     same: set = set()
-    assert _dup_map(docs, same) == {"a": ["b"], "b": ["a"], "c": ["d"], "d": ["c"]}
+    assert _dup_map(docs, same) == {"a": ["b"], "b": ["a"]}
     assert same == {"a", "b"}
 
 
-def test_same_receipt_different_photo(admin):
+def test_same_merchant_date_amount_is_no_duplicate(admin):
+    """Rene: zwei ASFINAG-Belege, gleicher Tag und Betrag, sind verschiedene Fahrten – kein Duplikat."""
     a = _up(admin, (200, 0, 0))
     b = _up(admin, (0, 200, 0))
-    assert _dups(admin) == {a["id"]: [], b["id"]: []}
     for d in (a, b):
         assert admin.client.patch(f"/api/docs/{d['id']}", json={
-            "title": "BILLA", "doc_date": "2026-12-01", "amount": "12,30"}).status_code == 200
-    admin.client.patch(f"/api/docs/{b['id']}", json={"title": " billa "})
-    assert _dups(admin) == {a["id"]: [b["id"]], b["id"]: [a["id"]]}
-    admin.client.patch(f"/api/docs/{b['id']}", json={"amount": "12,31"})
+            "title": "ASFINAG", "doc_date": "2026-12-01", "amount": "7,50"}).status_code == 200
     assert _dups(admin) == {a["id"]: [], b["id"]: []}

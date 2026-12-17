@@ -53,7 +53,7 @@ def test_scan_photo_and_pdf():
 
 
 @pytest.mark.skipif(not shutil.which("tesseract"), reason="Tesseract fehlt")
-def test_qr_values_win_and_detect_duplicates(app, admin):
+def test_qr_values_win(app, admin):
     def up(img):
         r = admin.client.post("/api/docs", data={"visibility": "shared"},
                               files=[("files", ("bon.jpg", jpeg(img), "image/jpeg"))])
@@ -65,7 +65,7 @@ def test_qr_values_win_and_detect_duplicates(app, admin):
     d = admin.client.get(f"/api/docs/{a}").json()
     assert d["meta"]["doc_date"] == "2026-12-01" and d["meta"]["amount"] == "13.80"
     assert d["meta"]["rksv"]["receipt_no"] == "4711" and d["meta"]["doc_type"] == "Kassenbon"
-    # Anderes Foto desselben Belegs → Duplikat über Kasse + Belegnummer
+    # Anderes Foto desselben Belegs: kein Hinweis, nur gleiche Datei zählt (Renes Vorgabe)
     b = up(qr_receipt(noise=(250, 248, 240)))
     app.state.ctx.ocr.wait(120)
-    assert [x["id"] for x in admin.client.get(f"/api/docs/{b}").json()["duplicates"]] == [a]
+    assert [x["id"] for x in admin.client.get(f"/api/docs/{b}").json()["duplicates"]] == []
