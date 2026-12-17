@@ -258,29 +258,15 @@ def reject_same_file(c: AppContext, raw: list[tuple[bytes, str, str]], user_id: 
         raise HTTPException(409, same)
 
 
-def _same_receipt_key(doc: dict):
-    """Gleicher Händler/Titel, Datum und Betrag → vermutlich derselbe Beleg."""
-    m = doc["meta"]
-    title = re.sub(r"\s+", " ", (m.get("title") or "")).strip().lower()
-    if not (title and m.get("doc_date") and m.get("amount")):
-        return None
-    return (title, m["doc_date"], m["amount"])
-
-
 def _dup_map(docs: list[dict], same_file: set | None = None) -> dict[str, list[str]]:
-    """Dokument-ID → IDs möglicher Duplikate (gleiche Datei oder gleicher Beleg).
+    """Dokument-ID → IDs der Dokumente mit derselben Datei (gleicher SHA-256).
 
-    same_file sammelt die IDs, deren Duplikat sicher dieselbe Datei ist (gleicher Hash)."""
+    Nur der Datei-Hash zählt (Renes Vorgabe): gleicher Händler, Datum und Betrag sind oft verschiedene
+    Belege. same_file sammelt alle betroffenen IDs."""
     groups: dict = {}
     for d in docs:
         for h in d["meta"].get("hashes") or []:
             groups.setdefault(("h", h), set()).add(d["id"])
-        r = d["meta"].get("rksv")
-        if isinstance(r, dict) and r.get("cash_register") and r.get("receipt_no"):
-            groups.setdefault(("r", r["cash_register"], r["receipt_no"]), set()).add(d["id"])
-        k = _same_receipt_key(d)
-        if k:
-            groups.setdefault(("k",) + k, set()).add(d["id"])
     out: dict[str, set] = {}
     for key, ids in groups.items():
         if len(ids) > 1:
