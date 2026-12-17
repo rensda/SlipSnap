@@ -2,6 +2,12 @@
 
 Belege und Dokumente mit dem Handy erfassen und verschlüsselt archivieren – ein „Paperless Office“ für die Familie, als einzelner Docker-Container auf Unraid. Keine Cloud, keine externen Dienste.
 
+## Architektur
+
+![SlipSnap-Architektur](docs/architektur.svg)
+
+Bearbeitbare Vorlage: [`docs/architektur.drawio`](docs/architektur.drawio) (in [draw.io](https://app.diagrams.net) öffnen, danach als SVG nach `docs/architektur.svg` exportieren).
+
 ## Stand
 
 | Schritt | Inhalt | Status |
