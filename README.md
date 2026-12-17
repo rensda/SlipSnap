@@ -6,7 +6,7 @@ Belege und Dokumente mit dem Handy erfassen und verschlüsselt archivieren – e
 
 ![SlipSnap-Architektur](docs/architektur.svg)
 
-Bearbeitbare Vorlage: [`docs/architektur.drawio`](docs/architektur.drawio) (in [draw.io](https://app.diagrams.net) öffnen, danach als SVG nach `docs/architektur.svg` exportieren).
+Bearbeitbar in [draw.io](https://app.diagrams.net): [`docs/architektur.drawio`](docs/architektur.drawio). Beide Dateien werden mit `python docs/architektur.py docs` aus `docs/architektur.py` erzeugt und bei jeder Architektur-Änderung mit aktualisiert.
 
 ## Stand
 
