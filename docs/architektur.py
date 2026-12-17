@@ -120,7 +120,7 @@ av=box(340,845,260,80,"Container ClamAV (optional)","clamav/clamav · clamd TCP 
 group(1080,70,260,130,"Heimnetz","ext",True)
 lan=box(1100,105,220,75,"Backup-Ziele im Netz","SMB 2/3 · SFTP (Host-Schlüssel wird gemerkt)","ext")
 group(1080,230,260,300,"Internet (optional)","ext",True)
-imap=box(1100,265,220,60,"E-Mail-Postfach","IMAP, nur ungelesene Mails","ext")
+imap=box(1100,265,220,60,"E-Mail-Postfächer","IMAP, ein oder mehrere Konten, nur ungelesene Mails","ext")
 od=box(1100,345,220,70,"OneDrive","Microsoft Graph, OAuth (eigene App-Registrierung)","ext")
 gd=box(1100,435,220,70,"Google Drive","Drive API, OAuth (nur eigene Dateien)","ext")
 group(1080,580,260,280,"GitHub","gh",True)
