@@ -85,15 +85,22 @@ class OcrWorker:
                 return  # inzwischen gelöscht
             meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(doc_id, "meta")))
             meta["items"] = found.pop("items", [])
+            before = meta.get("extracted") or {}
             meta["extracted"] = found
             if receipt:
                 meta["rksv"] = receipt
-            # Nur leere bzw. nicht vom Benutzer gesetzte Felder befüllen
-            if not meta.get("title") and found["merchant"]:
+
+            def untouched(field: str, key: str) -> bool:
+                """Leer oder noch genau der früher erkannte Wert (vom Benutzer nicht geändert)."""
+                return not meta.get(field) or (bool(before.get(key)) and meta.get(field) == before.get(key))
+
+            # Nur leere bzw. nicht vom Benutzer gesetzte Felder befüllen; „Text neu“ korrigiert so auch
+            # Werte, die eine ältere Erkennung falsch eingetragen hat
+            if untouched("title", "merchant") and found["merchant"]:
                 meta["title"] = found["merchant"]
-            if not meta.get("doc_date") and found["date"]:
+            if untouched("doc_date", "date") and found["date"]:
                 meta["doc_date"] = found["date"]
-            if not meta.get("amount") and found["amount"]:
+            if untouched("amount", "amount") and found["amount"]:
                 meta["amount"] = found["amount"]
                 meta["currency"] = found["currency"]
             if meta.get("doc_type_auto") and found["doc_type"] and conn.execute(

@@ -188,3 +188,39 @@ def test_totals_discounts_payment_are_never_items():
     from app.routes_docs import _products
     docs = [{"created_at": "2026-12-01T00:00:00Z", "meta": {"doc_date": "2026-12-01", "items": extract.clean_items(old)}}]
     assert [p["name"] for p in _products(docs)] == ["Milch"]
+
+
+SALZBURG_AG = """Bei Rückfragen für uns wichtig:
+Wir sind für Sie rund um die Uhr
+kostenlos erreichbar:
+E-Mail:        kundenservice@salzburg-ag.at
+Internet:      salzburg-ag.at
+Rechnung
+9. Dezember 2026
+Energie
+52 , 41                    20 %
+Netzdienstleistung
+480 kWh                    40 , 02                20
+%
+Abgaben
+7 , 15                     20 %
+Gesamt Strom Preisfix Privat
+99 , 58             19 , 91             119 , 49
+Gesamtbetrag
+99 , 58             19 , 91             119 , 49
+
+Zahlungsbetrag
+119 , 49
+Den offenen Betrag werden wir zum 23. Dezember 2026 einziehen.
+Detailblatt
+Teilbetrag                                  30,11
+www.salzburg-ag.at/informationsblatt
+office@salzburg-ag.at
+"""
+
+
+def test_spaced_digits_and_merchant_from_domain():
+    ex = extract.extract(SALZBURG_AG)
+    assert ex["amount"] == "119.49"
+    assert ex["merchant"] == "Salzburg AG"
+    assert extract.find_merchant("kostenlos erreichbar:\\nWir sind für Sie da") is None
