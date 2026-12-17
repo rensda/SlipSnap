@@ -167,3 +167,89 @@ def test_asfinag_always_recognized():
     assert extract.find_merchant(head + "Rechnung\nGesamt Brutto: 7,50 €") == "ASFINAG"  # ohne Domain
     assert extract.find_merchant("AUTOBAHNEN- UND SCHNELLSTRASSEN-FINANZIERUNGS-AKTIENGESELLSCHAFT\nRechnung") == "ASFINAG"
     assert extract.guess_category("ASFINAG", "Rechnung") == "Auto & Mobilität"
+
+
+def test_totals_discounts_payment_are_never_items():
+    for name in ["Zwischensumme €", "SUMME EUR", "MwSt 10%", "Bar", "Rückgeld",
+                 "Bankomat", "Kreditkarte", "jö Bonus", "Gesamt", "Zu zahlen", "Total EUR", "Gegeben", "€"]:
+        assert not extract.is_item_name(name), name
+    for name in ["WELLNESS SCHINKEN", "Barilla Spaghetti", "Total Gel", "Bonbons", "Kartoffeln", "Ustersbacher",
+                 "S-BUDGET MOZZA-RELLA"]:
+        assert extract.is_item_name(name), name
+    # Zwischensumme vor den Artikeln (OCR-Reihenfolge) und Rabatt zwischen den Artikeln
+    text = "SPAR\nZwischensumme € 68,25\nWELLNESS SCHINKEN 2,49 A\nRabatt € 2,35\nPHILADELPHIA 2,49 A\nSUMME 68,25"
+    assert [(i["name"], i["price"]) for i in extract.find_items(text)] == [
+        ("WELLNESS SCHINKEN", "2.49"), ("Rabatt €", "-2.35"), ("PHILADELPHIA", "2.49")]
+    # gespeicherte Belege: Zwischensumme fällt weg, Rabatt wird negativ und damit kein Produkt
+    old = [{"name": "Zwischensumme €", "qty": 1, "price": "68.25"}, {"name": "Rabatt €", "qty": 1, "price": "2.35"},
+           {"name": "Milch", "qty": 1, "price": "1.29"}]
+    assert extract.clean_items(old) == [{"name": "Rabatt €", "qty": 1, "price": "-2.35"},
+                                        {"name": "Milch", "qty": 1, "price": "1.29"}]
+    from app.routes_docs import _products
+    docs = [{"created_at": "2026-12-01T00:00:00Z", "meta": {"doc_date": "2026-12-01", "items": extract.clean_items(old)}}]
+    assert [p["name"] for p in _products(docs)] == ["Milch"]
+
+
+SALZBURG_AG = """Bei Rückfragen für uns wichtig:
+Wir sind für Sie rund um die Uhr
+kostenlos erreichbar:
+E-Mail:        kundenservice@salzburg-ag.at
+Internet:      salzburg-ag.at
+Rechnung
+1. Dezember 2026
+Energie
+50 , 00                    20 %
+Netzdienstleistung
+400 kWh                    40 , 00                20
+%
+Abgaben
+10 , 00                    20 %
+Gesamt Strom Preisfix Privat
+100 , 00            20 , 00             120 , 00
+Gesamtbetrag
+100 , 00            20 , 00             120 , 00
+
+Zahlungsbetrag
+120 , 00
+Den offenen Betrag werden wir zum 15. Dezember 2026 einziehen.
+Detailblatt
+Teilbetrag                                  30,00
+www.salzburg-ag.at/informationsblatt
+office@salzburg-ag.at
+"""
+
+
+def test_spaced_digits_and_merchant_from_domain():
+    ex = extract.extract(SALZBURG_AG)
+    assert ex["amount"] == "120.00"
+    assert ex["merchant"] == "Salzburg AG"
+    assert extract.find_merchant("kostenlos erreichbar:\\nWir sind für Sie da") is None
+
+
+def test_old_documents_are_reevaluated(app, admin):
+    """Verbesserte Erkennung wird auf gespeicherte Dokumente angewendet; vom Benutzer Geändertes bleibt."""
+    import json
+    from app import crypto
+    from app.routes_docs import _aad, store_document
+    ctx = app.state.ctx
+    ids = []
+    for n in range(2):
+        doc_id, dek = store_document(ctx, 1, "shared", ctx.family_key,
+                                     [((b"\x89PNG", "image/png", None), "r.png", f"hash{n}")], {})
+        ctx.ocr.wait(10)
+        old = {"merchant": "kostenlos erreichbar:", "date": "2026-12-01", "amount": "30.00", "currency": "EUR",
+               "doc_type": "Rechnung"}
+        meta = {"title": old["merchant"], "doc_date": old["date"], "amount": old["amount"], "currency": "EUR",
+                "extracted": old}
+        if ids:
+            meta["amount"] = "99.00"  # vom Benutzer geändert
+        with ctx.db.transaction() as conn:
+            conn.execute("UPDATE documents SET meta=?, ocr_text=?, ocr_status='done' WHERE id=?",
+                         (crypto.encrypt(dek, json.dumps(meta).encode(), _aad(doc_id, "meta")),
+                          crypto.encrypt(dek, SALZBURG_AG.encode(), _aad(doc_id, "text")), doc_id))
+        ids.append(doc_id)
+    admin.client.get("/api/docs")
+    ctx.ocr.wait(10)
+    docs = {d["id"]: d["meta"] for d in admin.client.get("/api/docs").json()["documents"]}
+    assert docs[ids[0]]["amount"] == "120.00" and docs[ids[0]]["title"] == "Salzburg AG"
+    assert docs[ids[1]]["amount"] == "99.00" and docs[ids[1]]["extract_version"] == extract.VERSION

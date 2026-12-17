@@ -53,8 +53,20 @@ def _to_decimal(whole: str, cents: str) -> Decimal | None:
         return None
 
 
+# Wird erhöht, wenn sich die Felderkennung verbessert: gespeicherte Dokumente werden dann aus ihrem
+# schon erkannten Text neu ausgewertet (vom Benutzer geänderte Felder bleiben).
+VERSION = 2
+
+# Manche PDFs (z. B. Salzburg AG) setzen Ziffern einzeln: „120 , 00“ statt „120,00“
+SPACED_AMOUNT = re.compile(r"(?<=\d) +([,.]) +(?=\d{2}(?!\d))")
+
+
+def tidy_numbers(text: str) -> str:
+    return SPACED_AMOUNT.sub(r"\1", text)
+
+
 def find_amount(text: str) -> Decimal | None:
-    lines = [l for l in text.splitlines() if l.strip()]
+    lines = [l for l in tidy_numbers(text).splitlines() if l.strip()]
     candidates: list[tuple[int, Decimal]] = []
     for i, line in enumerate(lines):
         amounts = [a for a in (_to_decimal(*m.groups()) for m in AMOUNT.finditer(line)) if a is not None]
@@ -70,7 +82,7 @@ def find_amount(text: str) -> Decimal | None:
             continue
         if TOTAL_WORDS.search(line):
             # stärkere Begriffe zuerst
-            weight = 3 if re.search(r"zu\s*zahlen|gesamtbetrag|rechnungsbetrag|endbetrag|gesamtsumme", line, re.I) else 2
+            weight = 3 if re.search(r"zu\s*zahlen|zahlungsbetrag|gesamtbetrag|rechnungsbetrag|endbetrag|gesamtsumme", line, re.I) else 2
             if re.search(r"\b(bar|karte|gegeben|rückgeld|retour|mwst|ust|netto)\b", line, re.I) and weight < 3:
                 weight = 1
             candidates.append((weight * 1000 + i, max(amounts)))
@@ -153,6 +165,30 @@ def known_merchant(lines: list[str]) -> str | None:
     return best[1] if best else None
 
 
+# Satzteile wie „Wir sind für Sie rund um die Uhr kostenlos erreichbar“ sind nie ein Händlername
+SENTENCE = re.compile(r"\b(wir|sie|ihr|ihre|ihnen|für|und|bei|um|die|der|das|uhr|erreichbar|kundenservice|"
+                      r"rückfragen|herrn?|frau|sehr|geehrte[rn]?|vielen|dank)\b", re.I)
+GENERIC_DOMAINS = {"gmail", "gmx", "yahoo", "outlook", "hotmail", "icloud", "live", "aon", "chello", "google",
+                   "apple", "microsoft", "facebook", "instagram", "youtube", "wko", "help", "post", "gv", "or"}
+LEGAL = {"ag": "AG", "gmbh": "GmbH", "kg": "KG", "og": "OG", "se": "SE", "eu": "EU"}
+
+
+def domain_merchant(text: str) -> str | None:
+    """Unbekannter Absender, Logo nur als Bild: die mehrfach genannte Web-/Mail-Domain wird zum Namen
+    (www.salzburg-ag.at, kundenservice@salzburg-ag.at → „Salzburg AG“)."""
+    counts: dict[str, int] = {}
+    for d in WEB_DOMAIN.findall(text):
+        d = d.lower()
+        if d not in GENERIC_DOMAINS and len(d) >= 3:
+            counts[d] = counts.get(d, 0) + 1
+    if not counts:
+        return None
+    best, n = max(counts.items(), key=lambda kv: kv[1])
+    if n < 2:
+        return None
+    return " ".join(LEGAL.get(w, w.upper() if len(w) <= 3 else w.capitalize()) for w in best.split("-") if w)
+
+
 def find_merchant(text: str) -> str | None:
     head = [l for l in text.splitlines() if l.strip()][:8]  # Händler steht oben
     found = known_merchant(head[:4])
@@ -167,6 +203,9 @@ def find_merchant(text: str) -> str | None:
     for pattern, name in HOUSE_BRANDS:
         if pattern.search(text):
             return name
+    from_domain = domain_merchant(text)
+    if from_domain:
+        return from_domain
     for line in head:
         clean = line.strip(" *-_=|.:")
         letters = sum(ch.isalpha() for ch in clean)
@@ -174,7 +213,7 @@ def find_merchant(text: str) -> str | None:
             continue  # Spaltenkopf der Beträge
         if letters >= 3 and letters / max(len(clean), 1) > 0.6 and not ADDRESS.search(clean) and not re.search(
             r"rechnung|beleg|kassa|bon|datum|tel|www|http|uid|filiale", clean, re.I
-        ):
+        ) and not SENTENCE.search(clean):
             return clean[:60].title() if clean.isupper() else clean[:60]
     return None
 
@@ -208,8 +247,44 @@ MAX_ITEMS = 150
 OLD_PRICE = re.compile(r"\balt(?:er|\.)?\s*preis\b", re.I)
 
 
+# Rabatte bleiben als Einzelposten (damit die Summe stimmt), immer negativ, und zählen nie als Produkt.
+DISCOUNT = re.compile(r"rabatt|nachlass|ersparnis|erspart|gespart|ermäßigung|ermässigung|aktionsvorteil", re.I)
+# Zeilen eines Kassenbons, die nie ein Einzelposten sind: Summen, Steuer, Zahlung, Rückgeld, Bonusprogramme.
+# Gilt auch nachträglich für schon gespeicherte Belege (beim Anzeigen gefiltert).
+NOT_ITEM_ANYWHERE = re.compile(
+    r"summe|rückgeld|rueckgeld|wechselgeld|"
+    r"mehrwertsteuer|umsatzsteuer|kartenzahlung|barzahlung",
+    re.I,
+)
+NOT_ITEM_WHOLE = re.compile(  # nur als ganze Zeile, damit „Barilla“ oder „Total Gel“ Produkte bleiben
+    r"^(gesamt|total|zahlung|zahlbetrag|bezahlt|betrag|saldo|bar|netto|brutto|steuer|karte|gegeben|retour|"
+    r"punkte|bonus|eur|€)\b[\s:.,]*(?:€|eur|%|\d.*)?$",
+    re.I,
+)
+NOT_ITEM_START = re.compile(
+    r"^(zu\s*zahlen|mwst|m\.w\.st|ust\b|bankomat|kredit\s*karte|debit|visa\b|master\s*card|maestro|v\s*pay|"
+    r"apple\s*pay|google\s*pay|gutschein|trinkgeld|jö\b|joe\b)",
+    re.I,
+)
+
+
 def is_item_name(name: str) -> bool:
-    return not OLD_PRICE.search(name or "")
+    n = (name or "").strip(" .:-*")
+    return len(re.sub(r"[^A-Za-zÄÖÜäöüß]", "", n)) >= 2 and not (OLD_PRICE.search(n) or NOT_ITEM_ANYWHERE.search(n) or NOT_ITEM_WHOLE.search(n)
+                                    or NOT_ITEM_START.search(n))
+
+
+def clean_items(items: list) -> list:
+    """Nachträglich für gespeicherte Belege: Nicht-Produkte weg, Rabatte negativ."""
+    out = []
+    for it in items or []:
+        name = str(it.get("name", ""))
+        if not is_item_name(name):
+            continue
+        if DISCOUNT.search(name) and not str(it.get("price", "")).startswith("-"):
+            it = {**it, "price": f"-{it.get('price')}"}
+        out.append(it)
+    return out
 
 
 def _dec(s: str) -> Decimal:
@@ -258,7 +333,11 @@ def find_items(text: str) -> list[dict]:
         name = re.sub(r"\s+\d+(?:,\d+)?\s*[x×*]\s*\d+,\d{2}$", "", m.group(1)).strip(" .:-*")
         if len(re.sub(r"[^A-Za-zÄÖÜäöüß]", "", name)) < 2:
             continue
+        if not is_item_name(name):
+            continue
         price = _dec(m.group(2))
+        if DISCOUNT.search(name) and price > 0:
+            price = -price
         qty = qty_pending[0] if qty_pending and qty_pending[1] == price else 1
         items.append({"name": name[:80], "qty": float(qty), "price": f"{price:.2f}"})
         qty_pending = None
@@ -277,7 +356,7 @@ def extract(text: str) -> dict:
         "amount": f"{amount:.2f}" if amount is not None else None,
         "currency": "EUR" if amount is not None else None,
         "doc_type": doc_type,
-        "items": find_items(text) if doc_type == "Kassenbon" else [],
+        "items": find_items(tidy_numbers(text)) if doc_type == "Kassenbon" else [],
     }
 
 

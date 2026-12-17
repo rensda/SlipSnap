@@ -68,7 +68,7 @@ def _serialize(conn, row, dek: bytes, user: CurrentUser, with_text: bool = False
     meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(row["id"], "meta")))
     meta.pop("doc_type_auto", None)
     if meta.get("items"):  # ältere Erkennung hielt „alter Preis: …“ für einen Artikel
-        meta["items"] = [it for it in meta["items"] if extract.is_item_name(str(it.get("name", "")))]
+        meta["items"] = extract.clean_items(meta["items"])
     meta.pop("category_auto", None)
     if cats is None:
         cats = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, color FROM categories")}
@@ -134,6 +134,8 @@ def _visible(c: AppContext, user: CurrentUser, conn):
             continue
         if row["ocr_status"] == "pending":
             c.ocr.enqueue(row["id"], dek)
+        elif row["ocr_status"] == "done" and doc["meta"].get("extract_version", 1) < extract.VERSION:
+            c.ocr.refresh(row["id"], dek)  # verbesserte Erkennung nachträglich anwenden
         yield row, dek, doc
 
 
