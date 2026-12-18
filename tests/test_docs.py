@@ -112,3 +112,167 @@ def test_pdf_page_render(admin):
     assert admin.client.get(f"/api/docs/{doc_id}/pages/1/render?p=3").status_code == 404
     img = admin.upload("private").json()
     assert admin.client.get(f"/api/docs/{img['id']}/pages/1/render").status_code == 404
+
+
+def _dir_of(settings, doc_id: str) -> Path:
+    return Path(settings.files_dir) / doc_id[:2] / doc_id
+
+
+def test_switch_to_private_rekeys_document(app, family, settings):
+    """„Für alle“ → „nur für mich“: neuer Belegschlüssel, alles neu verschlüsselt.
+
+    Der alte Schlüssel ist mit dem Familienschlüssel (aus dem Master-Schlüssel ableitbar)
+    eingepackt; mit ihm darf danach nichts mehr lesbar sein."""
+    import pytest
+
+    from app import crypto
+    from app.routes_docs import _aad
+    admin, anna = family
+    c = app.state.ctx
+    doc = admin.upload("shared", title="Arztbrief").json()
+    c.ocr.wait(120)
+    with c.db.connect() as conn:
+        old = conn.execute("SELECT * FROM documents WHERE id=?", (doc["id"],)).fetchone()
+    old_dek = crypto.decrypt(c.family_key, old["wrapped_key"], _aad(doc["id"], "key"))
+    with c.db.transaction() as conn:  # erkannter Text (ohne Tesseract in der Testumgebung selbst gesetzt)
+        conn.execute("UPDATE documents SET ocr_text=? WHERE id=?",
+                     (crypto.encrypt(old_dek, b"Befund vertraulich", _aad(doc["id"], "text")), doc["id"]))
+    before = admin.client.get(f"/api/docs/{doc['id']}/pages/1").content
+
+    r = admin.client.patch(f"/api/docs/{doc['id']}", json={"visibility": "private"})
+    assert r.status_code == 200 and r.json()["meta"]["title"] == "Arztbrief"
+
+    with c.db.connect() as conn:
+        row = conn.execute("SELECT * FROM documents WHERE id=?", (doc["id"],)).fetchone()
+    assert row["file_gen"] == 1
+    with pytest.raises(crypto.DecryptionError):
+        crypto.decrypt(old_dek, row["meta"], _aad(doc["id"], "meta"))
+    assert row["ocr_text"] is not None
+    with pytest.raises(crypto.DecryptionError):
+        crypto.decrypt(old_dek, row["ocr_text"], _aad(doc["id"], "text"))
+    files = list(_dir_of(settings, doc["id"]).glob("*.bin"))
+    assert sorted(f.name for f in files) == ["1.g1.bin", "1.g1.thumb.bin"]  # alte Dateien sind gelöscht
+    for f in files:
+        for part in ("file", "thumb"):
+            with pytest.raises(crypto.DecryptionError):
+                crypto.decrypt(old_dek, f.read_bytes(), f"{doc['id']}/1/{part}")
+
+    # Für den Besitzer bleibt alles lesbar, für andere nicht mehr sichtbar
+    assert admin.client.get(f"/api/docs/{doc['id']}/pages/1").content == before
+    assert admin.client.get(f"/api/docs/{doc['id']}/pages/1?thumb=true").status_code == 200
+    d = admin.client.get(f"/api/docs/{doc['id']}").json()
+    assert d["meta"]["title"] == "Arztbrief" and d["text"] == "Befund vertraulich"
+    assert anna.client.get(f"/api/docs/{doc['id']}/pages/1").status_code == 404
+    # Zurück auf „für alle“ und wieder privat: nächste Generation
+    admin.client.patch(f"/api/docs/{doc['id']}", json={"visibility": "shared"})
+    assert anna.client.get(f"/api/docs/{doc['id']}/pages/1").content == before
+    admin.client.patch(f"/api/docs/{doc['id']}", json={"visibility": "private"})
+    assert sorted(f.name for f in _dir_of(settings, doc["id"]).glob("*.bin")) == ["1.g2.bin", "1.g2.thumb.bin"]
+    assert admin.client.get(f"/api/docs/{doc['id']}/export.pdf").status_code == 200
+
+
+def test_rekey_failure_keeps_document_readable(app, admin, settings, monkeypatch):
+    """Scheitert das Umschlüsseln, bleibt das Dokument mit altem Schlüssel und alten Dateien erhalten."""
+    from app import audit
+    doc = admin.upload("shared").json()
+    app.state.ctx.ocr.wait(120)
+
+    def boom(*a, **kw):
+        raise RuntimeError("Absturz beim Speichern")
+
+    monkeypatch.setattr(audit, "log", boom)  # schlägt nach dem Schreiben der neuen Dateien fehl
+    client = new_client_for(admin)
+    r = client.patch(f"/api/docs/{doc['id']}", json={"visibility": "private"})
+    assert r.status_code == 500
+    monkeypatch.undo()
+    assert sorted(f.name for f in _dir_of(settings, doc["id"]).glob("*.bin")) == ["1.bin", "1.thumb.bin"]
+    d = admin.client.get(f"/api/docs/{doc['id']}").json()
+    assert d["visibility"] == "shared"
+    assert admin.client.get(f"/api/docs/{doc['id']}/pages/1").status_code == 200
+
+
+def new_client_for(person):
+    """Gleiche Sitzung, aber Serverfehler als Antwort statt Ausnahme."""
+    from fastapi.testclient import TestClient
+    client = TestClient(person.client.app, base_url=str(person.client.base_url), raise_server_exceptions=False,
+                        headers=dict(person.client.headers))
+    client.cookies = person.client.cookies
+    return client
+
+
+def test_trashed_shared_pages_only_for_owner_or_admin(family):
+    admin, anna = family
+    doc = admin.upload("shared").json()
+    assert admin.client.delete(f"/api/docs/{doc['id']}").status_code == 200
+    # Anna ist weder Besitzerin noch Admin: Seiten im Papierkorb bleiben verborgen
+    assert anna.client.get(f"/api/docs/{doc['id']}/pages/1").status_code == 404
+    assert anna.client.get(f"/api/docs/{doc['id']}/pages/1?thumb=true").status_code == 404
+    assert admin.client.get(f"/api/docs/{doc['id']}/pages/1?thumb=true").status_code == 200
+    # Annas eigenes „für alle“-Dokument im Papierkorb: sie selbst und der Admin sehen es
+    own = anna.upload("shared").json()
+    anna.client.delete(f"/api/docs/{own['id']}")
+    assert anna.client.get(f"/api/docs/{own['id']}/pages/1").status_code == 200
+    assert admin.client.get(f"/api/docs/{own['id']}/pages/1?thumb=true").status_code == 200
+    assert [d["id"] for d in anna.client.get("/api/docs/trash").json()["docs"]] == [own["id"]]
+
+
+def test_create_doc_form_limits(admin):
+    from conftest import jpeg_bytes
+    from app.routes_docs import MAX_PAGES
+    files = [("files", (f"{i}.jpg", jpeg_bytes(), "image/jpeg")) for i in range(MAX_PAGES + 1)]
+    r = admin.client.post("/api/docs", data={"visibility": "private"}, files=files)
+    assert r.status_code == 400
+    r = admin.client.post("/api/docs", data={"visibility": "private", "notes": "x" * 100_000},
+                          files=[("files", ("a.jpg", jpeg_bytes(), "image/jpeg"))])
+    assert r.status_code == 400
+    r = admin.client.post("/api/docs", data={"visibility": "öffentlich"},
+                          files=[("files", ("a.jpg", jpeg_bytes(), "image/jpeg"))])
+    assert r.status_code == 422
+    r = admin.client.post("/api/docs", data={"visibility": "private"},
+                          files=[("files", ("a.jpg", b"x" * (5 * 1024 * 1024 + 1), "image/jpeg"))])
+    assert r.status_code == 413
+    r = admin.client.post("/api/docs", content=b"", headers={
+        "Content-Type": "multipart/form-data; boundary=x", "Content-Length": str(10**12)})
+    assert r.status_code == 413
+    r = admin.upload("private", title="Klein", tags="a,b")
+    assert r.status_code == 200 and r.json()["meta"]["tags"] == ["a", "b"]
+
+
+def test_upload_processing_limited_and_off_event_loop():
+    """Höchstens UPLOAD_SLOTS Uploads werden gleichzeitig verarbeitet, und zwar im Threadpool."""
+    import asyncio
+    import threading
+    import time
+
+    from app import routes_docs
+    lock = threading.Lock()
+    running = {"now": 0, "max": 0}
+    loop_threads = set()
+
+    def work():
+        loop_threads.add(threading.current_thread() is threading.main_thread())
+        with lock:
+            running["now"] += 1
+            running["max"] = max(running["max"], running["now"])
+        time.sleep(0.05)
+        with lock:
+            running["now"] -= 1
+
+    async def main():
+        ticks = 0
+
+        async def ticker():
+            nonlocal ticks
+            while True:
+                ticks += 1
+                await asyncio.sleep(0.005)
+
+        t = asyncio.create_task(ticker())
+        await asyncio.gather(*(routes_docs._in_upload_slot(work) for _ in range(6)))
+        t.cancel()
+        return ticks
+
+    ticks = asyncio.run(main())
+    assert running["max"] == routes_docs.UPLOAD_SLOTS == 2
+    assert loop_threads == {False}
+    assert ticks > 10  # die Ereignisschleife lief während der Verarbeitung weiter

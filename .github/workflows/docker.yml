@@ -5,6 +5,11 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+  # Täglicher Sicherheitslauf: Abhängigkeiten prüfen, Image ohne Cache neu bauen
+  # (holt Debian-/Python-Sicherheitsupdates), mit Trivy prüfen und als :latest veröffentlichen
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -46,6 +51,8 @@ jobs:
           context: .
           load: true
           tags: slipsnap:scan
+          pull: true
+          no-cache: ${{ github.event_name == 'schedule' }}
           cache-from: type=gha
       - name: HEIC im Image prüfen (ohne GPL-Encoder x265)
         run: |
@@ -100,5 +107,7 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: VERSION=${{ steps.version.outputs.v }}
+          pull: true
+          no-cache: ${{ github.event_name == 'schedule' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

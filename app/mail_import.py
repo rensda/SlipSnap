@@ -25,6 +25,7 @@ EXT = {".pdf": "application/pdf", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", "
        ".heic": "image/heic", ".webp": "image/webp"}
 MIN_IMAGE = 30 * 1024  # kleinere Bilder sind meist Logos/Signaturen
 MAX_PER_RUN = 50
+MAX_MESSAGE = 50 * 1024 * 1024  # größere Nachrichten werden nicht abgeholt (Schutz vor Speicher-Überlauf)
 SKIP_LOG = 20  # so viele nicht übernommene Nachrichten werden zur Kontrolle angezeigt
 # Absender schreiben PDF-Anhänge oft mit falschem oder allgemeinem Typ
 PDF_ALIASES = {"application/x-pdf", "application/acrobat", "application/vnd.pdf", "text/pdf", "text/x-pdf",
@@ -221,13 +222,14 @@ class MailImporter:
         result = {"ok": True, "imported": 0, "skipped": 0, "error": None}
         skipped_log = list(cfg.get("skipped_log") or [])
 
-        def note_skip(msg, reason, folder):
+        def note_skip(msg, reason, folder, parts=None):
             sender = parseaddr(_text(msg.get("From"))) if msg is not None else ("", "")
             result["skipped"] += 1
             entry = {"at": datetime.now().isoformat(timespec="seconds"), "folder": folder,
                      "from": (sender[1] or sender[0])[:200],
                      "subject": _text(msg.get("Subject")).strip()[:200] if msg is not None else "",
-                     "reason": reason, "parts": parts_summary(msg) if msg is not None else []}
+                     "reason": reason,
+                     "parts": parts if parts is not None else (parts_summary(msg) if msg is not None else [])}
             same = ("folder", "from", "subject", "reason")  # wiederholte Versuche nur einmal anzeigen
             skipped_log[:] = [e for e in skipped_log if any(e.get(k) != entry[k] for k in same)]
             skipped_log.insert(0, entry)
@@ -292,6 +294,12 @@ class MailImporter:
 
         from . import routes_docs as docs
 
+        size, head = _size_and_header(conn, uid)
+        if size is not None and size > MAX_MESSAGE:
+            note_skip(head, f"Nachricht zu groß ({size / 1024 / 1024:.0f} MB, höchstens "
+                            f"{MAX_MESSAGE // 1024 // 1024} MB)", folder, parts=[])
+            conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
+            return
         typ, msg_data = conn.uid("FETCH", uid, "(BODY.PEEK[])")
         raw = next((p[1] for p in msg_data or [] if isinstance(p, tuple)), None)
         if typ != "OK" or raw is None:
@@ -350,6 +358,30 @@ class MailImporter:
         if row is None:
             raise RuntimeError("Kein gültiger Besitzer für importierte Dokumente gewählt")
         return row["id"]
+
+
+_SIZE = re.compile(rb"RFC822\.SIZE\s+(\d+)")
+
+
+def _size_and_header(conn, uid) -> tuple[int | None, Message | None]:
+    """Größe (RFC822.SIZE) und Absender/Betreff einer Nachricht, ohne den Inhalt zu laden.
+
+    Liefert der Server keine Größe, ist sie None (dann wird normal abgeholt)."""
+    try:
+        typ, data = conn.uid("FETCH", uid, "(RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)])")
+    except Exception:  # noqa: BLE001
+        return None, None
+    if typ != "OK":
+        return None, None
+    size, head = None, None
+    for item in data or []:
+        meta = item[0] if isinstance(item, tuple) else item
+        if isinstance(meta, bytes) and size is None:
+            m = _SIZE.search(meta)
+            size = int(m.group(1)) if m else None
+        if isinstance(item, tuple) and head is None and isinstance(item[1], bytes):
+            head = email.message_from_bytes(item[1])
+    return size, head
 
 
 JUNK_NAMES = re.compile(r"^(spam|junk|junk[- ]?e-?mails?|bulk[- ]?mail|spamverdacht|werbung)$", re.I)

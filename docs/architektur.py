@@ -124,7 +124,7 @@ imap=box(1100,265,220,60,"E-Mail-Postfächer","IMAP, ein oder mehrere Konten, nu
 od=box(1100,345,220,70,"OneDrive","Microsoft Graph, OAuth (eigene App-Registrierung)","ext")
 gd=box(1100,435,220,70,"Google Drive","Drive API, OAuth (nur eigene Dateien)","ext")
 group(1080,580,260,280,"GitHub","gh",True)
-ga=box(1100,615,220,85,"GitHub Actions","Tests · pip-audit · Trivy bei jedem Push auf main","gh")
+ga=box(1100,615,220,105,"GitHub Actions","Tests · pip-audit · Trivy · CodeQL bei jedem Push und täglich (Neubau mit Sicherheitsupdates) · Dependabot","gh")
 gr=box(1100,740,220,85,"ghcr.io","Image rensda/slipsnap:latest","gh")
 
 edge(pwa,uv,1,60/70,0,0.5)

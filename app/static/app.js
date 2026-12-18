@@ -1724,10 +1724,12 @@ function describeSchedule(s) {
 
 function lanSetupSheet(pid, t, onDone) {
   const val = (f) => (t.settings && t.settings[f.name] != null ? t.settings[f.name] : "");
+  const isSecret = (f) => f.type === "password" || !!f.secret;
+  const isSet = (f) => !!(t.secrets_set && t.secrets_set[f.name]);
   const field = (f) => f.type === "textarea"
-    ? `<div class="cell stack"><label for="f-${f.name}" class="sub">${esc(f.label)}</label><textarea id="f-${f.name}" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="${esc(f.placeholder || "")}">${esc(val(f))}</textarea></div>`
+    ? `<div class="cell stack"><label for="f-${f.name}" class="sub">${esc(f.label)}</label><textarea id="f-${f.name}" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="${esc(isSecret(f) && isSet(f) ? "gespeichert – leer lassen = unverändert" : (f.placeholder || ""))}">${isSecret(f) ? "" : esc(val(f))}</textarea></div>`
     : `<div class="cell"><label for="f-${f.name}">${esc(f.label)}</label><input id="f-${f.name}" ${f.type === "password" ? 'type="password"' : f.type === "number" ? 'inputmode="numeric"' : ""} autocomplete="off" autocapitalize="none" spellcheck="false"
-        placeholder="${esc(f.type === "password" && t.secrets_set && t.secrets_set[f.name] ? "unverändert" : ((f.placeholder || "") + (f.required ? "" : " (optional)")).trim())}" value="${f.type === "password" ? "" : esc(val(f))}"></div>`;
+        placeholder="${esc(isSecret(f) && isSet(f) ? "unverändert" : ((f.placeholder || "") + (f.required ? "" : " (optional)")).trim())}" value="${isSecret(f) ? "" : esc(val(f))}"></div>`;
   openSheet(`${sheetNav(`${t.name}`, "Abbrechen", '<button class="navbtn right" id="ok">Sichern</button>')}<main>
     <p class="section-foot">${esc(LAN_HELP[pid] || "")}</p>
     <div class="section-title">Verbindung</div><div class="group">${t.fields.map(field).join("")}</div>
