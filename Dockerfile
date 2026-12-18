@@ -1,5 +1,5 @@
 # SlipSnap – ein Container, keine externen Dienste
-FROM python:3.13-slim
+FROM python:3.15-slim
 
 ARG VERSION=dev
 ENV PYTHONDONTWRITEBYTECODE=1 \
