@@ -118,10 +118,12 @@
 <text x="1210.0" y="487.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Dateien)</text>
 <rect x="1080" y="580" width="260" height="280" rx="6" fill="#e1d5e7" stroke="#9673a6" stroke-dasharray="6 4"/>
 <text x="1092" y="602" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1a1a1a">GitHub</text>
-<rect x="1100" y="615" width="220" height="85" rx="8" fill="#e1d5e7" stroke="#9673a6"/>
-<text x="1210.0" y="647.2" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">GitHub Actions</text>
-<text x="1210.0" y="661.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Tests · pip-audit · Trivy bei jedem</text>
-<text x="1210.0" y="675.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Push auf main</text>
+<rect x="1100" y="615" width="220" height="105" rx="8" fill="#e1d5e7" stroke="#9673a6"/>
+<text x="1210.0" y="643.5" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">GitHub Actions</text>
+<text x="1210.0" y="657.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Tests · pip-audit · Trivy · CodeQL</text>
+<text x="1210.0" y="671.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">bei jedem Push und täglich (Neubau</text>
+<text x="1210.0" y="685.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">mit Sicherheitsupdates) ·</text>
+<text x="1210.0" y="698.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Dependabot</text>
 <rect x="1100" y="740" width="220" height="85" rx="8" fill="#e1d5e7" stroke="#9673a6"/>
 <text x="1210.0" y="779.1" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">ghcr.io</text>
 <text x="1210.0" y="793.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Image rensda/slipsnap:latest</text>
@@ -148,7 +150,7 @@
 <path d="M450.0,705.0 L445.5,696.0 L454.5,696.0 Z" fill="#555555"/>
 <path d="M637.5,620.0 L637.5,696.0" fill="none" stroke="#555555" stroke-width="1.3"/>
 <path d="M637.5,705.0 L633.0,696.0 L642.0,696.0 Z" fill="#555555"/>
-<path d="M1210.0,700.0 L1210.0,731.0" fill="none" stroke="#555555" stroke-width="1.3"/>
+<path d="M1210.0,720.0 L1210.0,731.0" fill="none" stroke="#555555" stroke-width="1.3"/>
 <path d="M1210.0,740.0 L1205.5,731.0 L1214.5,731.0 Z" fill="#555555"/>
 <path d="M1100.0,782.5 L1060.0,782.5 L1060.0,640.0 L1029.0,640.0" fill="none" stroke="#555555" stroke-width="1.3" stroke-dasharray="6 4"/>
 <path d="M1020.0,640.0 L1029.0,635.5 L1029.0,644.5 Z" fill="#555555"/>
