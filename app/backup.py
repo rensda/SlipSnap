@@ -23,6 +23,9 @@ from .db import Database
 
 SETTINGS_KEY = "backup"
 MIN_PASSPHRASE = 12
+GIB = 1024 ** 3
+MAX_RESTORE_UPLOAD = 20 * GIB  # größte hochladbare Backup-Datei
+MAX_RESTORE_TOTAL = 50 * GIB  # höchstens so viele Bytes werden beim Wiederherstellen entpackt
 
 
 def backup_config(ctx) -> dict:
@@ -108,14 +111,25 @@ def extract(src, passphrase: str, staging: Path) -> dict:
     reader = io.BufferedReader(bc.DecryptingReader(src, key, header), buffer_size=bc.CHUNK)
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True)
+    total = 0
     with tarfile.open(fileobj=reader, mode="r|gz") as tar:
         for member in tar:
             if not member.isfile() or not _safe_member(member.name):
                 continue
+            if member.size < 0 or total + member.size > MAX_RESTORE_TOTAL:
+                raise bc.BackupError(f"Backup ist zu groß (höchstens {MAX_RESTORE_TOTAL // GIB} GB entpackt)")
             target = staging / member.name
             target.parent.mkdir(parents=True, exist_ok=True)
+            written = 0
             with tar.extractfile(member) as fsrc, open(target, "wb") as fdst:
-                shutil.copyfileobj(fsrc, fdst)
+                while chunk := fsrc.read(bc.CHUNK):
+                    written += len(chunk)
+                    if written > member.size:
+                        raise bc.BackupError("Backup ist beschädigt (Datei größer als angegeben)")
+                    fdst.write(chunk)
+            if written != member.size:
+                raise bc.BackupError("Backup ist beschädigt (Datei unvollständig)")
+            total += written
     if not reader.raw.done:
         raise bc.BackupError("Backup-Datei ist unvollständig")
     manifest_path = staging / "manifest.json"

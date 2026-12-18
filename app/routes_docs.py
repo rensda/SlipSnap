@@ -15,10 +15,11 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from . import crypto, export, extract, ocr
@@ -308,7 +309,7 @@ def _doc_pdf(c: AppContext, conn, row, dek, doc) -> bytes:
     pages = conn.execute(
         "SELECT page_no, mime FROM document_pages WHERE document_id=? ORDER BY page_no", (row["id"],)
     ).fetchall()
-    contents = [(p["mime"], c.files.read_page(row["id"], p["page_no"], dek)) for p in pages]
+    contents = [(p["mime"], c.files.read_page(row["id"], p["page_no"], dek, gen=row["file_gen"])) for p in pages]
     m = doc["meta"]
     return export.build_pdf(
         contents, title=m.get("title") or m.get("doc_type") or "Dokument",
@@ -518,28 +519,71 @@ def _products(docs: list[dict], limit: int = 15) -> list[dict]:
     return [{"name": p["name"], "count": p["count"], "total": f"{p['total']:.2f}", "last_price": p["last"]} for p in top]
 
 
-@router.post("")
-async def create_doc(
-    files: list[UploadFile] = File(...),
-    visibility: Literal["private", "shared"] = Form(...),
-    doc_type: str = Form(""),
-    title: str = Form(""),
-    doc_date: str = Form(""),
-    notes: str = Form(""),
-    category_id: str = Form(""),
-    tags: str = Form(""),
-    c: AppContext = Depends(ctx),
-    user: CurrentUser = Depends(current_user),
-):
-    if not files or len(files) > MAX_PAGES:
-        raise HTTPException(400, f"Bitte 1 bis {MAX_PAGES} Dateien auswählen")
+# Hochladen: Virenscan, PDF-Entschärfung, Bildumwandlung und Verschlüsselung blockieren und
+# brauchen viel Speicher. Sie laufen im Threadpool, höchstens UPLOAD_SLOTS gleichzeitig.
+UPLOAD_SLOTS = 2
+FORM_FIELD_LIMIT = 64 * 1024  # Textfelder (Titel, Notizen …) eines Uploads
+_upload_sems: dict = {}
+
+
+def _upload_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _upload_sems.get(loop)
+    if sem is None:
+        for old in [k for k in _upload_sems if k.is_closed()]:
+            del _upload_sems[old]
+        sem = _upload_sems[loop] = asyncio.Semaphore(UPLOAD_SLOTS)
+    return sem
+
+
+async def _in_upload_slot(fn, *args, **kwargs):
+    async with _upload_semaphore():
+        return await run_in_threadpool(fn, *args, **kwargs)
+
+
+async def _read_upload_form(request: Request, c: AppContext):
+    """Liest das Formular mit Grenzen für Dateizahl, Feldgröße und Gesamtgröße.
+
+    Gibt (Textfelder, [(Daten, MIME, Dateiname)]) zurück."""
     limit = c.settings.max_upload_mb * 1024 * 1024
+    too_big = HTTPException(413, f"Datei zu groß (max. {c.settings.max_upload_mb} MB)")
+    try:
+        length = int(request.headers.get("content-length", "0"))
+    except ValueError as exc:
+        raise HTTPException(400, "Ungültige Anfrage") from exc
+    if length > MAX_PAGES * limit + 1024 * 1024:
+        raise too_big
+    form = await request.form(max_files=MAX_PAGES, max_fields=20, max_part_size=FORM_FIELD_LIMIT)
+    fields: dict[str, str] = {}
     raw = []
-    for f in files:
-        data = await f.read(limit + 1)
-        if len(data) > limit:
-            raise HTTPException(413, f"Datei zu groß (max. {c.settings.max_upload_mb} MB)")
-        raw.append((data, f.content_type or "", f.filename or ""))
+    try:
+        for name, f in form.multi_items():
+            if isinstance(f, StarletteUploadFile):
+                data = await f.read(limit + 1)
+                if len(data) > limit:
+                    raise too_big
+                raw.append((data, f.content_type or "", f.filename or ""))
+            else:
+                fields.setdefault(name, f)
+    finally:
+        await form.close()
+    return fields, raw
+
+
+@router.post("")
+async def create_doc(request: Request, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
+    fields, raw = await _read_upload_form(request, c)
+    if not raw or len(raw) > MAX_PAGES:
+        raise HTTPException(400, f"Bitte 1 bis {MAX_PAGES} Dateien auswählen")
+    visibility = fields.get("visibility")
+    if visibility not in ("private", "shared"):
+        raise HTTPException(422, "Sichtbarkeit fehlt oder ist ungültig")
+    return await _in_upload_slot(_create_doc, c, user, raw, visibility, fields)
+
+
+def _create_doc(c: AppContext, user: CurrentUser, raw: list, visibility: str, fields: dict) -> dict:
+    doc_type, category_id = fields.get("doc_type", ""), fields.get("category_id", "")
+    notes = fields.get("notes", "")
     reject_same_file(c, raw, user.id, user.key)
     removed: list[str] = []
     pages = prepare_pages(raw, c, removed, source="app")
@@ -549,8 +593,9 @@ async def create_doc(
     if doc_type.strip():
         with c.db.connect() as conn:
             doc_type = dt.key_for(conn, doc_type)
-    meta = _clean_meta({"title": title, "doc_type": doc_type, "doc_date": doc_date, "notes": notes,
-                        "category_id": category_id or None, "tags": tags.split(",")})
+    meta = _clean_meta({"title": fields.get("title", ""), "doc_type": doc_type, "doc_date": fields.get("doc_date", ""),
+                        "notes": notes, "category_id": category_id or None,
+                        "tags": fields.get("tags", "").split(",")})
     wrap_key = c.family_key if visibility == "shared" else user.key
     doc_id, dek = store_document(c, user.id, visibility, wrap_key, pages, meta,
                                  auto_type=not doc_type.strip(), auto_category=not category_id.strip())
@@ -571,29 +616,27 @@ async def inbox(request: Request, visibility: Literal["private", "shared"] = "sh
     from .routes_auth import user_from_upload_token
 
     auth = request.headers.get("authorization", "")
-    found = user_from_upload_token(c, auth[7:].strip()) if auth.lower().startswith("bearer ") else None
+    found = await run_in_threadpool(user_from_upload_token, c, auth[7:].strip()) \
+        if auth.lower().startswith("bearer ") else None
     if found is None:
         await asyncio.sleep(1)
         raise HTTPException(401, "Upload-Schlüssel ungültig")
     user_id, user_key = found
-    limit = c.settings.max_upload_mb * 1024 * 1024
-    form = await request.form(max_files=MAX_PAGES, max_fields=20, max_part_size=limit)
-    raw = []
-    for _name, f in form.multi_items():
-        if isinstance(f, StarletteUploadFile):
-            data = await f.read(limit + 1)
-            if len(data) > limit:
-                raise HTTPException(413, f"Datei zu groß (max. {c.settings.max_upload_mb} MB)")
-            raw.append((data, f.content_type or "", f.filename or ""))
+    _, raw = await _read_upload_form(request, c)
     if not raw:
         raise HTTPException(400, "Keine Datei erhalten")
+    doc_id = await _in_upload_slot(_inbox_store, c, user_id, user_key, raw, visibility)
+    return {"ok": True, "id": doc_id, "message": "In SlipSnap gesichert"}
+
+
+def _inbox_store(c: AppContext, user_id: int, user_key: bytes, raw: list, visibility: str) -> str:
     reject_same_file(c, raw, user_id, user_key)
     removed: list[str] = []
     pages = prepare_pages(raw, c, removed, source="share")
     meta = _clean_meta({"tags": [], "notes": security_note(removed)})
     wrap_key = c.family_key if visibility == "shared" else user_key
     doc_id, _ = store_document(c, user_id, visibility, wrap_key, pages, meta, source="share")
-    return {"ok": True, "id": doc_id, "message": "In SlipSnap gesichert"}
+    return doc_id
 
 
 def prepare_pages(raw: list[tuple[bytes, str, str]], c: AppContext | None = None,
@@ -722,13 +765,16 @@ def get_doc(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = Depen
 def get_page(doc_id: str, page_no: int, thumb: bool = False, c: AppContext = Depends(ctx),
              user: CurrentUser = Depends(current_user)):
     with c.db.connect() as conn:
-        _, dek = _load(c, user, conn, doc_id, deleted=None)
+        row, dek = _load(c, user, conn, doc_id, deleted=None)
+        # Papierkorb: nur wer das Dokument wiederherstellen/löschen darf, sieht die Seiten
+        if row["deleted_at"] is not None and not _may_delete(user, row):
+            raise HTTPException(404, "Nicht gefunden")
         page = conn.execute(
             "SELECT mime, has_thumb FROM document_pages WHERE document_id=? AND page_no=?", (doc_id, page_no)
         ).fetchone()
     if page is None or (thumb and not page["has_thumb"]):
         raise HTTPException(404, "Nicht gefunden")
-    data = c.files.read_page(doc_id, page_no, dek, thumb=thumb)
+    data = c.files.read_page(doc_id, page_no, dek, thumb=thumb, gen=row["file_gen"])
     return Response(data, media_type="image/jpeg" if thumb else page["mime"],
                     headers={"Cache-Control": "private, max-age=3600"})
 
@@ -738,13 +784,13 @@ def render_page(doc_id: str, page_no: int, p: int = Query(1, ge=1, le=500), c: A
                 user: CurrentUser = Depends(current_user)):
     """PDF-Seite p als Bild. X-Page-Count nennt die Seitenzahl des PDFs."""
     with c.db.connect() as conn:
-        _, dek = _load(c, user, conn, doc_id)
+        row, dek = _load(c, user, conn, doc_id)
         page = conn.execute(
             "SELECT mime FROM document_pages WHERE document_id=? AND page_no=?", (doc_id, page_no)
         ).fetchone()
     if page is None or page["mime"] != "application/pdf":
         raise HTTPException(404, "Nicht gefunden")
-    data = c.files.read_page(doc_id, page_no, dek)
+    data = c.files.read_page(doc_id, page_no, dek, gen=row["file_gen"])
     count = ocr.pdf_page_count(data)
     if p > count:
         raise HTTPException(404, "Nicht gefunden")
@@ -785,40 +831,83 @@ class UpdateDoc(BaseModel):
 
 @router.patch("/{doc_id}")
 def update_doc(doc_id: str, body: UpdateDoc, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
-    with c.db.transaction() as conn:
-        row, dek = _load(c, user, conn, doc_id)
-        meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(doc_id, "meta")))
-        changes = body.model_dump(exclude_unset=True)
-        visibility = changes.pop("visibility", None)
-        before = dict(meta)
-        if "doc_type" in changes:
-            changes["doc_type"] = dt.key_for(conn, changes["doc_type"])
-        if changes:
-            meta.update(_clean_meta(meta | changes))
+    rekeyed: tuple[int, int, list[int]] | None = None  # (alte Generation, neue Generation, Seiten)
+    try:
+        with c.db.transaction() as conn:
+            row, dek = _load(c, user, conn, doc_id)
+            meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(doc_id, "meta")))
+            changes = body.model_dump(exclude_unset=True)
+            visibility = changes.pop("visibility", None)
+            before = dict(meta)
             if "doc_type" in changes:
-                meta.pop("doc_type_auto", None)
-            if "category_id" in changes:
-                meta.pop("category_auto", None)
-        wrapped = row["wrapped_key"]
-        if visibility and visibility != row["visibility"]:
-            if row["owner_id"] != user.id:
-                raise HTTPException(403, "Nur der Besitzer kann die Sichtbarkeit ändern")
-            new_key = c.family_key if visibility == "shared" else user.key
-            wrapped = crypto.encrypt(new_key, dek, _aad(doc_id, "key"))
-        conn.execute(
-            "UPDATE documents SET meta=?, wrapped_key=?, visibility=?, "
-            "updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?",
-            (crypto.encrypt(dek, json.dumps(meta).encode(), _aad(doc_id, "meta")), wrapped,
-             visibility or row["visibility"], doc_id),
-        )
-        new_vis = visibility or row["visibility"]
-        fields = audit.changed_fields(before, meta, changes.keys())
-        if fields:
-            audit.log(conn, user.id, "update", doc_id, new_vis, row["owner_id"], fields=fields)
-        if new_vis != row["visibility"]:
-            audit.log(conn, user.id, "visibility", doc_id, new_vis, row["owner_id"], to=new_vis)
-        row = conn.execute("SELECT * FROM documents WHERE id=?", (doc_id,)).fetchone()
-        return _serialize(conn, row, dek, user, with_text=True)
+                changes["doc_type"] = dt.key_for(conn, changes["doc_type"])
+            if changes:
+                meta.update(_clean_meta(meta | changes))
+                if "doc_type" in changes:
+                    meta.pop("doc_type_auto", None)
+                if "category_id" in changes:
+                    meta.pop("category_auto", None)
+            wrapped = row["wrapped_key"]
+            ocr_text = row["ocr_text"]
+            gen = row["file_gen"]
+            if visibility and visibility != row["visibility"]:
+                if row["owner_id"] != user.id:
+                    raise HTTPException(403, "Nur der Besitzer kann die Sichtbarkeit ändern")
+                if visibility == "private":
+                    # Der alte Belegschlüssel ist mit dem Familienschlüssel eingepackt, also aus dem
+                    # Master-Schlüssel ableitbar (z. B. mit einem älteren Datenbank-Backup). Deshalb
+                    # bekommt das Dokument einen neuen Schlüssel und wird vollständig neu verschlüsselt.
+                    new_dek = crypto.random_key()
+                    gen = row["file_gen"] + 1
+                    page_nos = _reencrypt_files(c, conn, doc_id, dek, new_dek, row["file_gen"], gen)
+                    rekeyed = (row["file_gen"], gen, page_nos)
+                    if ocr_text is not None:
+                        ocr_text = crypto.encrypt(new_dek, _text(row, dek).encode(), _aad(doc_id, "text"))
+                    dek = new_dek
+                new_key = c.family_key if visibility == "shared" else user.key
+                wrapped = crypto.encrypt(new_key, dek, _aad(doc_id, "key"))
+            conn.execute(
+                "UPDATE documents SET meta=?, wrapped_key=?, visibility=?, ocr_text=?, file_gen=?, "
+                "updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?",
+                (crypto.encrypt(dek, json.dumps(meta).encode(), _aad(doc_id, "meta")), wrapped,
+                 visibility or row["visibility"], ocr_text, gen, doc_id),
+            )
+            new_vis = visibility or row["visibility"]
+            fields = audit.changed_fields(before, meta, changes.keys())
+            if fields:
+                audit.log(conn, user.id, "update", doc_id, new_vis, row["owner_id"], fields=fields)
+            if new_vis != row["visibility"]:
+                audit.log(conn, user.id, "visibility", doc_id, new_vis, row["owner_id"], to=new_vis)
+            row = conn.execute("SELECT * FROM documents WHERE id=?", (doc_id,)).fetchone()
+            result = _serialize(conn, row, dek, user, with_text=True)
+    except BaseException:
+        if rekeyed:  # Datenbank unverändert: die neu geschriebenen Dateien wieder entfernen
+            c.files.delete_generation(doc_id, rekeyed[1], rekeyed[2])
+        raise
+    if rekeyed:
+        # Erst nach dem Commit: die mit dem alten Schlüssel verschlüsselten Dateien löschen
+        c.files.delete_generation(doc_id, rekeyed[0], rekeyed[2])
+        if row["ocr_status"] == "pending":
+            c.ocr.enqueue(doc_id, dek)
+    return result
+
+
+def _reencrypt_files(c: AppContext, conn, doc_id: str, old_dek: bytes, new_dek: bytes,
+                     old_gen: int, new_gen: int) -> list[int]:
+    """Schreibt alle Seiten und Vorschaubilder mit new_dek als neue Generation. Gibt die Seiten zurück."""
+    pages = conn.execute("SELECT page_no, has_thumb FROM document_pages WHERE document_id=? ORDER BY page_no",
+                         (doc_id,)).fetchall()
+    page_nos = [p["page_no"] for p in pages]
+    try:
+        for p in pages:
+            data = c.files.read_page(doc_id, p["page_no"], old_dek, gen=old_gen)
+            thumb = c.files.read_page(doc_id, p["page_no"], old_dek, thumb=True, gen=old_gen) \
+                if p["has_thumb"] else None
+            c.files.write_page(doc_id, p["page_no"], new_dek, data, thumb, gen=new_gen)
+    except BaseException:
+        c.files.delete_generation(doc_id, new_gen, page_nos)
+        raise
+    return page_nos
 
 
 @router.post("/{doc_id}/ocr")

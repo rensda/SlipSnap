@@ -12,7 +12,7 @@ import hashlib
 import secrets
 import time
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import httpx
 
@@ -166,7 +166,7 @@ class OneDrive(Provider):
                 for i in r.json().get("value", []) if i["name"].endswith(".slipsnap")]
 
     def download(self, file_id: str, dest: Path) -> None:
-        with self.client() as http, http.stream("GET", f"{self.graph}/me/drive/items/{file_id}/content",
+        with self.client() as http, http.stream("GET", f"{self.graph}/me/drive/items/{quote(file_id, safe='')}/content",
                                                  headers=self.headers()) as r:
             self._check(r, "Download von OneDrive")
             with open(dest, "wb") as f:
@@ -175,7 +175,7 @@ class OneDrive(Provider):
 
     def delete(self, file_id: str) -> None:
         with self.client() as http:
-            r = http.delete(f"{self.graph}/me/drive/items/{file_id}", headers=self.headers())
+            r = http.delete(f"{self.graph}/me/drive/items/{quote(file_id, safe='')}", headers=self.headers())
         if r.status_code not in (204, 404):
             self._check(r, "Löschen auf OneDrive")
 
@@ -199,7 +199,7 @@ class GoogleDrive(Provider):
     def _folder(self, http: httpx.Client) -> str:
         c = self.config()
         if c.get("folder_id"):
-            r = http.get(f"{self.api}/files/{c['folder_id']}", params={"fields": "id,trashed"}, headers=self.headers())
+            r = http.get(f"{self.api}/files/{quote(c['folder_id'], safe='')}", params={"fields": "id,trashed"}, headers=self.headers())
             if r.status_code == 200 and not r.json().get("trashed"):
                 return c["folder_id"]
         r = self._check(http.post(f"{self.api}/files", headers=self.headers(), params={"fields": "id"},
@@ -242,7 +242,7 @@ class GoogleDrive(Provider):
                 for f in r.json().get("files", []) if f["name"].endswith(".slipsnap")]
 
     def download(self, file_id: str, dest: Path) -> None:
-        with self.client() as http, http.stream("GET", f"{self.api}/files/{file_id}", params={"alt": "media"},
+        with self.client() as http, http.stream("GET", f"{self.api}/files/{quote(file_id, safe='')}", params={"alt": "media"},
                                                  headers=self.headers()) as r:
             self._check(r, "Download von Google Drive")
             with open(dest, "wb") as f:
@@ -251,7 +251,7 @@ class GoogleDrive(Provider):
 
     def delete(self, file_id: str) -> None:
         with self.client() as http:
-            r = http.delete(f"{self.api}/files/{file_id}", headers=self.headers())
+            r = http.delete(f"{self.api}/files/{quote(file_id, safe='')}", headers=self.headers())
         if r.status_code not in (204, 404):
             self._check(r, "Löschen auf Google Drive")
 
