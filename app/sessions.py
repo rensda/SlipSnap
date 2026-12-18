@@ -13,6 +13,7 @@ from typing import Any
 
 COOKIE = "slipsnap_sid"
 PENDING_TTL = 600  # Sekunden für laufende Anmelde-/Registrierungsvorgänge
+MAX_ANONYMOUS = 2000  # höchstens so viele nicht angemeldete Sitzungen gleichzeitig (Schutz vor Speicherflutung)
 
 
 @dataclass
@@ -61,9 +62,14 @@ class SessionStore:
             return s
 
     def create(self) -> Session:
-        s = Session(sid=secrets.token_urlsafe(32), expires_at=time.time() + self._lifetime)
+        """Neue, nicht angemeldete Sitzung; sie lebt nur so lange wie ein Anmeldevorgang."""
+        s = Session(sid=secrets.token_urlsafe(32), expires_at=time.time() + PENDING_TTL)
         with self._lock:
             self._purge()
+            anon = [v for v in self._items.values() if v.user_id is None]
+            if len(anon) >= MAX_ANONYMOUS:
+                for v in sorted(anon, key=lambda v: v.expires_at)[: len(anon) - MAX_ANONYMOUS + 1]:
+                    del self._items[v.sid]
             self._items[s.sid] = s
         return s
 
@@ -71,6 +77,7 @@ class SessionStore:
         """Neue Sitzungs-ID nach Anmeldung (Schutz vor Session Fixation)."""
         new = self.create()
         new.user_id, new.user_key = old.user_id, old.user_key
+        new.expires_at = time.time() + self._lifetime
         self.delete(old.sid)
         return new
 
@@ -78,9 +85,10 @@ class SessionStore:
         with self._lock:
             self._items.pop(sid, None)
 
-    def delete_user(self, user_id: int) -> None:
+    def delete_user(self, user_id: int, keep: str | None = None) -> None:
+        """Alle Sitzungen des Benutzers beenden (außer ``keep``)."""
         with self._lock:
-            for sid in [k for k, v in self._items.items() if v.user_id == user_id]:
+            for sid in [k for k, v in self._items.items() if v.user_id == user_id and k != keep]:
                 del self._items[sid]
 
     def _purge(self) -> None:

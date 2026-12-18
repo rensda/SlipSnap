@@ -1,0 +1,22 @@
+# Täglich nach neuen Versionen mit Sicherheitsfixes suchen (Pull Requests werden von der täglichen Prüfung übernommen)
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: daily
+      time: "03:00"
+      timezone: Europe/Vienna
+    open-pull-requests-limit: 10
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: daily
+      time: "03:00"
+      timezone: Europe/Vienna
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: daily
+      time: "03:00"
+      timezone: Europe/Vienna

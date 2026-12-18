@@ -318,3 +318,34 @@ def test_several_accounts_and_migration(app, admin):
     assert admin.client.delete("/api/mail-import/accounts/1").status_code == 200
     assert [a["id"] for a in admin.client.get("/api/mail-import").json()["accounts"]] == ["2"]
     assert admin.client.put("/api/mail-import/accounts/9", json={}).status_code == 404
+
+
+def test_oversized_message_is_skipped_with_reason(app, admin):
+    from app import mail_import
+
+    big = message("Riesig", parts=[(pdf_bytes(), "application", "pdf", "gross.pdf", False)])
+    fetched = []
+
+    class SizeImap(FakeImap):
+        def uid(self, cmd, *args):
+            if cmd == "FETCH" and "RFC822.SIZE" in args[1]:
+                size = mail_import.MAX_MESSAGE + 1 if args[0] == b"1" else len(self.msgs[args[0]])
+                head = self.msgs[args[0]].split(b"\n\n")[0]
+                return "OK", [(f"1 (UID {args[0].decode()} RFC822.SIZE {size} BODY[HEADER.FIELDS (FROM SUBJECT)] {{n}}".encode(), head), b")"]
+            if cmd == "FETCH":
+                fetched.append(args[0])
+            return super().uid(cmd, *args)
+
+    fake = SizeImap({b"1": big, b"2": message("Klein", parts=[(pdf_bytes("gray"), "application", "pdf", "k.pdf", False)])})
+    ctx = app.state.ctx
+    ctx.mail = MailImporter(ctx, connect_fn=lambda cfg: fake)
+    me = next(u["id"] for u in admin.client.get("/api/users").json()["users"])
+    assert save(admin, {"enabled": True, "host": "imap.example.com", "username": "x", "password": "y",
+                        "owner_id": me}).status_code == 200
+    r = admin.client.post("/api/mail-import/run").json()
+    assert r["imported"] == 1 and r["skipped"] == 1
+    assert fetched == [b"2"]  # die große Nachricht wurde nie ganz geladen
+    assert fake.seen == {b"1", b"2"}
+    e = first(admin)["skipped_log"][0]
+    assert e["subject"] == "Riesig" and e["from"] == "rechnung@shop.example"
+    assert e["reason"].startswith("Nachricht zu groß") and "höchstens 50 MB" in e["reason"]

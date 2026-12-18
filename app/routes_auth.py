@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import secrets
 import time
 
@@ -27,6 +28,8 @@ from . import crypto, keys
 from .context import AppContext
 from .deps import CurrentUser, any_session, ctx, current_user, set_session_cookie
 from .sessions import COOKIE, Session
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api")
 
@@ -180,7 +183,8 @@ def register_finish(body: RegisterFinish, response: Response, c: AppContext = De
             require_user_verification=True,
         )
     except Exception as exc:
-        raise HTTPException(400, f"Passkey konnte nicht geprüft werden: {exc}") from exc
+        log.info("Passkey-Registrierung abgelehnt: %s", exc)
+        raise HTTPException(400, "Passkey konnte nicht geprüft werden") from exc
 
     mode = pending["mode"]
     recovery_code = None
@@ -374,13 +378,18 @@ def passkeys_list(c: AppContext = Depends(ctx), user: CurrentUser = Depends(curr
 
 @router.delete("/passkeys/{cred_id}")
 def passkey_delete(cred_id: str, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
-    raw = base64url_to_bytes(cred_id)
+    try:
+        raw = base64url_to_bytes(cred_id)
+    except ValueError:
+        raise HTTPException(404, "Nicht gefunden") from None
     with c.db.transaction() as conn:
         count = conn.execute("SELECT COUNT(*) FROM credentials WHERE user_id=?", (user.id,)).fetchone()[0]
         if count <= 1:
             raise HTTPException(400, "Der letzte Passkey kann nicht gelöscht werden")
         if not conn.execute("DELETE FROM credentials WHERE id=? AND user_id=?", (raw, user.id)).rowcount:
             raise HTTPException(404, "Nicht gefunden")
+    # z. B. gestohlenes Handy: dessen Sitzung darf nicht weiterlaufen
+    c.sessions.delete_user(user.id, keep=user.session.sid)
     return {"ok": True}
 
 
@@ -429,6 +438,7 @@ class Passphrase(BaseModel):
 def set_passphrase(body: Passphrase, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     with c.db.transaction() as conn:
         keys.add_wrap(conn, user.id, user.key, "passphrase", body.passphrase)
+    c.sessions.delete_user(user.id, keep=user.session.sid)  # andere Geräte abmelden
     return {"ok": True}
 
 
@@ -437,4 +447,5 @@ def renew_recovery_code(c: AppContext = Depends(ctx), user: CurrentUser = Depend
     code = crypto.new_recovery_code()
     with c.db.transaction() as conn:
         keys.add_wrap(conn, user.id, user.key, "recovery", code)
+    c.sessions.delete_user(user.id, keep=user.session.sid)  # andere Geräte abmelden
     return {"recovery_code": code}

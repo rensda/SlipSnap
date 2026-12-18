@@ -20,11 +20,15 @@ log = logging.getLogger("slipsnap.storage")
 THUMB_SIZE = (480, 480)
 IMAGE_MIMES = {"image/jpeg", "image/png", "image/webp", "image/heic", "image/heif", "image/gif"}
 PDF_MIME = "application/pdf"
-MAX_PIXELS = 120_000_000
+# 50 Megapixel: reicht für 48-MP-Handyfotos (8064×6048 ≈ 48,8 MP), begrenzt aber den
+# Arbeitsspeicher beim Dekodieren (RGB: ca. 150 MB pro Bild).
+MAX_PIXELS = 50_000_000
 # Gespeicherte Bilder: 3000 px an der langen Seite (A4 ≈ 250 dpi) und JPEG-Qualität 82.
 # Ein 12-MP-Handyfoto wird dadurch etwa 3-mal kleiner, Text und Texterkennung bleiben gleich gut.
 STORE_MAX_SIDE = 3000
 STORE_QUALITY = 82
+# Pillow warnt ab MAX_IMAGE_PIXELS und bricht ab dem Doppelten ab; die Warnung wird
+# in normalize_upload zum Fehler, damit gilt überall dieselbe Grenze.
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 
 
@@ -52,6 +56,54 @@ def heif_available() -> bool:
     return shutil.which("heif-convert") is not None
 
 
+_HEIF_CONTAINERS = {b"meta": 4, b"iprp": 0, b"ipco": 0}  # Kästen mit Unterkästen (Zahl = Kopf-Bytes)
+
+
+def _boxes(data: bytes, start: int, end: int):
+    """ISO-BMFF-Kästen in data[start:end]: (Typ, Inhalt-Anfang, Ende)."""
+    pos = start
+    while pos + 8 <= end:
+        size = int.from_bytes(data[pos:pos + 4], "big")
+        kind = data[pos + 4:pos + 8]
+        head = 8
+        if size == 1:
+            if pos + 16 > end:
+                return
+            size = int.from_bytes(data[pos + 8:pos + 16], "big")
+            head = 16
+        elif size == 0:
+            size = end - pos
+        if size < head or pos + size > end:
+            return
+        yield kind, pos + head, pos + size
+        pos += size
+
+
+def heif_dimensions(data: bytes) -> list[tuple[int, int]]:
+    """Bildgrößen aus den „ispe“-Kästen (meta/iprp/ipco), ohne das Bild zu dekodieren."""
+    found: list[tuple[int, int]] = []
+
+    def walk(start: int, end: int, depth: int) -> None:
+        for kind, body, stop in _boxes(data, start, end):
+            if kind == b"ispe" and stop - body >= 12:
+                found.append((int.from_bytes(data[body + 4:body + 8], "big"),
+                              int.from_bytes(data[body + 8:body + 12], "big")))
+            elif kind in _HEIF_CONTAINERS and depth < 4:
+                walk(body + _HEIF_CONTAINERS[kind], stop, depth + 1)
+
+    walk(0, len(data), 0)
+    return found
+
+
+def check_heif_size(data: bytes) -> None:
+    """Lehnt HEIF-Bilder über MAX_PIXELS ab, bevor heif-convert sie dekodiert."""
+    dims = heif_dimensions(data)
+    if not dims:
+        raise UnsupportedFile("HEIC-Bild konnte nicht gelesen werden")
+    if any(w * h > MAX_PIXELS for w, h in dims):
+        raise UnsupportedFile(f"Bild ist zu groß (max. {MAX_PIXELS // 1_000_000} Megapixel)")
+
+
 def _decode_heif(data: bytes) -> Image.Image:
     """Dekodiert HEIC/HEIF mit heif-convert zu PNG und öffnet es mit Pillow.
 
@@ -59,6 +111,7 @@ def _decode_heif(data: bytes) -> Image.Image:
     """
     if not heif_available():
         raise UnsupportedFile("HEIC-Bilder werden auf diesem Server nicht unterstützt")
+    check_heif_size(data)  # vor dem Dekodieren: heif-convert würde das ganze Bild entpacken
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / "in.heic"
         dst = Path(tmp) / "out.png"
@@ -94,10 +147,12 @@ def normalize_upload(data: bytes, mime: str) -> tuple[bytes, str, bytes | None]:
             warnings.simplefilter("error", Image.DecompressionBombWarning)
             img = _decode_heif(data) if heif else Image.open(io.BytesIO(data))
             if img.width * img.height > MAX_PIXELS:
-                raise UnsupportedFile("Bild ist zu groß (max. 120 Megapixel)")
+                raise UnsupportedFile(f"Bild ist zu groß (max. {MAX_PIXELS // 1_000_000} Megapixel)")
             img.load()
     except UnsupportedFile:
         raise
+    except (Image.DecompressionBombWarning, Image.DecompressionBombError) as exc:
+        raise UnsupportedFile(f"Bild ist zu groß (max. {MAX_PIXELS // 1_000_000} Megapixel)") from exc
     except Exception as exc:
         raise UnsupportedFile("Nur Bilder (JPEG, PNG, HEIC, WebP) und PDFs werden unterstützt") from exc
     if not heif:
@@ -128,22 +183,40 @@ class FileStore:
             raise ValueError("ungültige ID")
         return self.root / doc_id[:2] / doc_id
 
-    def write_page(self, doc_id: str, page_no: int, dek: bytes, data: bytes, thumb: bytes | None) -> None:
+    # Dateigeneration: beim Umschlüsseln (neuer Belegschlüssel) werden die Seiten unter neuen
+    # Namen geschrieben, erst nach dem Commit der Datenbank verschwinden die alten Dateien.
+    # Generation 0 behält die bisherigen Namen (1.bin, 1.thumb.bin).
+    @staticmethod
+    def _name(page_no: int, gen: int, thumb: bool) -> str:
+        stem = f"{page_no}" if not gen else f"{page_no}.g{gen}"
+        return f"{stem}.thumb.bin" if thumb else f"{stem}.bin"
+
+    def write_page(self, doc_id: str, page_no: int, dek: bytes, data: bytes, thumb: bytes | None,
+                   gen: int = 0) -> None:
         d = self._dir(doc_id)
         d.mkdir(parents=True, exist_ok=True)
-        self._atomic(d / f"{page_no}.bin", crypto.encrypt(dek, data, f"{doc_id}/{page_no}/file"))
+        self._atomic(d / self._name(page_no, gen, False), crypto.encrypt(dek, data, f"{doc_id}/{page_no}/file"))
         if thumb:
-            self._atomic(d / f"{page_no}.thumb.bin", crypto.encrypt(dek, thumb, f"{doc_id}/{page_no}/thumb"))
+            self.write_thumb(doc_id, page_no, dek, thumb, gen)
 
-    def write_thumb(self, doc_id: str, page_no: int, dek: bytes, thumb: bytes) -> None:
+    def write_thumb(self, doc_id: str, page_no: int, dek: bytes, thumb: bytes, gen: int = 0) -> None:
         d = self._dir(doc_id)
-        self._atomic(d / f"{page_no}.thumb.bin", crypto.encrypt(dek, thumb, f"{doc_id}/{page_no}/thumb"))
+        self._atomic(d / self._name(page_no, gen, True), crypto.encrypt(dek, thumb, f"{doc_id}/{page_no}/thumb"))
 
-    def read_page(self, doc_id: str, page_no: int, dek: bytes, thumb: bool = False) -> bytes:
-        suffix = "thumb.bin" if thumb else "bin"
+    def delete_thumb(self, doc_id: str, page_no: int, gen: int = 0) -> None:
+        (self._dir(doc_id) / self._name(page_no, gen, True)).unlink(missing_ok=True)
+
+    def read_page(self, doc_id: str, page_no: int, dek: bytes, thumb: bool = False, gen: int = 0) -> bytes:
         part = "thumb" if thumb else "file"
-        blob = (self._dir(doc_id) / f"{page_no}.{suffix}").read_bytes()
+        blob = (self._dir(doc_id) / self._name(page_no, gen, thumb)).read_bytes()
         return crypto.decrypt(dek, blob, f"{doc_id}/{page_no}/{part}")
+
+    def delete_generation(self, doc_id: str, gen: int, page_nos) -> None:
+        """Löscht Seiten und Vorschaubilder einer Generation (z. B. nach dem Umschlüsseln)."""
+        d = self._dir(doc_id)
+        for page_no in page_nos:
+            for thumb in (False, True):
+                (d / self._name(page_no, gen, thumb)).unlink(missing_ok=True)
 
     def delete_document(self, doc_id: str) -> None:
         shutil.rmtree(self._dir(doc_id), ignore_errors=True)

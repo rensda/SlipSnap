@@ -71,7 +71,7 @@ def _scan_all(c: AppContext, user_id: int, user_key: bytes, job: virusscan.ScanA
     from .routes_docs import _aad
     try:
         with c.db.connect() as conn:
-            rows = conn.execute("SELECT id, owner_id, visibility, wrapped_key, meta, deleted_at, created_at FROM documents "
+            rows = conn.execute("SELECT id, owner_id, visibility, wrapped_key, meta, deleted_at, created_at, file_gen FROM documents "
                                 "WHERE visibility='shared' OR owner_id=? ORDER BY created_at", (user_id,)).fetchall()
             pages: dict[str, list[int]] = {}
             for p in conn.execute("SELECT document_id, page_no FROM document_pages ORDER BY page_no"):
@@ -90,7 +90,7 @@ def _scan_all(c: AppContext, user_id: int, user_key: bytes, job: virusscan.ScanA
                 continue
             for page_no in pages.get(row["id"], []):
                 try:
-                    data = c.files.read_page(row["id"], page_no, dek)
+                    data = c.files.read_page(row["id"], page_no, dek, gen=row["file_gen"])
                 except (OSError, crypto.DecryptionError):
                     job.unreadable += 1
                     continue
