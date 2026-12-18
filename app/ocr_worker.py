@@ -40,10 +40,21 @@ class OcrWorker:
         for f in futures:
             f.result(timeout)
 
+    def _file_gen(self, doc_id: str) -> int | None:
+        with self.ctx.db.connect() as conn:
+            row = conn.execute("SELECT file_gen FROM documents WHERE id=?", (doc_id,)).fetchone()
+        return row["file_gen"] if row else None
+
     def _run(self, doc_id: str, dek: bytes) -> None:
+        gen = self._file_gen(doc_id)
         try:
             self._process(doc_id, dek)
         except Exception:
+            if gen is not None and self._file_gen(doc_id) != gen:
+                # Während der Erkennung neu verschlüsselt (Wechsel auf „nur für mich“): der alte
+                # Schlüssel passt nicht mehr. Status bleibt „pending“, der nächste Auftrag läuft mit dem neuen.
+                log.info("OCR für %s abgebrochen: Dokument wurde neu verschlüsselt", doc_id)
+                return
             log.exception("OCR für %s fehlgeschlagen", doc_id)
             with self.ctx.db.transaction() as conn:
                 conn.execute("UPDATE documents SET ocr_status='failed' WHERE id=?", (doc_id,))
@@ -54,20 +65,27 @@ class OcrWorker:
     def _process(self, doc_id: str, dek: bytes) -> None:
         c = self.ctx
         with c.db.connect() as conn:
+            doc = conn.execute("SELECT file_gen FROM documents WHERE id=?", (doc_id,)).fetchone()
             pages = conn.execute(
                 "SELECT page_no, mime, has_thumb FROM document_pages WHERE document_id=? ORDER BY page_no", (doc_id,)
             ).fetchall()
-        if not pages:
+        if doc is None or not pages:
             return
-        contents = [(p["mime"], c.files.read_page(doc_id, p["page_no"], dek)) for p in pages]
+        gen = doc["file_gen"]
+        contents = [(p["mime"], c.files.read_page(doc_id, p["page_no"], dek, gen=gen)) for p in pages]
 
         # Vorschaubilder für PDFs nachreichen
         for p, (mime, data) in zip(pages, contents):
             if mime == "application/pdf" and not p["has_thumb"]:
                 thumb = ocr.pdf_thumbnail(data)
                 if thumb:
-                    c.files.write_thumb(doc_id, p["page_no"], dek, thumb)
+                    c.files.write_thumb(doc_id, p["page_no"], dek, thumb, gen)
                     with c.db.transaction() as conn:
+                        now = conn.execute("SELECT file_gen FROM documents WHERE id=?", (doc_id,)).fetchone()
+                        if now is None or now["file_gen"] != gen:
+                            # inzwischen umgeschlüsselt oder gelöscht: nichts mit dem alten Schlüssel liegen lassen
+                            c.files.delete_thumb(doc_id, p["page_no"], gen)
+                            return
                         conn.execute("UPDATE document_pages SET has_thumb=1 WHERE document_id=? AND page_no=?",
                                      (doc_id, p["page_no"]))
 

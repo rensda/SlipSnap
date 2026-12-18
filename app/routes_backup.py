@@ -11,10 +11,12 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
+from starlette.datastructures import UploadFile as StarletteUploadFile
+from starlette.formparsers import MultiPartException, MultiPartParser
 
 from . import backup, backup_crypto, cloud
 from .backup_service import SERVER, all_ids
@@ -252,18 +254,56 @@ def _restore_from(request: Request, c: AppContext, src_path: Path, passphrase: s
         _restore_lock.release()
 
 
+_FORM_SLACK = 1024 * 1024  # Platz für Passphrase und Multipart-Rahmen
+
+
+def _too_big() -> HTTPException:
+    return HTTPException(413, f"Backup-Datei zu groß (höchstens {backup.MAX_RESTORE_UPLOAD // backup.GIB} GB)")
+
+
+async def _limited(stream, cap: int):
+    n = 0
+    async for chunk in stream:
+        n += len(chunk)
+        if n > cap:
+            raise _too_big()
+        yield chunk
+
+
 @router.post("/restore")
-async def restore_upload(request: Request, file: UploadFile = File(...), passphrase: str = Form(...),
-                         c: AppContext = Depends(ctx)):
+async def restore_upload(request: Request, c: AppContext = Depends(ctx)):
+    # Formular selbst lesen: erst Berechtigung prüfen, dann den Upload mit Größenlimit annehmen
+    # (FastAPI würde die Datei sonst schon vorher ungebremst zwischenspeichern).
     _may_restore(request, c)
-    fd, tmp = tempfile.mkstemp(prefix="slipsnap-restore-", dir=c.settings.data_dir)
+    cap = backup.MAX_RESTORE_UPLOAD + _FORM_SLACK
     try:
-        with os.fdopen(fd, "wb") as out:
-            while chunk := await file.read(1024 * 1024):
-                out.write(chunk)
-        return _restore_from(request, c, Path(tmp), passphrase)
+        if int(request.headers.get("content-length") or 0) > cap:
+            raise _too_big()
+    except ValueError:
+        raise HTTPException(400, "Ungültige Anfrage") from None
+    if not request.headers.get("content-type", "").startswith("multipart/form-data"):
+        raise HTTPException(400, "Bitte eine Backup-Datei wählen")
+    try:
+        form = await MultiPartParser(request.headers, _limited(request.stream(), cap),
+                                     max_files=1, max_fields=5).parse()
+    except MultiPartException as exc:
+        raise HTTPException(400, f"Upload fehlerhaft: {exc.message}") from exc
+    try:
+        file, passphrase = form.get("file"), form.get("passphrase")
+        if not isinstance(file, StarletteUploadFile):
+            raise HTTPException(400, "Bitte eine Backup-Datei wählen")
+        if not isinstance(passphrase, str) or not passphrase:
+            raise HTTPException(400, "Bitte die Backup-Passphrase eingeben")
+        fd, tmp = tempfile.mkstemp(prefix="slipsnap-restore-", dir=c.settings.data_dir)
+        try:
+            with os.fdopen(fd, "wb") as out:
+                while chunk := await file.read(1024 * 1024):
+                    out.write(chunk)
+            return _restore_from(request, c, Path(tmp), passphrase)
+        finally:
+            Path(tmp).unlink(missing_ok=True)
     finally:
-        Path(tmp).unlink(missing_ok=True)
+        await form.close()
 
 
 class CloudRestore(BaseModel):

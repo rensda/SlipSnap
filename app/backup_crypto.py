@@ -17,6 +17,9 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 MAGIC = b"SLIPSNAP-BACKUP1"
 CHUNK = 1024 * 1024
 T_COST, M_COST, PAR = 3, 64 * 1024, 2
+# Beim Einlesen höchstens das Vierfache der Standardwerte zulassen: Die Parameter stehen in der
+# (noch nicht geprüften) Datei, ein präpariertes Backup könnte sonst viel Speicher/Rechenzeit erzwingen.
+MAX_T_COST, MAX_M_COST, MAX_PAR = 4 * T_COST, 4 * M_COST, 4 * PAR
 
 
 class BackupError(Exception):
@@ -72,8 +75,10 @@ def read_header(f) -> tuple[bytes, int, int, int, bytes]:
         raise BackupError("Keine SlipSnap-Backup-Datei")
     salt = head[len(MAGIC):len(MAGIC) + 16]
     t, m, p = struct.unpack(">BIB", head[len(MAGIC) + 16:])
-    if not (1 <= t <= 10 and 8 <= m <= 1024 * 1024 and 1 <= p <= 16):
+    if not (1 <= t and 8 <= m and 1 <= p):
         raise BackupError("Ungültige Backup-Datei")
+    if t > MAX_T_COST or m > MAX_M_COST or p > MAX_PAR:
+        raise BackupError("Ungültige Backup-Datei (Schlüsselparameter zu hoch)")
     return salt, t, m, p, head
 
 

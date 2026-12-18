@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import time
 import zipfile
 from datetime import datetime
 
@@ -308,3 +309,75 @@ def test_upload_is_downscaled_and_recompressed():
     small = io.BytesIO()
     Image.new("RGB", (800, 600), "white").save(small, "PNG")
     assert Image.open(io.BytesIO(storage.normalize_upload(small.getvalue(), "image/png")[0])).size == (800, 600)
+
+
+@pytest.mark.parametrize("cls", [cloud.OneDrive, cloud.GoogleDrive])
+def test_cloud_file_id_is_url_encoded(app, tmp_path, cls):
+    seen = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append((req.method, req.url.raw_path.decode()))
+        return httpx.Response(204) if req.method == "DELETE" else httpx.Response(200, content=b"x")
+
+    prov = cls(app.state.ctx.settings_store, httpx.MockTransport(handler))
+    prov.save(client_id="cid", refresh_token="rt", access_token="at", expires_at=time.time() + 3600)
+    evil = "../../me?x=1#/y"
+    prov.download(evil, tmp_path / "dl")
+    prov.delete(evil)
+    assert len(seen) == 2
+    for _, path in seen:
+        assert "../" not in path and "?x=1" not in path and "#" not in path
+        assert "..%2F..%2Fme%3Fx%3D1%23%2Fy" in path
+
+
+def test_restore_limits(app, admin, settings, monkeypatch, tmp_path):
+    from app import routes_backup
+
+    admin.upload("private", title="Gross")
+    admin.client.post("/api/backup/passphrase", json={"passphrase": PASS})
+    blob = admin.client.get("/api/backup/download").content
+
+    # Upload-Limit: zu große Datei wird mit 413 abgewiesen, nichts bleibt liegen
+    monkeypatch.setattr(backup, "MAX_RESTORE_UPLOAD", len(blob) - 1)
+    monkeypatch.setattr(routes_backup, "_FORM_SLACK", 0)
+    r = admin.client.post("/api/backup/restore", data={"passphrase": PASS},
+                          files={"file": ("b.slipsnap", blob, "application/octet-stream")})
+    assert r.status_code == 413 and "zu groß" in r.json()["detail"]
+    assert not list(settings.data_dir.glob("slipsnap-restore-*"))
+    assert not (settings.data_dir / ".restore-staging").exists()
+
+    # auch ohne (oder mit falscher) Content-Length: beim Lesen gezählt
+    import asyncio
+
+    async def chunks():
+        for _ in range(5):
+            yield b"x" * 100
+
+    async def drain():
+        return [c async for c in routes_backup._limited(chunks(), 250)]
+    with pytest.raises(Exception) as exc:
+        asyncio.run(drain())
+    assert getattr(exc.value, "status_code", None) == 413
+    monkeypatch.undo()
+
+    # Entpack-Limit
+    monkeypatch.setattr(backup, "MAX_RESTORE_TOTAL", 1000)
+    with pytest.raises(backup_crypto.BackupError, match="zu groß"):
+        backup.extract(io.BytesIO(blob), PASS, tmp_path / "staging")
+    monkeypatch.undo()
+    assert backup.extract(io.BytesIO(blob), PASS, tmp_path / "staging")["documents"] == 1
+
+
+def test_backup_header_argon2_params_capped():
+    import struct
+
+    salt = b"s" * 16
+    ok = backup_crypto._header(salt, backup_crypto.T_COST, backup_crypto.M_COST, backup_crypto.PAR)
+    assert backup_crypto.read_header(io.BytesIO(ok))[1:4] == (backup_crypto.T_COST, backup_crypto.M_COST, backup_crypto.PAR)
+    for t, m, p in ((backup_crypto.MAX_T_COST + 1, backup_crypto.M_COST, 1),
+                    (3, backup_crypto.MAX_M_COST + 1, 1),
+                    (3, 1024 * 1024, 2),  # 1 GiB
+                    (3, backup_crypto.M_COST, backup_crypto.MAX_PAR + 1)):
+        head = backup_crypto.MAGIC + salt + struct.pack(">BIB", t, m, p)
+        with pytest.raises(backup_crypto.BackupError):
+            backup_crypto.read_header(io.BytesIO(head))

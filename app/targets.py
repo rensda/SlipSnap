@@ -26,6 +26,11 @@ def _is_backup(name: str) -> bool:
     return name.startswith(PREFIX) and name.endswith(SUFFIX)
 
 
+def _is_secret(f: dict) -> bool:
+    """Passwörter und als ``secret`` markierte Felder (z. B. privater Schlüssel) verlassen den Server nie."""
+    return f["type"] == "password" or bool(f.get("secret"))
+
+
 class Target:
     id = ""
     name = ""
@@ -51,8 +56,8 @@ class Target:
 
     def status(self) -> dict:
         c = self.config()
-        public = {f["name"]: c.get(f["name"]) for f in self.fields if f["type"] != "password"}
-        secrets_set = {f["name"]: bool(c.get(f["name"])) for f in self.fields if f["type"] == "password"}
+        public = {f["name"]: c.get(f["name"]) for f in self.fields if not _is_secret(f)}
+        secrets_set = {f["name"]: bool(c.get(f["name"])) for f in self.fields if _is_secret(f)}
         ok = self.configured()
         return {"configured": ok, "connected": ok, "account": self.describe() if ok else None,
                 "last": c.get("last"), "settings": public, "secrets_set": secrets_set,
@@ -66,7 +71,7 @@ class Target:
         new = {k: v for k, v in c.items() if k in ("last", "schedule", "last_scheduled")}
         for f in self.fields:
             v = values.get(f["name"])
-            if f["type"] == "password" and (v is None or v == ""):
+            if _is_secret(f) and (v is None or (isinstance(v, str) and v.strip() == "")):
                 v = c.get(f["name"])  # leer lassen = unverändert
             if isinstance(v, str):
                 v = v.strip() if f["type"] != "textarea" else v.strip() + "\n"
@@ -204,7 +209,7 @@ class SftpTarget(Target):
         {"name": "username", "label": "Benutzer", "type": "text", "required": True, "placeholder": "backup"},
         {"name": "password", "label": "Passwort", "type": "password", "required": False, "placeholder": "Passwort"},
         {"name": "private_key", "label": "Privater Schlüssel (statt Passwort)", "type": "textarea", "required": False,
-         "placeholder": "-----BEGIN OPENSSH PRIVATE KEY-----"},
+         "secret": True, "placeholder": "-----BEGIN OPENSSH PRIVATE KEY-----"},
         {"name": "path", "label": "Ordner", "type": "text", "required": True, "placeholder": "/backups/slipsnap"},
     ]
 

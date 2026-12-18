@@ -205,6 +205,26 @@ def test_sftp_host_key_change_resets_on_new_host(app):
     assert "host_key" not in prov.config()  # neuer Server: neu lernen
 
 
+def test_sftp_private_key_is_secret(app, admin):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    pem = Ed25519PrivateKey.generate().private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.OpenSSH, serialization.NoEncryption()).decode()
+    cl = admin.client
+    body = {"host": "nas", "username": "rene", "private_key": pem, "path": "/b"}
+    assert cl.post("/api/backup/targets/sftp/settings", json=body).status_code == 200
+    st = cl.get("/api/backup/status").json()["targets"]["sftp"]
+    key_body = pem.splitlines()[1]
+    assert key_body not in str(st) and "private_key" not in st["settings"]
+    assert st["secrets_set"]["private_key"] is True
+    # leer lassen = unverändert
+    r = cl.post("/api/backup/targets/sftp/settings", json={**body, "private_key": "  ", "path": "/c"})
+    assert r.status_code == 200, r.text
+    cfg = app.state.ctx.backup.provider("sftp").config()
+    assert cfg["private_key"].strip() == pem.strip() and cfg["path"] == "/c"
+
+
 class FakeSmb:
     """Verhält sich wie das Modul smbclient für UNC-Pfade \\\\server\\share\\..."""
 
