@@ -1025,8 +1025,7 @@ async function viewDoc(id) {
   const sugg = suggestionChips(d);
   render(`<div class="navbar doc-nav"><div class="row"><a class="navbtn" href="#/">${icon("back")} Dokumente</a>
       <div class="title-inline ellipsis">${esc(docTitle(d))}</div><button class="navbtn right" id="save">Sichern</button></div></div>
-    <main class="doc-main"><div class="doc-split"><div class="doc-preview"><div class="pages ${d.pages.length > 1 ? "multi" : ""}" id="pages">${d.pages.map(() => '<div class="page"><span class="spinner"></span></div>').join("")}</div>
-    ${d.pages.length > 1 ? `<div class="section-foot">${d.pages.length} Seiten – seitlich wischen</div>` : ""}</div>
+    <main class="doc-main"><div class="doc-split"><div class="doc-preview">${pagesHtml(d)}</div>
     <div class="doc-side">${d.duplicates && d.duplicates.length ? `<div class="section-title">Gleiche Datei gespeichert</div><div class="group">${d.duplicates.map((x) => `
       <a class="cell indent" href="#/dokument/${esc(x.id)}"><span class="badge-ico bg-orange">${icon("doc")}</span><div class="grow"><div class="ellipsis">${esc(x.title || "Dokument")}</div><div class="sub">${esc(fmtDate(x.date))}</div></div>${icon("chev", "chev")}</a>`).join("")}</div>
       <div class="section-foot">Die Datei ist byte-gleich zweimal gespeichert (gleicher Hash). Lösche eines der beiden. Neue Kopien legt SlipSnap nicht mehr an.</div>` : ""}
@@ -1121,8 +1120,9 @@ async function viewDoc(id) {
   if (del) del.onclick = () => openSheet(`<main><p></p><div class="group"><div class="cell sub">Das Dokument kommt in den Papierkorb und kann 30 Tage lang wiederhergestellt werden.</div>
       <button class="cell destructive" id="really">Löschen</button></div><p></p><div class="group"><button class="cell action" data-close>Abbrechen</button></div></main>`,
     (el, close) => { $("#really", el).onclick = async () => { try { await api(`/api/docs/${id}`, { method: "DELETE" }); close(); state.docs = null; toast("In den Papierkorb verschoben"); location.hash = "#/"; } catch (err) { toast(err.message); } }; });
-  // Seiten laden
-  const pages = $$("#pages .page");
+  // Seiten laden (bei mehreren Dateien je Karte: Kopfzeile oben, Inhalt darunter)
+  const pages = $$("#pages .page-body");
+  const heads = $$("#pages .page-head .cnt");
   d.pages.forEach(async (p, i) => {
     try {
       if (p.mime === "application/pdf") {
@@ -1142,7 +1142,10 @@ async function viewDoc(id) {
           const [u] = await load(n);
           pages[i].insertAdjacentHTML("beforeend", `<img src="${u}" alt="Seite ${n}">`);
         }
-        pages[i].insertAdjacentHTML("beforeend", `<a class="linkbtn" href="/api/docs/${esc(id)}/pages/${p.page_no}" data-file="print">PDF öffnen${count > 30 ? ` (${count} Seiten)` : ""}</a>`);
+        if (heads[i]) heads[i].textContent = count === 1 ? "1 Seite" : `${count} Seiten`;
+        const open = `<a class="linkbtn" href="/api/docs/${esc(id)}/pages/${p.page_no}" data-file="print">PDF öffnen${count > 30 ? ` (${count} Seiten)` : ""}</a>`;
+        // mehrere Dateien: „Öffnen“ steht in der Kopfzeile; unten nur, wenn nicht alle Seiten gezeigt werden
+        if (!heads[i] || count > 30) pages[i].insertAdjacentHTML("beforeend", open);
         return;
       }
       // v: nach dem Drehen („Text neu“) nicht das zwischengespeicherte alte Bild zeigen
@@ -1153,6 +1156,27 @@ async function viewDoc(id) {
       pages[i].innerHTML = `<img src="${url}" alt="Seite ${p.page_no}">`;
     } catch { pages[i].textContent = "Seite konnte nicht geladen werden"; }
   });
+}
+
+// Vorschau: eine Karte je Datei. Bei mehreren Dateien (z. B. Mail-Anhänge) trägt jede Karte
+// eine Kopfzeile (Nummer, Dateiname, Seitenzahl, „PDF öffnen“), die Karten behalten ihre eigene
+// Höhe und lange PDFs scrollen innerhalb der Karte – so verschiebt eine mehrseitige Datei nicht
+// die Darstellung der einseitigen daneben.
+function pagesHtml(d) {
+  const n = d.pages.length;
+  if (n <= 1) return `<div class="pages" id="pages">${d.pages.map(() => '<div class="page"><div class="page-body"><span class="spinner"></span></div></div>').join("")}</div>`;
+  const names = d.meta.original_names || [];
+  const anyPdf = d.pages.some((p) => p.mime === "application/pdf");
+  const cards = d.pages.map((p, i) => {
+    const pdf = p.mime === "application/pdf";
+    const name = names[i] || (anyPdf ? `Datei ${i + 1}` : `Seite ${i + 1}`);
+    return `<div class="page"><div class="page-head"><span class="no">${i + 1}/${n}</span>
+      <span class="name ellipsis">${esc(name)}</span><span class="cnt"></span>
+      ${pdf ? `<a href="/api/docs/${esc(d.id)}/pages/${p.page_no}" data-file="print">Öffnen</a>` : ""}</div>
+      <div class="page-body"><span class="spinner"></span></div></div>`;
+  }).join("");
+  return `<div class="pages multi" id="pages">${cards}</div>
+    <div class="section-foot">${n} ${anyPdf ? "Dateien" : "Seiten"} – seitlich wischen</div>`;
 }
 
 // „Erkannt“-Vorschläge als Chip direkt unter dem jeweiligen Feld
@@ -1371,7 +1395,7 @@ async function viewMailImport(id) {
   const isNew = id === "neu";
   const [{ accounts, intervals }, { users }] = await Promise.all([api("/api/mail-import"), api("/api/users")]);
   const cfg = isNew ? { name: "", enabled: true, interval: 15, host: "", security: "ssl", port: 993, username: "", has_password: false,
-    folder: "INBOX", include_junk: false, owner_id: state.user.id, skipped_log: [] } : accounts.find((a) => a.id === id);
+    folder: "INBOX", include_junk: false, skip_extras: true, owner_id: state.user.id, skipped_log: [] } : accounts.find((a) => a.id === id);
   if (!cfg) { location.hash = "#/email-import"; return; }
   cfg.intervals = intervals;
   const active = users.filter((u) => u.status === "active");
@@ -1391,6 +1415,9 @@ async function viewMailImport(id) {
       <div class="cell"><label for="fo">Ordner</label><input id="fo" autocapitalize="none" placeholder="INBOX" value="${esc(cfg.folder)}"></div>
       <div class="cell"><span class="grow">Auch Spam/Junk durchsuchen</span><label class="switch"><input type="checkbox" id="jk" ${cfg.include_junk ? "checked" : ""}><span></span></label></div></div>
     <div class="section-foot">Mehrere Ordner durch Komma trennen, z. B. „INBOX, Rechnungen“. Spam/Junk wird automatisch gefunden. Bei Gmail, Outlook & Co. ein App-Passwort verwenden. Das Passwort wird verschlüsselt gespeichert.</div>
+    <div class="section-title">Anhänge</div><div class="group">
+      <div class="cell"><span class="grow">AGB, Widerruf, Datenschutz weglassen</span><label class="switch"><input type="checkbox" id="sx" ${cfg.skip_extras !== false ? "checked" : ""}><span></span></label></div></div>
+    <div class="section-foot">Erkannt am Dateinamen oder an der Überschrift auf der ersten Seite. Was weggelassen wurde, steht in der Notiz des Dokuments.</div>
     <div class="section-title">Importierte Dokumente</div><div class="group">
       <div class="cell"><label for="ow">Gehören</label><select id="ow"><option value="">Bitte wählen</option>${active.map((u) => `<option value="${u.id}" ${u.id === cfg.owner_id ? "selected" : ""}>${esc(u.display_name)}</option>`).join("")}</select></div></div>
     <div class="section-foot">Importe sind immer „Für alle“ sichtbar, weil der Server ohne Anmeldung keine privaten Dokumente verschlüsseln kann. Der Besitzer kann sie danach auf „Nur für mich“ stellen.</div>
@@ -1406,7 +1433,7 @@ async function viewMailImport(id) {
       <div class="section-foot">Bereits übernommene Dokumente bleiben erhalten.</div>`}</main>`);
   const body = () => ({ name: $("#nm").value.trim(), enabled: $("#en").checked, interval: Number($("#iv").value), host: $("#ho").value.trim(), security: $("#se").value,
     port: Number($("#po").value) || 993, username: $("#us").value.trim(), password: $("#pw").value || null,
-    folder: $("#fo").value.trim() || "INBOX", include_junk: $("#jk").checked, owner_id: $("#ow").value ? Number($("#ow").value) : null });
+    folder: $("#fo").value.trim() || "INBOX", include_junk: $("#jk").checked, skip_extras: $("#sx").checked, owner_id: $("#ow").value ? Number($("#ow").value) : null });
   $("#se").onchange = () => { $("#po").value = $("#se").value === "ssl" ? 993 : 143; };
   const save = async () => {
     const r = isNew ? await api("/api/mail-import/accounts", { method: "POST", json: body() })

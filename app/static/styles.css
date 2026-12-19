@@ -113,11 +113,20 @@ button.cell:active, a.cell:active { background: var(--fill); }
 .empty h2 { color: var(--label); font-size: 22px; margin: 0 0 6px; }
 
 /* Seitenvorschau */
-.pages { display: flex; gap: 10px; overflow-x: auto; scroll-snap-type: x mandatory; padding: 4px 0 8px; }
-.pages .page { flex: 0 0 auto; width: 100%; scroll-snap-align: center; background: var(--card); border-radius: 12px; overflow: hidden; display: grid; place-items: center; min-height: 240px; }
+/* align-items: flex-start – jede Karte so hoch wie ihr Inhalt, nicht so hoch wie die längste Datei */
+.pages { display: flex; align-items: flex-start; gap: 10px; overflow-x: auto; scroll-snap-type: x mandatory; padding: 4px 0 8px; }
+.pages .page { flex: 0 0 auto; width: 100%; scroll-snap-align: start; background: var(--card); border-radius: 12px; overflow: hidden; }
+.pages .page-body { display: grid; place-items: center; min-height: 240px; }
 .pages .page img { width: 100%; height: auto; display: block; }
 .pages .page iframe { width: 100%; height: 70vh; border: 0; }
 .pages.multi .page { width: 88%; }
+/* mehrere Dateien: lange PDFs scrollen in ihrer Karte */
+.pages.multi .page-body { max-height: 62vh; overflow-y: auto; overscroll-behavior: contain; }
+.page-head { display: flex; align-items: center; gap: 8px; padding: 9px 12px; font-size: 13px; color: var(--label2); border-bottom: .5px solid var(--separator, #C6C6C8); }
+.page-head .no { font-weight: 600; color: var(--label); font-variant-numeric: tabular-nums; }
+.page-head .name { flex: 1; min-width: 0; }
+.page-head .cnt { white-space: nowrap; }
+.page-head a { color: var(--accent); text-decoration: none; font-weight: 600; white-space: nowrap; }
 .capture-pages { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 10px; }
 .capture-pages .cp { position: relative; aspect-ratio: 3 / 4; border-radius: 10px; overflow: hidden; background: var(--card); display: grid; place-items: center; color: var(--label2); font-size: 13px; }
 .capture-pages .cp img { width: 100%; height: 100%; object-fit: cover; }
@@ -211,8 +220,8 @@ pre.ocr { white-space: pre-wrap; word-break: break-word; font: 13px/1.45 ui-mono
 .btn.danger { background: #FF3B30; }
 .cell.wrap { word-break: break-all; text-align: left; }
 button.cell:disabled { opacity: .45; }
-.pages .page.pdf { display: block; }
-.pages .page.pdf img + img { border-top: 1px solid var(--separator, #C6C6C8); }
+.pages .page-body.pdf { display: block; }
+.pages .page-body.pdf img + img { border-top: 1px solid var(--separator, #C6C6C8); }
 /* iOS Safari ignoriert text-align bei Datumsfeldern */
 .cell input[type="date"] { -webkit-appearance: none; appearance: none; text-align: right; min-height: 1.4em; }
 .cell input[type="date"]::-webkit-date-and-time-value { text-align: right; }
@@ -265,7 +274,8 @@ a.btn { text-decoration: none; }
   .doc-split { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 28px; align-items: start; }
   .doc-preview { position: sticky; top: 64px; padding-top: 12px; }
   .doc-preview .pages { max-height: calc(100vh - 110px); }
-  .doc-preview .pages .page { max-height: calc(100vh - 110px); overflow: auto; align-content: start; }
+  .doc-preview .pages .page-body, .doc-preview .pages.multi .page-body { max-height: calc(100vh - 110px); overflow: auto; align-content: start; }
+  .doc-preview .pages.multi .page-body { max-height: calc(100vh - 150px); }
   .doc-preview .pages .page img { width: auto; max-width: 100%; margin: 0 auto; }
   .doc-side > .section-title:first-child { margin-top: 12px; }
   body[data-tab="overview"] { --content: 900px; }

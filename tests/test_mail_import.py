@@ -349,3 +349,79 @@ def test_oversized_message_is_skipped_with_reason(app, admin):
     e = first(admin)["skipped_log"][0]
     assert e["subject"] == "Riesig" and e["from"] == "rechnung@shop.example"
     assert e["reason"].startswith("Nachricht zu groß") and "höchstens 50 MB" in e["reason"]
+
+
+def text_pdf(*lines: str) -> bytes:
+    """Einseitiges PDF mit echtem Text (für die Erkennung von Beilagen an der Überschrift)."""
+    ops = " ".join(f"BT /F1 12 Tf 50 {780 - 20 * i} Td ({ln}) Tj ET" for i, ln in enumerate(lines))
+    stream = ops.encode("latin-1")
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R "
+            b"/Resources << /Font << /F1 5 0 R >> >> >>",
+            b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"]
+    out = b"%PDF-1.4\n"
+    offsets = []
+    for i, o in enumerate(objs, start=1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+    out += b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
+    return out
+
+
+def test_extras_are_recognised():
+    from app.mail_import import extra_kind
+    pdf = pdf_bytes()
+    pdf_ = "application/pdf"
+    assert extra_kind(pdf, pdf_, "AGB_heise.pdf") == "AGB"
+    assert extra_kind(pdf, pdf_, "Allgemeine-Geschaeftsbedingungen.pdf") == "AGB"
+    assert extra_kind(pdf, pdf_, "Widerrufsbelehrung.pdf") == "Widerrufsbelehrung"
+    assert extra_kind(pdf, pdf_, "Datenschutzhinweise.pdf") == "Datenschutz"
+    assert extra_kind(pdf, pdf_, "terms_and_conditions.pdf") == "AGB"
+    # Rechnung im Namen gewinnt, ebenso unauffällige Namen ohne passende Überschrift
+    assert extra_kind(pdf, pdf_, "Rechnung_inkl_AGB.pdf") is None
+    assert extra_kind(pdf, pdf_, "RE_123.pdf") is None
+    assert extra_kind(pdf, pdf_, "Magbert.pdf") is None
+    # Überschrift auf Seite 1
+    agb = text_pdf("Allgemeine Gesch\xe4ftsbedingungen", "\xa7 1 Anwendungsbereich")
+    assert extra_kind(agb, pdf_, "dokument_2.pdf") == "AGB"
+    wr = text_pdf("Muster-Widerrufsformular", "An Shop GmbH")
+    assert extra_kind(wr, pdf_, "anhang.pdf") == "Widerrufsbelehrung"
+    inv = text_pdf("Shop GmbH", "Rechnung Nr. 4711", "Gesamtbetrag 19,99 EUR",
+                   "Es gelten unsere Allgemeinen Gesch\xe4ftsbedingungen")
+    assert extra_kind(inv, pdf_, "dokument_1.pdf") is None
+    # Überschrift oben, aber Rechnungsmerkmale auf derselben Seite: bleibt
+    both = text_pdf("Allgemeine Gesch\xe4ftsbedingungen und Rechnung", "Rechnungsnummer 4711")
+    assert extra_kind(both, pdf_, "dokument_3.pdf") is None
+
+
+def test_extras_are_left_out(app, admin):
+    agb = text_pdf("Allgemeine Gesch\xe4ftsbedingungen", "\xa7 1 Anwendungsbereich")
+    fake = FakeImap({
+        b"1": message("Bestellbest\xe4tigung", parts=[(pdf_bytes("red"), "application", "pdf", "Bestellung.pdf", False),
+                                                    (agb, "application", "pdf", "dokument.pdf", False),
+                                                    (pdf_bytes("blue"), "application", "pdf", "Widerrufsbelehrung.pdf", False)]),
+        b"2": message("Neue AGB", parts=[(agb, "application", "pdf", "agb.pdf", False)]),
+    })
+    ctx = app.state.ctx
+    ctx.mail = MailImporter(ctx, connect_fn=lambda cfg: fake)
+    me = next(u["id"] for u in admin.client.get("/api/users").json()["users"])
+    ctx.mail.save(owner_id=me, host="imap.example.com", username="x", password="y")
+    assert first(admin)["skip_extras"] is True  # Standard: eingeschaltet
+    r = ctx.mail.run()
+    assert (r["imported"], r["skipped"]) == (1, 1), r
+    d = admin.client.get("/api/docs").json()["documents"][0]
+    full = admin.client.get(f"/api/docs/{d['id']}").json()
+    assert len(full["pages"]) == 1 and full["meta"]["original_names"] == ["Bestellung.pdf"]
+    assert "Nicht übernommen: dokument.pdf (AGB), Widerrufsbelehrung.pdf (Widerrufsbelehrung)" in full["meta"]["notes"]
+    assert first(admin)["skipped_log"][0]["reason"] == "Nur Beilagen, keine Rechnung: agb.pdf (AGB)"
+
+    # ausgeschaltet: alles wird übernommen
+    acc = first(admin)
+    ctx.mail.update_account(acc["id"], skip_extras=False)
+    fake.msgs[b"3"] = message("Neue AGB 2", parts=[(pdf_bytes("green"), "application", "pdf", "AGB.pdf", False)])
+    assert ctx.mail.run()["imported"] == 1
