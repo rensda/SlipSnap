@@ -868,6 +868,39 @@ class UpdateDoc(BaseModel):
     origin: Literal["camera", "photo", "pdf", "share", "mail"] | None = None
 
 
+class BulkCategory(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=500)
+    category_id: int | None = None
+
+
+@router.post("/category")
+def set_category(body: BulkCategory, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
+    """Mehreren Dokumenten auf einmal dieselbe Kategorie geben (oder sie entfernen).
+    Gleiche Rechte wie beim Bearbeiten einzelner Dokumente; alles oder nichts."""
+    with c.db.transaction() as conn:
+        if body.category_id is not None and conn.execute(
+                "SELECT 1 FROM categories WHERE id=?", (body.category_id,)).fetchone() is None:
+            raise HTTPException(400, "Ungültige Kategorie")
+        changed = 0
+        for doc_id in dict.fromkeys(body.ids):
+            row, dek = _load(c, user, conn, doc_id)
+            meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(doc_id, "meta")))
+            had_auto = meta.pop("category_auto", None) is not None
+            if meta.get("category_id") == body.category_id and not had_auto:
+                continue
+            before = dict(meta)
+            meta["category_id"] = body.category_id
+            conn.execute(
+                "UPDATE documents SET meta=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?",
+                (crypto.encrypt(dek, json.dumps(meta).encode(), _aad(doc_id, "meta")), doc_id),
+            )
+            fields = audit.changed_fields(before, meta, ["category_id"])
+            if fields:
+                audit.log(conn, user.id, "update", doc_id, row["visibility"], row["owner_id"], fields=fields)
+                changed += 1
+    return {"updated": changed}
+
+
 @router.patch("/{doc_id}")
 def update_doc(doc_id: str, body: UpdateDoc, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     rekeyed: tuple[int, int, list[int]] | None = None  # (alte Generation, neue Generation, Seiten)
