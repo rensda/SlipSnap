@@ -324,6 +324,7 @@ function render(html) { $("#app").innerHTML = html; window.scrollTo(0, 0); }
 async function route() {
   const hash = location.hash.replace(/^#/, "") || "/";
   const app = $("#app");
+  if (state.sel) { state.sel = null; drawSelBar(); }
   if (hash.startsWith("/einladung/")) return viewInvite(hash.split("/")[2]);
   if (!state.user) {
     if (state.setupRequired) return viewSetup();
@@ -468,6 +469,8 @@ function paintMono(root = document) {
 
 async function viewDocs() {
   setTabs("docs");
+  state.sel = null;
+  drawSelBar();
   render(`<div class="navbar large"><h1>Dokumente</h1>
     <label class="search">${icon("search")}<input id="q" type="search" placeholder="Suchen, z. B. Spar Dezember über 50 €" value="${esc(state.query)}"></label>
     <div class="segmented" id="seg"><button data-f="all">Alle</button><button data-f="private">Nur für mich</button><button data-f="shared">Für alle</button></div>
@@ -501,6 +504,7 @@ async function loadDocs() {
     const res = await api("/api/docs" + (params.toString() ? `?${params}` : ""));
     state.docs = res.documents; state.summary = res.summary; state.smart = res.query;
     if (res.uncategorized !== state.uncat) { state.uncat = res.uncategorized; drawChips(); }
+    if (state.sel) { const ids = new Set(state.docs.map((d) => d.id)); state.sel = new Set([...state.sel].filter((id) => ids.has(id))); drawSelBar(); }
   } catch (e) { toast(e.message); state.docs = []; state.smart = null; }
   drawList();
   // Solange Texte erkannt werden, Liste gelegentlich aktualisieren
@@ -596,6 +600,7 @@ function drawList() {
   const smart = state.smart && state.query.trim() ? `<div class="smart-hint">${icon("search")}<span>Gesucht: ${state.smart.labels.map((l) => `<b>${esc(l)}</b>`).join(" · ")}</span></div>` : "";
   const filtered = state.query.trim() || state.filter !== "all" || Object.values(state.filters).some((v) => v !== "");
   if (!docs.length) {
+    if (state.sel) { state.sel = null; drawSelBar(); }
     list.innerHTML = smart + `<div class="empty">${icon("receipt", "big")}<h2>${filtered ? "Nichts gefunden" : "Noch keine Dokumente"}</h2>
       <p>${filtered ? "Versuche einen anderen Suchbegriff oder Filter." : "Fotografiere einen Kassenbon oder lade eine Rechnung hoch."}</p>
       ${filtered ? "" : `<a class="btn primary-cta" href="#/erfassen">${icon("camera")} Ersten Beleg scannen</a>`}</div>`;
@@ -609,26 +614,88 @@ function drawList() {
     groups.get(key).push(d);
   }
   const qs = docParams().toString();
-  const sum = state.summary ? `<div class="summary row-between"><span>${state.summary.count} ${state.summary.count === 1 ? "Dokument" : "Dokumente"}${Number(state.summary.total) ? ` · ${fmtAmount(state.summary.total, "EUR")}` : ""}</span>
-    <a class="inline-link" href="${esc(`/api/docs/export.zip${qs ? `?${qs}` : ""}`)}" data-file>${icon("archive")} Als ZIP</a></div>` : "";
+  const sel = state.sel;
+  const allSel = sel && docs.every((d) => sel.has(d.id));
+  const sum = sel ? `<div class="summary row-between"><button class="inline-link" id="selall">${allSel ? "Keine auswählen" : "Alle auswählen"}</button>
+    <button class="inline-link strong" id="seldone">Fertig</button></div>`
+    : state.summary ? `<div class="summary row-between"><span>${state.summary.count} ${state.summary.count === 1 ? "Dokument" : "Dokumente"}${Number(state.summary.total) ? ` · ${fmtAmount(state.summary.total, "EUR")}` : ""}</span>
+    <span class="links"><button class="inline-link" id="selstart">${icon("check")} Auswählen</button>
+    <a class="inline-link" href="${esc(`/api/docs/export.zip${qs ? `?${qs}` : ""}`)}" data-file>${icon("archive")} Als ZIP</a></span></div>` : "";
   list.innerHTML = smart + sum + [...groups].map(([k, items]) => `<div class="section-title">${esc(k)}</div><div class="group">${items.map((d) => `
     <div class="swipe" data-id="${d.id}" data-vis="${d.visibility}" data-own="${d.is_owner ? 1 : 0}" data-del="${d.is_owner || state.user.is_admin ? 1 : 0}">
     ${d.is_owner ? `<div class="sw-bg sw-l"><button data-act="vis" class="${d.visibility === "private" ? "bg-indigo" : "bg-gray"}">${icon(d.visibility === "private" ? "people" : "lock")}<span>${d.visibility === "private" ? "Für alle" : "Nur für mich"}</span></button></div>` : ""}
     <div class="sw-bg sw-r"><button data-act="share" class="bg-blue">${icon("share")}<span>Teilen</span></button>${d.is_owner || state.user.is_admin ? `<button data-act="del" class="bg-red">${icon("trash")}<span>Löschen</span></button>` : ""}</div>
-    <a class="cell doc-cell indent" href="#/dokument/${d.id}">${leadWithOrigin(d)}
+    <a class="cell doc-cell indent${sel ? " picking" : ""}${sel && sel.has(d.id) ? " picked" : ""}" href="#/dokument/${d.id}"${sel ? ` role="checkbox" aria-checked="${sel.has(d.id)}"` : ""}>${sel ? `<span class="pick">${icon("check")}</span>` : ""}${leadWithOrigin(d)}
       <div class="grow"><div class="row-between"><span class="title ellipsis">${esc(docTitle(d))}</span><span class="amount">${fmtAmount(d.meta.amount, d.meta.currency)}</span></div>
       <div class="meta">${d.visibility === "private" ? icon("lock") : icon("people")}<span>${esc(fmtDate(docDate(d)))}</span>
       ${d.category ? `${dot(d.category.color)}<span class="ellipsis">${esc(d.category.name)}</span>` : ""}
       ${d.category ? "" : `<span class="pill">${esc(d.meta.doc_type)}</span>`}${d.ocr_status === "pending" ? '<span class="pill working">Text wird erkannt…</span>' : ""}${d.same_file ? '<span class="pill warn">Doppelt</span>' : ""}${d.is_owner ? "" : `<span>· ${esc(d.owner.name)}</span>`}</div></div>
-      ${icon("chev", "chev")}</a></div>`).join("")}</div>`).join("");
+      ${sel ? "" : icon("chev", "chev")}</a></div>`).join("")}</div>`).join("");
   paintDots(list);
   paintMono(list);
-  initSwipe(list);
+  if (sel) initPick(list); else initSwipe(list);
+  const st = $("#selstart", list);
+  if (st) st.onclick = () => { state.sel = new Set(); haptic(); drawList(); drawSelBar(); };
   if (state.flash) {
     const row = $(`.swipe[data-id="${CSS.escape(state.flash)}"]`, list);
     state.flash = null;
     if (row) { row.scrollIntoView({ block: "center" }); row.classList.add("flash"); setTimeout(() => row.classList.remove("flash"), 2200); }
   }
+}
+
+// Mehrfachauswahl: mehreren Dokumenten auf einmal eine Kategorie geben
+function initPick(list) {
+  $$(".swipe", list).forEach((sw) => {
+    $("a", sw).onclick = (e) => {
+      e.preventDefault();
+      const id = sw.dataset.id;
+      if (state.sel.has(id)) state.sel.delete(id); else state.sel.add(id);
+      haptic(); drawList(); drawSelBar();
+    };
+  });
+  $("#seldone", list).onclick = () => { state.sel = null; drawList(); drawSelBar(); };
+  $("#selall", list).onclick = () => {
+    const docs = state.docs || [];
+    state.sel = docs.every((d) => state.sel.has(d.id)) ? new Set() : new Set(docs.map((d) => d.id));
+    drawList(); drawSelBar();
+  };
+}
+
+function drawSelBar() {
+  let bar = $("#selbar");
+  if (!state.sel) {
+    if (bar) bar.parentNode.removeChild(bar);
+    document.body.classList.toggle("selecting", false);
+    return;
+  }
+  if (!bar) { bar = document.createElement("div"); bar.id = "selbar"; bar.className = "selbar"; document.body.appendChild(bar); }
+  document.body.classList.toggle("selecting", true);
+  const n = state.sel.size;
+  bar.innerHTML = `<span class="count">${n ? `${n} ausgewählt` : "Dokumente antippen"}</span>
+    <button class="btn" id="selcat" ${n ? "" : "disabled"}>Kategorie zuweisen</button>`;
+  $("#selcat", bar).onclick = bulkCategorySheet;
+}
+
+async function bulkCategorySheet() {
+  const ids = [...(state.sel || [])];
+  if (!ids.length) return;
+  const cats = await loadCategories();
+  const nocat = state.filters.category === "none";
+  openSheet(`${sheetNav(`${ids.length} ${ids.length === 1 ? "Dokument" : "Dokumente"}`, "Abbrechen")}<main>
+    <div class="section-title">Kategorie zuweisen</div><div class="group">
+    ${cats.map((c) => `<button class="cell" data-cat="${c.id}">${dot(c.color)}<span class="grow left">${esc(c.name)}</span></button>`).join("")}</div>
+    ${nocat ? "" : '<div class="section-title"></div><div class="group"><button class="cell destructive" data-cat="">Kategorie entfernen</button></div>'}</main>`, (el, close) => {
+    paintDots(el);
+    $$("[data-cat]", el).forEach((b) => (b.onclick = () => busy(b, async () => {
+      const cid = b.dataset.cat ? Number(b.dataset.cat) : null;
+      await api("/api/docs/category", { method: "POST", json: { ids, category_id: cid } });
+      const cat = cats.find((c) => c.id === cid);
+      close(); haptic();
+      toast(cat ? `${ids.length} ${ids.length === 1 ? "Dokument" : "Dokumente"} → ${cat.name}` : "Kategorie entfernt");
+      state.sel = null; drawSelBar();
+      await loadDocs();
+    })));
+  });
 }
 
 async function loadFavs() {
