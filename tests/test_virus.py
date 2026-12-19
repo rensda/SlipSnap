@@ -6,7 +6,7 @@ import threading
 
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import ArrayObject, DictionaryObject, NameObject, TextStringObject
+from pypdf.generic import ArrayObject, DictionaryObject, NameObject, NumberObject, TextStringObject
 
 from app import pdfsafe, virusscan
 
@@ -196,3 +196,37 @@ def test_javascript_in_field_reached_only_via_parent_is_removed():
     out, found = pdfsafe.sanitize(pdf)
     assert "JavaScript" in found
     assert pdfsafe.inspect(out) == set() and b"app.alert" not in out
+
+
+def test_tagged_pdf_with_shared_objects_is_not_too_complex():
+    """Getaggte PDFs: viele Strukturelemente verweisen auf dieselbe Seite (z. B. Mautrechnungen)."""
+    w = PdfWriter(clone_from=PdfReader(io.BytesIO(pdf_bytes())))
+    page = w.pages[0]
+    font = DictionaryObject({NameObject("/Type"): NameObject("/Font"),
+                             NameObject("/W"): ArrayObject([NumberObject(i) for i in range(3000)])})
+    page[NameObject("/Resources")][NameObject("/Font")] = DictionaryObject({NameObject("/F1"): w._add_object(font)})
+    root = DictionaryObject({NameObject("/Type"): NameObject("/StructTreeRoot")})
+    root_ref = w._add_object(root)
+    root[NameObject("/K")] = ArrayObject(
+        w._add_object(DictionaryObject({NameObject("/S"): NameObject("/P"), NameObject("/P"): root_ref,
+                                        NameObject("/Pg"): page.indirect_reference, NameObject("/K"): NumberObject(i)}))
+        for i in range(400))
+    w.root_object[NameObject("/StructTreeRoot")] = root_ref
+    out = io.BytesIO()
+    w.write(out)
+    pdf = out.getvalue()
+    clean, found = pdfsafe.sanitize(pdf)
+    assert clean is pdf and found == []
+
+
+def test_invoice_with_associated_file_is_sanitized():
+    """E-Rechnung (ZUGFeRD/Factur-X): Anhang wird entfernt, der Dateiname in /AF bleibt harmlos stehen."""
+    w = PdfWriter(clone_from=PdfReader(io.BytesIO(pdf_bytes())))
+    w.add_attachment("factur-x.xml", b"<rsm:CrossIndustryInvoice/>")
+    filespec = w.root_object["/Names"]["/EmbeddedFiles"]["/Names"][1]
+    w.root_object[NameObject("/AF")] = ArrayObject([filespec])
+    out = io.BytesIO()
+    w.write(out)
+    clean, found = pdfsafe.sanitize(out.getvalue())
+    assert found == ["Eingebettete Datei"]
+    assert pdfsafe.inspect(clean) == set() and b"CrossIndustryInvoice" not in clean
