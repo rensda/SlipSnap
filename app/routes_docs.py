@@ -70,14 +70,15 @@ APP_ORIGINS = ("camera", "photo", "pdf", "share")  # was die App beim Erfassen a
 
 def _origin(row, meta: dict, pages) -> str | None:
     """Wie das Dokument ins System kam. Ältere Dokumente ohne gespeicherte Herkunft:
-    E-Mail-Import erkennbar an seiner Notiz, sonst PDF am Dateityp; bei Bildern unbekannt."""
+    E-Mail-Import erkennbar an seiner Notiz, sonst PDF am Dateityp. Ältere Bilder gelten als
+    Kamera (Renes Wahl 2026-12-19); falsche lassen sich in der Detailansicht korrigieren."""
     if "origin" in row.keys() and row["origin"] in ORIGINS:
         return row["origin"]
     if (meta.get("notes") or "").startswith("Per E-Mail von "):
         return "mail"
     if pages and pages[0]["mime"] == "application/pdf":
         return "pdf"
-    return None
+    return "camera" if pages else None
 
 
 def _app_origin(value: str, pages: list) -> str:
@@ -864,6 +865,7 @@ class UpdateDoc(BaseModel):
     category_id: int | None = None
     tags: list[str] | None = Field(default=None, max_length=20)
     visibility: Literal["private", "shared"] | None = None
+    origin: Literal["camera", "photo", "pdf", "share", "mail"] | None = None
 
 
 @router.patch("/{doc_id}")
@@ -875,6 +877,7 @@ def update_doc(doc_id: str, body: UpdateDoc, c: AppContext = Depends(ctx), user:
             meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(doc_id, "meta")))
             changes = body.model_dump(exclude_unset=True)
             visibility = changes.pop("visibility", None)
+            origin = changes.pop("origin", None) or row["origin"]
             before = dict(meta)
             if "doc_type" in changes:
                 changes["doc_type"] = dt.key_for(conn, changes["doc_type"])
@@ -904,13 +907,13 @@ def update_doc(doc_id: str, body: UpdateDoc, c: AppContext = Depends(ctx), user:
                 new_key = c.family_key if visibility == "shared" else user.key
                 wrapped = crypto.encrypt(new_key, dek, _aad(doc_id, "key"))
             conn.execute(
-                "UPDATE documents SET meta=?, wrapped_key=?, visibility=?, ocr_text=?, file_gen=?, "
+                "UPDATE documents SET meta=?, wrapped_key=?, visibility=?, ocr_text=?, file_gen=?, origin=?, "
                 "updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?",
                 (crypto.encrypt(dek, json.dumps(meta).encode(), _aad(doc_id, "meta")), wrapped,
-                 visibility or row["visibility"], ocr_text, gen, doc_id),
+                 visibility or row["visibility"], ocr_text, gen, origin, doc_id),
             )
             new_vis = visibility or row["visibility"]
-            fields = audit.changed_fields(before, meta, changes.keys())
+            fields = audit.changed_fields(before, meta, changes.keys()) + (["Herkunft"] if origin != row["origin"] else [])
             if fields:
                 audit.log(conn, user.id, "update", doc_id, new_vis, row["owner_id"], fields=fields)
             if new_vis != row["visibility"]:
