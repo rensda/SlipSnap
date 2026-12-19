@@ -66,24 +66,34 @@ def _variants(img: Image.Image):
         yield small
 
 
-def scan_image(img: Image.Image) -> dict | None:
+def read_codes(img: Image.Image) -> list[str]:
+    """Inhalte aller Codes auf dem Bild: QR-Codes und Strichcodes (manche Kassen drucken statt des
+    QR-Codes einen Strichcode)."""
     import zxingcpp
 
+    texts: list[str] = []
     for v in _variants(img):
         try:
-            codes = zxingcpp.read_barcodes(v, formats=zxingcpp.BarcodeFormat.QRCode)
+            codes = zxingcpp.read_barcodes(v)
         except Exception:  # noqa: BLE001 – ein defektes Bild darf die Erkennung nicht stoppen
-            log.exception("QR-Code konnte nicht gelesen werden")
-            return None
-        for code in codes:
-            found = parse(code.text)
-            if found:
-                return found
+            log.exception("Code konnte nicht gelesen werden")
+            break
+        texts += [c.text for c in codes if c.text and c.text not in texts]
+        if any(parse(t) for t in texts):
+            break
+    return texts
+
+
+def scan_image(img: Image.Image) -> dict | None:
+    for text in read_codes(img):
+        found = parse(text)
+        if found:
+            return found
     return None
 
 
 def scan(pages: list[tuple[str, bytes]]) -> dict | None:
-    """Sucht auf allen Seiten (Fotos, PDF-Seiten) nach einem RKSV-QR-Code."""
+    """Sucht auf allen Seiten (Fotos, PDF-Seiten) nach einem RKSV-Code (QR- oder Strichcode)."""
     from . import ocr
 
     for mime, data in pages:

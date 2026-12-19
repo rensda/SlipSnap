@@ -934,15 +934,22 @@ async def add_rksv(doc_id: str, request: Request, c: AppContext = Depends(ctx), 
 
 
 def _add_rksv(c: AppContext, user: CurrentUser, doc_id: str, data: bytes) -> dict:
+    other: list[str] = []
     if data[:5] == b"%PDF-":
         receipt = rksv.scan([("application/pdf", data)])
     else:
         try:
-            receipt = rksv.scan_image(open_image(data))
+            other = rksv.read_codes(open_image(data))
         except UnsupportedFile as exc:
             raise HTTPException(415, str(exc)) from exc
+        receipt = next((r for r in map(rksv.parse, other) if r), None)
     if not receipt:
-        raise HTTPException(422, "Kein QR-Code der Registrierkasse gefunden – bitte näher und scharf fotografieren")
+        if other:  # Code gelesen, aber ohne Kassendaten (z. B. Strichcode des Händlers für Umtausch)
+            shown = other[0] if len(other[0]) <= 60 else other[0][:57] + "…"
+            raise HTTPException(422, f"Code gelesen („{shown}“), er enthält aber keine Kassendaten "
+                                     "(Datum, Betrag)")
+        raise HTTPException(422, "Kein QR- oder Strichcode der Registrierkasse gefunden – "
+                                 "bitte näher und scharf fotografieren")
     with c.db.transaction() as conn:
         row, dek = _load(c, user, conn, doc_id)
         meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(doc_id, "meta")))
