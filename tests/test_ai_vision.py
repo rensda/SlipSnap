@@ -420,3 +420,36 @@ def test_usage_is_counted(app, admin, fake_ocr):
     assert len(usage) == 1
     assert usage[0]["requests"] == 1 and usage[0]["prompt"] == 1200 and usage[0]["completion"] == 300
     assert usage[0]["provider"].startswith("OVHcloud")
+
+
+def test_ocr_model_uses_ocr_endpoint():
+    seen = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen.append((str(request.url), body))
+        ann = {k: GOOD[k] for k in ("merchant", "date", "total", "currency")}
+        return httpx.Response(200, json={"model": body["model"], "usage_info": {"pages_processed": 1},
+                                         "document_annotation": json.dumps(ann),
+                                         "pages": [{"index": 0, "markdown": "BILLA AG\nSUMME 23,45"}]})
+
+    cfg = {"enabled": True, "providers": [{"id": "mistral", "enabled": True, "api_key": "k",
+                                           "models": ["mistral-ocr-latest"]}]}
+    res = ai_vision.recognize([ai_vision.test_image()], cfg, transport=httpx.MockTransport(handle))
+    url, body = seen[0]
+    assert url == "https://api.mistral.ai/v1/ocr"
+    assert body["document"]["type"] == "image_url" and body["document"]["image_url"].startswith("data:image/jpeg;base64,")
+    assert body["document_annotation_format"]["type"] == "json_schema"
+    assert '"text"' not in body["document_annotation_prompt"]
+    assert res["merchant"] == "BILLA AG" and res["amount"] == "23.45" and "SUMME" in res["text"]
+
+    seen.clear()
+    ai_vision.recognize([ai_vision.test_image()] * 2, cfg, transport=httpx.MockTransport(handle))
+    assert seen[0][1]["document"]["document_url"].startswith("data:application/pdf;base64,")
+
+
+def test_list_models_keeps_ocr_model():
+    data = {"data": [{"id": "mistral-ocr-latest", "capabilities": {"completion_chat": False}},
+                     {"id": "mistral-embed", "capabilities": {"completion_chat": False}}]}
+    models = ai_vision.list_models({"base_url": "https://x/v1"}, httpx.MockTransport(lambda r: httpx.Response(200, json=data)))
+    assert [m["id"] for m in models] == ["mistral-ocr-latest"]
