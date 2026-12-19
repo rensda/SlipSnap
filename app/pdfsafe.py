@@ -105,8 +105,8 @@ def _walk(root, fix: bool) -> set[str]:
                             annots = keep
                         stack.extend(annots)
                     continue
-                if k in ("/Parent", "/P"):
-                    continue  # Rückverweise: Ziel wird ohnehin über den Baum erreicht
+                # auch /Parent und /P folgen: Formularfelder können nur darüber erreichbar sein
+                # (Zyklen fängt ``seen`` ab)
                 stack.append(item[k])
             if item.get("/Type") == "/Filespec" or item.get("/Subtype") == "/EmbeddedFile":
                 found.add("Eingebettete Datei")
