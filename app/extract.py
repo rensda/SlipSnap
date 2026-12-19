@@ -55,7 +55,7 @@ def _to_decimal(whole: str, cents: str) -> Decimal | None:
 
 # Wird erhöht, wenn sich die Felderkennung verbessert: gespeicherte Dokumente werden dann aus ihrem
 # schon erkannten Text neu ausgewertet (vom Benutzer geänderte Felder bleiben).
-VERSION = 3
+VERSION = 4
 
 # Manche PDFs (z. B. Salzburg AG) setzen Ziffern einzeln: „119 , 49“ statt „119,49“
 SPACED_AMOUNT = re.compile(r"(?<=\d) +([,.]) +(?=\d{2}(?!\d))")
@@ -228,8 +228,43 @@ def _strip_noise(line: str) -> str:
     return re.sub(r"(?:\s+\S)+$", "", line)  # einzelne Zeichen am Ende („JakoB KG 5“)
 
 
-def find_merchant(text: str) -> str | None:
-    head = [l for l in text.splitlines() if l.strip()][:8]  # Händler steht oben
+# Überschrift des Empfängerblocks: die folgenden Zeilen sind Kunde/Adresse, nie der Händler
+RECIPIENT_HEAD = re.compile(r"rechnungsadresse|lieferadresse|rechnungsempf[aä]nger|leistungsempf[aä]nger|"
+                            r"kundenadresse|^\s*(an|kunde|empf[aä]nger)\s*:", re.I)
+COUNTRY = re.compile(r"(austria|österreich|oesterreich|deutschland|germany|schweiz|switzerland|italien|italy)", re.I)
+# Rechtsform irgendwo in der Zeile (Firmenzeile in Kopf oder Fußzeile)
+LEGAL_ANY = re.compile(r"(?<![A-Za-zÄÖÜäöü])(GmbH|GesmbH|Ges\.m\.b\.H\.?|AG|KG|OG|SE|OHG|UG|e\.U\.|Ltd\.?|Inc\.?|B\.V\.|S\.A\.|"
+                       r"S\.r\.l\.|& Co\.?(?: ?K\w{0,2}G)?)(?![A-Za-zÄÖÜäöü])")
+
+
+def _is_person(line: str, people: tuple[str, ...]) -> bool:
+    """Name eines SlipSnap-Benutzers (Empfänger der Rechnung, nie der Händler)."""
+    words = {w.lower() for w in re.findall(r"[A-Za-zÄÖÜäöüß]+", line)}
+    if not words or len(words) > 3:
+        return False
+    for name in people:
+        parts = {w.lower() for w in re.findall(r"[A-Za-zÄÖÜäöüß]+", name)}
+        if parts and parts <= words:
+            return True
+    return False
+
+
+def _firm_line(lines: list[str], people: tuple[str, ...]) -> str | None:
+    """Firmenzeile mit Rechtsform, z. B. aus der Fußzeile „Vorwerk Home & Co. KmG | Verenastr. 39 | …“."""
+    for line in lines:
+        for part in re.split(r"\s*[|·•]\s*|\s{3,}", line):
+            clean = _strip_noise(part)
+            letters = sum(ch.isalpha() for ch in clean)
+            if (LEGAL_ANY.search(clean) and letters >= 4 and len(clean) <= 60 and not ADDRESS.search(clean)
+                    and not _is_person(clean, people) and not SENTENCE.search(clean)
+                    and not re.search(r"rechnung|beleg|datum|tel|www|http|uid|@", clean, re.I)):
+                return clean
+    return None
+
+
+def find_merchant(text: str, people: tuple[str, ...] = ()) -> str | None:
+    all_lines = [l for l in text.splitlines() if l.strip()]
+    head = all_lines[:8]  # Händler steht oben
     found = known_merchant(head[:4])
     if found:
         return found
@@ -245,9 +280,15 @@ def find_merchant(text: str) -> str | None:
     from_domain = domain_merchant(text)
     if from_domain:
         return from_domain
+    skip = set()
+    for i, line in enumerate(head):
+        if RECIPIENT_HEAD.search(line):
+            skip.update(range(i + 1, i + 7))  # Name, Straße, Ort, Land (plus Zeilen der Nachbarspalte)
     for i, line in enumerate(head):
         clean = _strip_noise(line)
         letters = sum(ch.isalpha() for ch in clean)
+        if i in skip or _is_person(clean, people) or RECIPIENT_HEAD.search(clean) or COUNTRY.fullmatch(clean):
+            continue
         if re.fullmatch(r"(eur|euro|chf|usd|€)\s*", clean, re.I):
             continue  # Spaltenkopf der Beträge
         if letters >= 3 and letters / max(len(clean), 1) > 0.6 and not ADDRESS.search(clean) and not re.search(
@@ -261,7 +302,7 @@ def find_merchant(text: str) -> str | None:
                     clean = firm
             clean = LEGAL_MISREAD.sub("KG", clean)
             return clean[:60].title() if clean.isupper() else clean[:60]
-    return None
+    return _firm_line(all_lines, people)
 
 
 def guess_type(text: str) -> str | None:
@@ -392,13 +433,14 @@ def find_items(text: str) -> list[dict]:
     return items
 
 
-def extract(text: str) -> dict:
+def extract(text: str, people: tuple[str, ...] = ()) -> dict:
+    """people: Namen der SlipSnap-Benutzer – sie stehen als Empfänger auf Rechnungen, sind aber nie der Händler."""
     text = "\n".join(_fix_total_words(l) for l in text.splitlines())
     amount = find_amount(text)
     dt = find_date(text)
     doc_type = guess_type(text)
     return {
-        "merchant": find_merchant(text),
+        "merchant": find_merchant(text, people),
         "date": dt.isoformat() if dt else None,
         "amount": f"{amount:.2f}" if amount is not None else None,
         "currency": "EUR" if amount is not None else None,

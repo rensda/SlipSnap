@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from datetime import date
 
 import httpx
@@ -187,7 +188,7 @@ OCR_FOUND = {"merchant": "BlLLA", "date": "2026-11-03", "amount": "28.45", "curr
 def fake_ocr(monkeypatch):
     """Lokale Erkennung festlegen (schnell, unabhängig von Tesseract)."""
     monkeypatch.setattr(ocr, "recognize", lambda contents: "BlLLA\nSUMME 28,45")
-    monkeypatch.setattr(extract, "extract", lambda text: dict(OCR_FOUND, items=[]))
+    monkeypatch.setattr(extract, "extract", lambda text, people=(): dict(OCR_FOUND, items=[]))
     monkeypatch.setattr(rksv, "scan", lambda contents: None)
 
 
@@ -280,7 +281,7 @@ def test_refresh_keeps_ai_fields(app, admin, fake_ocr, monkeypatch):
     c = app.state.ctx
     seen = {}
 
-    def reextract(text):
+    def reextract(text, people=()):
         seen["text"] = text
         return dict(OCR_FOUND, items=[])
 
@@ -297,22 +298,14 @@ def test_refresh_keeps_ai_fields(app, admin, fake_ocr, monkeypatch):
     assert m["merchant"] == "BILLA AG" and m["amount"] == "23.45" and m["items"][0]["name"] == "Milch"
 
 
-def test_text_pdf_not_sent(app, admin, fake_ocr):
+def test_pdfs_are_sent_as_images(app, admin, fake_ocr):
+    """Auch PDFs mit Textebene gehen an die KI (Logo oft nur Bild, oben steht der Empfänger)."""
     from app.ocr_worker import OcrWorker
 
-    from pypdf import PdfWriter
-    import io
-    buf = io.BytesIO()
-    w = PdfWriter()
-    w.add_blank_page(200, 200)
-    w.write(buf)
-    # leeres PDF gilt als Scan, Seiten werden gerendert (falls pdftoppm vorhanden)
-    imgs = OcrWorker._ai_images([("application/pdf", buf.getvalue())])
-    assert len(imgs) <= 1
     text_pdf = (pytest.importorskip("pathlib").Path(__file__).parent / "fixtures_logo_bon.pdf").read_bytes()
-    from app.ocr_worker import _is_scan
-    if not _is_scan(text_pdf):
-        assert OcrWorker._ai_images([("application/pdf", text_pdf)]) == []
+    imgs = OcrWorker._ai_images([("application/pdf", text_pdf)])
+    if shutil.which("pdftoppm"):
+        assert len(imgs) == 1 and imgs[0][:2] == bytes([255, 216])
     assert len(OcrWorker._ai_images([("image/jpeg", jpeg_bytes())] * 6)) == ai_vision.MAX_PAGES
 
 
@@ -379,3 +372,51 @@ def test_connection_test_endpoint(app, admin):
         ("Qwen2.5-VL-72B-Instruct", False), ("qwen3-vl-30b-a3b", True), ("mistral-small-latest", True)]
     assert res[0]["error"].startswith("Limit") and res[1]["read_ok"] is True
     assert "geheim" not in json.dumps(res)
+
+
+def test_list_models_vision_first():
+    payload = {"object": "list", "data": [
+        {"id": "mistral-large-latest", "capabilities": {"completion_chat": True, "vision": False}},
+        {"id": "pixtral-large-latest", "capabilities": {"completion_chat": True, "vision": True}},
+        {"id": "mistral-embed", "capabilities": {"completion_chat": False, "vision": False}},
+        {"id": "open-mistral-7b", "capabilities": {"completion_chat": True}, "deprecation": "2025-03-30"},
+        {"id": "mistral-small-latest", "capabilities": {"completion_chat": True, "vision": True}},
+        {"id": "kaputt mit leerzeichen"}]}
+    seen = {}
+
+    def handler(request):
+        seen["auth"] = request.headers.get("authorization")
+        seen["url"] = str(request.url)
+        return httpx.Response(200, json=payload)
+
+    p = {"id": "mistral", "base_url": "https://api.mistral.ai/v1", "api_key": "sk-x"}
+    models = ai_vision.list_models(p, transport=httpx.MockTransport(handler))
+    assert [m["id"] for m in models] == ["mistral-small-latest", "pixtral-large-latest", "mistral-large-latest"]
+    assert models[0]["vision"] is True and models[-1]["vision"] is False
+    assert seen == {"auth": "Bearer sk-x", "url": "https://api.mistral.ai/v1/models"}
+    bad = httpx.MockTransport(lambda r: httpx.Response(401))
+    with pytest.raises(ai_vision.AiError):
+        ai_vision.list_models(p, transport=bad)
+
+
+def test_models_route_admin_only(app, admin):
+    app.state.ctx.ocr.ai_transport = httpx.MockTransport(
+        lambda r: httpx.Response(200, json={"data": [{"id": "qwen-vl", "capabilities": {"vision": True}}]}))
+    r = admin.client.get("/api/ai-settings/models/ovh")
+    assert r.status_code == 200 and r.json()["models"][0]["id"] == "qwen-vl"
+    assert admin.client.get("/api/ai-settings/models/gibtsnicht").status_code == 404
+
+
+def test_usage_is_counted(app, admin, fake_ocr):
+    def handler(m, u, b):
+        resp = reply(GOOD)
+        body = json.loads(resp.content)
+        body["usage"] = {"prompt_tokens": 1200, "completion_tokens": 300, "total_tokens": 1500}
+        return httpx.Response(200, json=body)
+
+    setup_ai(app, handler)
+    upload(app, admin)
+    usage = admin.client.get("/api/ai-settings").json()["usage"]
+    assert len(usage) == 1
+    assert usage[0]["requests"] == 1 and usage[0]["prompt"] == 1200 and usage[0]["completion"] == 300
+    assert usage[0]["provider"].startswith("OVHcloud")

@@ -271,3 +271,23 @@ def test_merchant_ignores_ocr_noise():
     assert find_merchant("oo ar |\nx") is None
     assert find_merchant("| JakoB K6 ©\nSpiele + Bücher") == "JakoB KG"
     assert find_merchant("JakoB Kb 5\nSpiele") == "JakoB KG"
+
+
+def test_invoice_recipient_is_not_merchant():
+    """Vorwerk-Rechnung: Logo nur als Bild, oben der Empfänger, Firma nur in der Fußzeile."""
+    from app.extract import find_merchant
+
+    text = """Rechnung
+Rechnungsadresse                                   Rechnungsdatum
+                                                   18.11.2026
+Rene Leitner
+Ignaz Glaser Strasse 16                            Rechnungsnummer
+5111 Bürmoos                                       INV72854259
+Austria
+Cookidoo® Konto
+rene@leitner.live
+Vorwerk Home & Co. KmG | Verenastr. 39 | Postfach 685 | CH-8832 Wollerau | EU276013048"""
+    assert find_merchant(text) == "Vorwerk Home & Co. KmG"
+    # Benutzername ganz oben (ohne Überschrift) wird übersprungen
+    assert find_merchant("Rene Leitner\nMuster Handel GmbH\nWien", ("Rene Leitner",)) == "Muster Handel GmbH"
+    assert find_merchant("Rene Leitner\nMuster Handel GmbH\nWien", ("Rene",)) == "Muster Handel GmbH"

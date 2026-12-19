@@ -17,7 +17,7 @@ def _stored(c: AppContext) -> dict:
 
 @router.get("")
 def get_settings(c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
-    return ai_vision.public_config(_stored(c))
+    return ai_vision.public_config(_stored(c)) | {"usage": ai_vision.usage_summary(c.settings_store)}
 
 
 class ProviderSettings(BaseModel):
@@ -64,3 +64,15 @@ def test(c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
     """Gespeicherte Anbieter mit einem kleinen Testbild („TESTBON 12,34 EUR“) prüfen."""
     results = ai_vision.test(_stored(c), transport=c.ocr.ai_transport)
     return {"results": results}
+
+
+@router.get("/models/{provider_id}")
+def models(provider_id: str, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+    """Modelle eines Anbieters für die Auswahlliste (mit dem gespeicherten Schlüssel)."""
+    p = next((p for p in _stored(c)["providers"] if p["id"] == provider_id), None)
+    if p is None:
+        raise HTTPException(404, "Unbekannter Anbieter")
+    try:
+        return {"models": ai_vision.list_models(p, transport=c.ocr.ai_transport)}
+    except ai_vision.AiError as exc:
+        raise HTTPException(502, str(exc)) from exc

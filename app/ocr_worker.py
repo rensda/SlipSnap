@@ -6,7 +6,6 @@ Besitzer angemeldet ist (Aufträge entstehen beim Hochladen bzw. Auflisten).
 """
 from __future__ import annotations
 
-import io
 import json
 import logging
 import threading
@@ -21,18 +20,6 @@ def _aad(doc_id: str, what: str) -> str:
     return f"doc/{doc_id}/{what}"
 
 
-def _is_scan(data: bytes) -> bool:
-    """PDF ohne nennenswerten eingebetteten Text (gescanntes Dokument)?"""
-    from pypdf import PdfReader
-
-    try:
-        reader = PdfReader(io.BytesIO(data))
-        text = "".join((page.extract_text() or "") for page in reader.pages[:ai_vision.MAX_PAGES])
-    except Exception:  # noqa: BLE001
-        return False
-    return len(text.strip()) < ocr.MIN_PDF_TEXT
-
-
 class OcrWorker:
     def __init__(self, ctx):
         self.ctx = ctx
@@ -40,6 +27,7 @@ class OcrWorker:
         self._lock = threading.Lock()
         self._queued: dict[str, Future] = {}
         self.ai_transport = None  # für Tests: httpx-Transport der KI-Erkennung
+        ai_vision.set_usage_store(ctx.settings_store)
 
     def enqueue(self, doc_id: str, dek: bytes, turn: bool = False) -> None:
         """turn: quer oder kopfstehend gespeicherte Bilder vor der Erkennung aufrecht drehen."""
@@ -54,6 +42,11 @@ class OcrWorker:
             futures = list(self._queued.values())
         for f in futures:
             f.result(timeout)
+
+    def _people(self) -> tuple[str, ...]:
+        """Namen der Benutzer: stehen auf Rechnungen als Empfänger und sind nie der Händler."""
+        with self.ctx.db.connect() as conn:
+            return tuple(r["display_name"] for r in conn.execute("SELECT display_name FROM users") if r["display_name"])
 
     def _file_gen(self, doc_id: str) -> int | None:
         with self.ctx.db.connect() as conn:
@@ -107,7 +100,7 @@ class OcrWorker:
                                      (doc_id, p["page_no"]))
 
         text = ocr.recognize(contents)
-        found = extract.extract(text)
+        found = extract.extract(text, self._people())
         ai = self._ai(doc_id, doc["visibility"], contents)
         if ai:
             # Werte der KI bevorzugen, wo sie gültig sind; ihren Volltext für die Suche anhängen
@@ -164,14 +157,16 @@ class OcrWorker:
 
     @staticmethod
     def _ai_images(contents: list[tuple[str, bytes]]) -> list[bytes]:
-        """Bilder für die KI: Fotos direkt, von PDFs nur gescannte Seiten (Text-PDFs liest die lokale Erkennung exakt)."""
+        """Bilder für die KI: Fotos direkt, PDFs (gescannt oder mit Textebene) als gerenderte Seiten.
+        Auch Text-PDFs gehen an die KI: deren Text ist zwar exakt, aber das Firmenlogo ist oft nur ein Bild
+        und oben steht der Rechnungsempfänger – die KI erkennt den Händler dann zuverlässiger."""
         out: list[bytes] = []
         for mime, data in contents:
             if len(out) >= ai_vision.MAX_PAGES:
                 break
             if mime.startswith("image/"):
                 out.append(data)
-            elif mime == "application/pdf" and _is_scan(data):
+            elif mime == "application/pdf":
                 for page in range(1, min(ocr.pdf_page_count(data), ai_vision.MAX_PAGES - len(out)) + 1):
                     img = ocr.render_pdf_page(data, page, ai_vision.MAX_SIDE)
                     if img:
@@ -258,7 +253,7 @@ class OcrWorker:
                 return
             text = crypto.decrypt(dek, row["ocr_text"], _aad(doc_id, "text")).decode()
             # nur den lokal erkannten Teil neu auswerten; Felder von der KI bleiben wie erkannt
-            found = extract.extract(text.split(ai_vision.AI_TEXT_MARK, 1)[0])
+            found = extract.extract(text.split(ai_vision.AI_TEXT_MARK, 1)[0], self._people())
             ai = meta.get("ai")
             if ai:
                 before = meta.get("extracted") or {}
