@@ -1102,7 +1102,7 @@ async function viewDoc(id) {
       if (p.mime === "application/pdf") {
         // PDFs als Bilder anzeigen – iOS Safari stellt PDFs in iframes nicht zuverlässig dar
         const load = async (n) => {
-          const r = await fetch(`/api/docs/${id}/pages/${p.page_no}/render?p=${n}`, { credentials: "same-origin" });
+          const r = await fetch(`/api/docs/${encodeURIComponent(id)}/pages/${p.page_no}/render?p=${n}`, { credentials: "same-origin" });
           if (!r.ok) throw new Error();
           const u = URL.createObjectURL(await r.blob());
           blobUrls.push(u);
@@ -1120,7 +1120,7 @@ async function viewDoc(id) {
         return;
       }
       // v: nach dem Drehen („Text neu“) nicht das zwischengespeicherte alte Bild zeigen
-      const res = await fetch(`/api/docs/${id}/pages/${p.page_no}?v=${encodeURIComponent(d.updated_at || "")}`, { credentials: "same-origin" });
+      const res = await fetch(`/api/docs/${encodeURIComponent(id)}/pages/${p.page_no}?v=${encodeURIComponent(d.updated_at || "")}`, { credentials: "same-origin" });
       if (!res.ok) throw new Error();
       const url = URL.createObjectURL(await res.blob());
       blobUrls.push(url);
