@@ -47,3 +47,18 @@ def test_small_images_unchanged():
     img = Image.new("RGB", (64, 48), "black")
     img.paste((255, 255, 255), (10, 5, 40, 45))
     assert tidy.tidy(img) is img
+
+
+def test_crop_keeps_detected_text():
+    """Text im Schatten (dunkler als die Otsu-Schwelle) darf beim Zuschneiden nicht wegfallen."""
+    img = receipt_on_table(0)
+    plain = tidy.tidy(img)
+    # ein Preis rechts neben dem erkannten Beleg, z. B. im Schatten
+    kept = tidy.tidy(img, detect=lambda im: [(1100, 500, 1180, 530)])
+    assert kept.width > plain.width + 100
+    # riesige „Boxen“ (Muster, Kanten) zählen nicht als Text
+    assert tidy.tidy(img, detect=lambda im: [(0, 0, 1500, 1100)]).size == plain.size
+    # Detektor-Fehler: lieber gar nicht zuschneiden
+    def broken(im):
+        raise RuntimeError("kaputt")
+    assert tidy.tidy(img, detect=broken).size == img.size

@@ -112,3 +112,53 @@ def test_pdf_with_logo_image_gets_merchant():
     text = ocr.pdf_text(data)
     assert "SUMME" in text
     assert find_merchant(text) == "EUROSPAR"
+
+
+def shadowed_receipt() -> bytes:
+    """Bon mit schrägem Schatten über der Betragsspalte (wie ein Handyfoto bei Tischlampe)."""
+    import numpy as np
+
+    img = Image.open(io.BytesIO(receipt_image())).convert("L")
+    a = np.asarray(img, dtype=np.float32)
+    h, w = a.shape
+    yy, xx = np.mgrid[0:h, 0:w]
+    shade = 1 - 0.5 * np.clip((xx / w * 1.6 - yy / h * 0.6 - 0.3) * 3, 0, 1)
+    out = Image.fromarray(np.clip(a * shade, 0, 255).astype(np.uint8))
+    buf = io.BytesIO()
+    out.save(buf, "JPEG", quality=90)
+    return buf.getvalue()
+
+
+def test_flatten_removes_shadow():
+    from app.ocr import _flatten
+
+    img = Image.open(io.BytesIO(shadowed_receipt())).convert("L")
+    flat = _flatten(img)
+    w, h = flat.size
+    # Papier links (hell) und rechts im Schatten soll nach dem Ausgleich gleich hell sein
+    left, right = flat.crop((5, h // 3, 40, h // 3 + 40)), flat.crop((w - 40, h // 3, w - 5, h // 3 + 40))
+    mean = lambda im: sum(im.tobytes()) / (im.width * im.height)  # noqa: E731
+    assert abs(mean(left) - mean(right)) < 15
+
+
+@needs_tesseract
+def test_ocr_reads_shadowed_receipt():
+    from app import extract
+
+    found = extract.extract(ocr.ocr_image(shadowed_receipt()))
+    assert found["merchant"] == "SPAR"
+    assert found["amount"] == "4.28"
+    assert found["date"] == "2026-11-14"
+
+
+def test_complete_takes_missing_fields_from_other_reading():
+    from app import extract
+
+    text = ocr._complete("JakoB KG\n5 besant 90,36\nBorn 19-12-3026 9:38", "JakoB KG\nGesamt 90.3\nBon 19-12-2026 9:38")
+    found = extract.extract(text)
+    assert (found["merchant"], found["date"], found["amount"]) == ("JakoB KG", "2026-12-19", "90.36")
+
+
+def test_vote_date_prefers_majority():
+    readings = ["A\nDatum 14.12.2020", "A\nDatum 14.12.2026", "A\nDatum: 14.12.2026"]
+    assert "14.12.2026" in ocr._vote_date(readings)
