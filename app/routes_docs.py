@@ -22,13 +22,13 @@ from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
-from . import crypto, export, extract, ocr
+from . import crypto, export, extract, ocr, rksv
 from . import audit, pdfsafe, smart_search, virusscan
 from . import trash as trash_mod
 from . import routes_doc_types as dt
 from .context import AppContext
 from .deps import CurrentUser, ctx, current_user
-from .storage import UnsupportedFile, normalize_upload
+from .storage import UnsupportedFile, normalize_upload, open_image
 
 router = APIRouter(prefix="/api/docs")
 
@@ -927,6 +927,66 @@ def rerun_ocr(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = Dep
         conn.execute("UPDATE documents SET ocr_status='pending' WHERE id=?", (doc_id,))
     c.ocr.enqueue(doc_id, dek)
     return {"ok": True}
+
+
+@router.post("/{doc_id}/rksv")
+async def add_rksv(doc_id: str, request: Request, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
+    """QR-Code der Registrierkasse nachträglich ergänzen (z. B. wenn er auf dem Bonfoto fehlt).
+
+    Das Foto wird nur ausgelesen und nicht gespeichert."""
+    with c.db.connect() as conn:
+        _load(c, user, conn, doc_id)  # erst prüfen, ob das Dokument sichtbar ist
+    _, raw = await _read_upload_form(request, c)
+    if len(raw) != 1:
+        raise HTTPException(400, "Bitte genau ein Foto des QR-Codes senden")
+    return await _in_upload_slot(_add_rksv, c, user, doc_id, raw[0][0])
+
+
+def _add_rksv(c: AppContext, user: CurrentUser, doc_id: str, data: bytes) -> dict:
+    other: list[str] = []
+    if data[:5] == b"%PDF-":
+        receipt = rksv.scan([("application/pdf", data)])
+    else:
+        try:
+            other = rksv.read_codes(open_image(data))
+        except UnsupportedFile as exc:
+            raise HTTPException(415, str(exc)) from exc
+        receipt = next((r for r in map(rksv.parse, other) if r), None)
+    if not receipt:
+        if other:  # Code gelesen, aber ohne Kassendaten (z. B. Strichcode des Händlers für Umtausch)
+            shown = other[0] if len(other[0]) <= 60 else other[0][:57] + "…"
+            raise HTTPException(422, f"Code gelesen („{shown}“), er enthält aber keine Kassendaten "
+                                     "(Datum, Betrag)")
+        raise HTTPException(422, "Kein QR- oder Strichcode der Registrierkasse gefunden – "
+                                 "bitte näher und scharf fotografieren")
+    with c.db.transaction() as conn:
+        row, dek = _load(c, user, conn, doc_id)
+        meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(doc_id, "meta")))
+        before = dict(meta)
+        found = dict(meta.get("extracted") or {})
+
+        def untouched(field: str, key: str) -> bool:
+            """Leer oder noch der erkannte Wert – vom Benutzer Geändertes bleibt."""
+            return not meta.get(field) or (bool(found.get(key)) and meta.get(field) == found.get(key))
+
+        set_date, set_amount = untouched("doc_date", "date"), untouched("amount", "amount")
+        set_type = meta.get("doc_type") in (None, "", "Sonstiges") and conn.execute(
+            "SELECT 1 FROM doc_types WHERE key='Kassenbon'").fetchone() is not None
+        rksv.prefer(found, receipt)
+        meta["rksv"] = receipt
+        meta["extracted"] = found
+        if set_date:
+            meta["doc_date"] = receipt["date"]
+        if set_amount:
+            meta["amount"], meta["currency"] = receipt["amount"], "EUR"
+        if set_type:
+            meta["doc_type"] = "Kassenbon"
+        conn.execute("UPDATE documents SET meta=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?",
+                     (crypto.encrypt(dek, json.dumps(meta).encode(), _aad(doc_id, "meta")), doc_id))
+        audit.log(conn, user.id, "update", doc_id, row["visibility"], row["owner_id"],
+                  fields=audit.changed_fields(before, meta, audit.FIELDS) + ["QR-Code"])
+        row = conn.execute("SELECT * FROM documents WHERE id=?", (doc_id,)).fetchone()
+        return _serialize(conn, row, dek, user, with_text=True)
 
 
 @router.delete("/{doc_id}")

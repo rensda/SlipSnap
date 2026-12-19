@@ -114,13 +114,8 @@ class OcrWorker:
                 text = (text or "").rstrip() + ai_vision.AI_TEXT_MARK + ai["text"]
         else:
             ai_meta = None
+        # Der QR-/Strichcode der Registrierkasse ist exakter als Texterkennung und KI (in _apply bevorzugt)
         receipt = rksv.scan(contents)
-        if receipt:
-            # Der QR-Code der Registrierkasse ist exakter als Texterkennung und KI
-            found.update(date=receipt["date"], amount=receipt["amount"], currency="EUR",
-                         doc_type=found["doc_type"] or "Kassenbon")
-            if ai_meta:
-                ai_meta["fields"] = [f for f in ai_meta["fields"] if f not in ("date", "amount", "currency")]
 
         self._apply(doc_id, dek, text, found, receipt, ai_meta)
 
@@ -165,6 +160,11 @@ class OcrWorker:
                 return  # inzwischen gelöscht
             meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(doc_id, "meta")))
             ocr_text = row["ocr_text"]
+            # Kein Code auf den Seiten: ein nachträglich ergänzter QR-Code bleibt maßgeblich
+            receipt = receipt or meta.get("rksv")
+            rksv.prefer(found, receipt)
+            if receipt and ai_meta:
+                ai_meta["fields"] = [f for f in ai_meta["fields"] if f not in ("date", "amount", "currency")]
             meta["items"] = found.pop("items", [])
             before = meta.get("extracted") or {}
             meta["extracted"] = found
@@ -240,11 +240,7 @@ class OcrWorker:
                         found["items"] = meta.get("items") or []
                     elif before.get(key):
                         found[key] = before[key]
-            receipt = meta.get("rksv")
-            if receipt:
-                found.update(date=receipt["date"], amount=receipt["amount"], currency="EUR",
-                             doc_type=found["doc_type"] or "Kassenbon")
-            self._apply(doc_id, dek, None, found, receipt)
+            self._apply(doc_id, dek, None, found, None)  # ein gespeicherter Code gilt weiter (_apply)
         except Exception:
             log.exception("Neuauswertung für %s fehlgeschlagen", doc_id)
         finally:
