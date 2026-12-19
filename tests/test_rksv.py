@@ -11,14 +11,18 @@ from app import rksv
 CODE = "_R1-AT1_KASSE-01_4711_2026-12-01T10:11:12_12,30_1,50_0,00_0,00_0,00_q83X_5b9c_ZXhh_c2ln"
 
 
-def qr_receipt(text=CODE, size=(1200, 2000), noise=(255, 255, 255)) -> Image.Image:
+def qr_receipt(text=CODE, size=(1200, 2000), noise=(255, 255, 255), fmt=zxingcpp.BarcodeFormat.QRCode,
+               scale=6) -> Image.Image:
     img = Image.new("RGB", size, noise)
     d = ImageDraw.Draw(img)
     for y in range(80, 1100, 40):
         d.rectangle([100, y, 900, y + 12], fill=(60, 60, 60))  # "Textzeilen"
-    qr = zxingcpp.create_barcode(text, zxingcpp.BarcodeFormat.QRCode).to_image(scale=6)
+    qr = zxingcpp.create_barcode(text, fmt).to_image(scale=scale)
     m = memoryview(qr)
-    img.paste(Image.frombytes("L", (m.shape[1], m.shape[0]), m.tobytes()).convert("RGB"), (350, 1300))
+    code = Image.frombytes("L", (m.shape[1], m.shape[0]), m.tobytes()).convert("RGB")
+    if code.height < 40:  # Strichcode: auf lesbare Höhe strecken
+        code = code.resize((code.width, 160))
+    img.paste(code, (min(350, max(0, (size[0] - code.width) // 2)), 1300))
     return img
 
 
@@ -89,7 +93,7 @@ def test_add_qr_later(app, admin):
 
     # Foto ohne Code: verständlicher Fehler, nichts geändert
     r = admin.client.post(f"/api/docs/{doc}/rksv", files=[("file", ("qr.jpg", jpeg(plain), "image/jpeg"))])
-    assert r.status_code == 422 and "QR-Code" in r.json()["detail"]
+    assert r.status_code == 422 and "Strichcode" in r.json()["detail"]
 
     # Vom Benutzer eingetragener Betrag bleibt, leeres Datum wird aus dem QR-Code gefüllt
     admin.client.patch(f"/api/docs/{doc}", json={"amount": "99,00"})
@@ -117,3 +121,20 @@ def test_add_qr_needs_access(app, family):
     assert anna.client.post(f"/api/docs/{doc}/rksv", files=qr).status_code == 404
     two = qr + [("file", ("b.jpg", jpeg(qr_receipt()), "image/jpeg"))]
     assert admin.client.post(f"/api/docs/{doc}/rksv", files=two).status_code == 400
+
+
+def test_barcode_instead_of_qr(app, admin):
+    """Manche Kassen drucken statt des QR-Codes einen Strichcode."""
+    bar = qr_receipt(size=(3000, 2000), fmt=zxingcpp.BarcodeFormat.Code128, scale=2)
+    assert rksv.scan([("image/jpeg", jpeg(bar))])["receipt_no"] == "4711"
+
+    r = admin.client.post("/api/docs", data={"visibility": "shared"},
+                          files=[("files", ("bon.jpg", jpeg(Image.new("RGB", (400, 400), "white")), "image/jpeg"))])
+    doc = r.json()["id"]
+    r = admin.client.post(f"/api/docs/{doc}/rksv", files=[("file", ("c.jpg", jpeg(bar), "image/jpeg"))])
+    assert r.status_code == 200, r.text
+    assert r.json()["meta"]["rksv"]["amount"] == "13.80"
+    # Strichcode des Händlers (z. B. für den Umtausch) ohne Kassendaten: Inhalt wird genannt
+    ean = qr_receipt("9001234567896", fmt=zxingcpp.BarcodeFormat.EAN13, scale=4)
+    r = admin.client.post(f"/api/docs/{doc}/rksv", files=[("file", ("e.jpg", jpeg(ean), "image/jpeg"))])
+    assert r.status_code == 422 and "9001234567896" in r.json()["detail"]
