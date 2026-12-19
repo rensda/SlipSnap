@@ -500,6 +500,7 @@ async function loadDocs() {
     const params = docParams();
     const res = await api("/api/docs" + (params.toString() ? `?${params}` : ""));
     state.docs = res.documents; state.summary = res.summary; state.smart = res.query;
+    if (res.uncategorized !== state.uncat) { state.uncat = res.uncategorized; drawChips(); }
   } catch (e) { toast(e.message); state.docs = []; state.smart = null; }
   drawList();
   // Solange Texte erkannt werden, Liste gelegentlich aktualisieren
@@ -672,7 +673,7 @@ function drawChips() {
   const chips = [];
   if (f.year) chips.push(["year", f.month ? `${MONTHS[f.month - 1]} ${f.year}` : String(f.year)]);
   else if (f.month) chips.push(["month", MONTHS[f.month - 1]]);
-  if (f.category) chips.push(["category", f.category === "none" ? "Ohne Kategorie" : cat ? cat.name : "Kategorie"]);
+  if (f.category && f.category !== "none") chips.push(["category", cat ? cat.name : "Kategorie"]);
   if (f.doc_type) chips.push(["doc_type", f.doc_type]);
   if (f.tag) chips.push(["tag", `#${f.tag}`]);
   if (f.owner) chips.push(["owner", state.owners[f.owner] || "Person"]);
@@ -680,11 +681,14 @@ function drawChips() {
   const cur = docParams().toString();
   const favs = state.favs || [];
   const isFav = favs.some((x) => x.params === cur);
+  const nocat = f.category === "none";
   el.innerHTML = `<button class="chip filter" id="fbtn">${icon("filter")} Filter</button>` +
+    `<button class="chip nocat ${nocat ? "on" : ""}" id="nocat" aria-pressed="${nocat}">Ohne Kategorie${state.uncat ? ` <span class="sub">${state.uncat}</span>` : ""}</button>` +
     favs.map((x) => `<button class="chip fav ${x.params === cur ? "on" : ""}" data-fav="${x.id}">${icon("star")} ${esc(x.name)}</button>`).join("") +
     (isFav ? "" : chips.map(([k, label]) => `<button class="chip on" data-k="${k}">${esc(label)} ${icon("x")}</button>`).join("")) +
     (cur && !isFav ? `<button class="chip filter" id="favadd">${icon("star")} Merken</button>` : "");
   $("#fbtn").onclick = filterSheet;
+  $("#nocat").onclick = () => { f.category = nocat ? "" : "none"; drawChips(); loadDocs(); };
   const add = $("#favadd", el);
   if (add) add.onclick = saveFavSheet;
   $$(".chip[data-fav]", el).forEach((b) => (b.onclick = () => {
