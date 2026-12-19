@@ -442,6 +442,11 @@ function originBadge(d) {
   if (!o) return "";
   return `<span class="origin o-${d.origin}" title="Erfasst ${o.label}" aria-label="Erfasst ${o.label}">${o.html || icon(o.icon)}</span>`;
 }
+const ORIGIN_NAMES = { camera: "Kamera", photo: "Bild aus Galerie/Dateien", pdf: "PDF hochgeladen", share: "Teilen", mail: "E-Mail" };
+function originOptions(cur) {
+  return (cur ? "" : '<option value="" selected>Unbekannt</option>')
+    + Object.entries(ORIGIN_NAMES).map(([k, v]) => `<option value="${k}"${k === cur ? " selected" : ""}>${v}</option>`).join("");
+}
 function leadWithOrigin(d) { return `<span class="lead">${leadHtml(d)}${originBadge(d)}</span>`; }
 
 // Händler-Symbol: Initialen in der Kategoriefarbe (ohne Kategorie: feste Farbe je Händler)
@@ -1035,6 +1040,7 @@ async function viewDoc(id) {
       <div class="cell"><label for="am">Betrag</label><input id="am" inputmode="decimal" placeholder="0,00" value="${esc(d.meta.amount ? String(d.meta.amount).replace(".", ",") : "")}"><span class="value">€</span></div>${sugg.amount || ""}
       <div class="cell"><label for="ty">Art</label><select id="ty">${typeOptions(types, d.meta.doc_type)}</select></div>${sugg.doc_type || ""}
       <div class="cell"><label for="ca">Kategorie</label><select id="ca">${categoryOptions(d.meta.category_id)}</select></div>
+      <div class="cell"><label for="or">Herkunft</label><select id="or">${originOptions(d.origin)}</select></div>
       <div class="cell">${d.is_owner ? `<div class="segmented grow" id="vis"><button data-v="private">${icon("lock")} Nur für mich</button><button data-v="shared">${icon("people")} Für alle</button></div>`
         : `<span class="grow">Sichtbar für alle</span><span class="value">von ${esc(d.owner.name)}</span>`}</div>
     </div>
@@ -1060,6 +1066,7 @@ async function viewDoc(id) {
     const body = { title: $("#t").value, merchant: $("#mer").value, doc_type: $("#ty").value, doc_date: $("#dt").value || null, notes: $("#n").value, amount: $("#am").value.trim() || null,
       category_id: $("#ca").value ? Number($("#ca").value) : null, tags: $("#tg").value.split(",").map((t) => t.trim()).filter(Boolean) };
     if (d.is_owner) body.visibility = vis;
+    if ($("#or").value && $("#or").value !== d.origin) body.origin = $("#or").value;
     await api(`/api/docs/${id}`, { method: "PATCH", json: body });
     // zurück zur Liste, der gesicherte Beleg wird dort kurz hervorgehoben
     state.flash = id; hud("Gesichert"); location.hash = "#/";

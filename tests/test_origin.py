@@ -41,7 +41,7 @@ def test_origin_inbox(app, admin):
 
 
 def test_origin_for_older_documents(app, admin):
-    """Bestand ohne gespeicherte Herkunft: Protokoll (Migration), sonst Notiz bzw. Dateityp."""
+    """Bestand ohne gespeicherte Herkunft: Protokoll (Migration), sonst Notiz bzw. Dateityp, Bilder als Kamera."""
     img = _post(admin, "camera")
     pdf = _post(admin, name="a.pdf", data=_pdf(), mime="application/pdf")
     mail = _post(admin, "photo")
@@ -50,7 +50,7 @@ def test_origin_for_older_documents(app, admin):
     with db.transaction() as conn:
         conn.execute("UPDATE documents SET origin=NULL")
     got = {d["id"]: d["origin"] for d in admin.client.get("/api/docs").json()["documents"]}
-    assert got == {img["id"]: None, pdf["id"]: "pdf", mail["id"]: "mail"}
+    assert got == {img["id"]: "camera", pdf["id"]: "pdf", mail["id"]: "mail"}
 
     # Migration übernimmt E-Mail und Teilen aus dem Protokoll
     from app.db import _migrations
@@ -63,3 +63,12 @@ def test_origin_for_older_documents(app, admin):
             if stmt.strip() and not stmt.strip().startswith("--"):
                 conn.execute(stmt)
     assert admin.client.get(f"/api/docs/{img['id']}").json()["origin"] == "share"
+
+
+def test_origin_can_be_corrected(admin):
+    doc = _post(admin, "camera")
+    r = admin.client.patch(f"/api/docs/{doc['id']}", json={"origin": "share"})
+    assert r.status_code == 200 and r.json()["origin"] == "share"
+    # andere Änderungen lassen die Herkunft stehen
+    assert admin.client.patch(f"/api/docs/{doc['id']}", json={"title": "X"}).json()["origin"] == "share"
+    assert admin.client.patch(f"/api/docs/{doc['id']}", json={"origin": "irgendwas"}).status_code == 422
