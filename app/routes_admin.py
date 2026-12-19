@@ -165,6 +165,6 @@ def user_passkey_delete(user_id: int, cred_id: str, c: AppContext = Depends(ctx)
             raise HTTPException(400, "Deinen letzten Passkey kannst du nicht entfernen")
         conn.execute("DELETE FROM credentials WHERE id=? AND user_id=?", (raw, user_id))
         left = count - 1
-    if user_id != me.id:
-        c.sessions.delete_user(user_id)  # angemeldete Geräte des Benutzers abmelden
+    # angemeldete Geräte des Benutzers abmelden (beim eigenen Konto alle außer diesem)
+    c.sessions.delete_user(user_id, keep=me.session.sid if user_id == me.id else None)
     return {"ok": True, "remaining": left}

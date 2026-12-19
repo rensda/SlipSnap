@@ -6,7 +6,7 @@ import threading
 
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import DictionaryObject, NameObject, TextStringObject
+from pypdf.generic import ArrayObject, DictionaryObject, NameObject, TextStringObject
 
 from app import pdfsafe, virusscan
 
@@ -178,3 +178,21 @@ def test_scan_all_existing_documents(app, family):
     finally:
         srv.close()
     assert admin.client.post("/api/virus-scan/all").status_code == 503
+
+
+def test_javascript_in_field_reached_only_via_parent_is_removed():
+    # Widget-Annotation zeigt per /Parent auf ein Formularfeld mit JavaScript, ohne /AcroForm
+    w = PdfWriter(clone_from=PdfReader(io.BytesIO(pdf_bytes())))
+    js = DictionaryObject({NameObject("/S"): NameObject("/JavaScript"), NameObject("/JS"): TextStringObject("app.alert(2)")})
+    field = w._add_object(DictionaryObject({NameObject("/FT"): NameObject("/Tx"), NameObject("/T"): TextStringObject("f"),
+                                            NameObject("/AA"): DictionaryObject({NameObject("/K"): w._add_object(js)})}))
+    widget = w._add_object(DictionaryObject({NameObject("/Type"): NameObject("/Annot"), NameObject("/Subtype"): NameObject("/Widget"),
+                                             NameObject("/Parent"): field}))
+    w.pages[0][NameObject("/Annots")] = ArrayObject([widget])
+    buf = io.BytesIO()
+    w.write(buf)
+    pdf = buf.getvalue()
+    assert "JavaScript" in pdfsafe.inspect(pdf)
+    out, found = pdfsafe.sanitize(pdf)
+    assert "JavaScript" in found
+    assert pdfsafe.inspect(out) == set() and b"app.alert" not in out

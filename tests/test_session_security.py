@@ -40,6 +40,17 @@ def test_passkey_delete_logs_out_other_devices(app, admin):
     assert admin.client.get("/api/docs").status_code == 200
 
 
+def test_admin_removing_own_passkey_logs_out_other_devices(app, admin):
+    other = _second_device(app, admin)
+    assert admin._register(admin.client.post("/api/passkeys/begin")).status_code == 200
+    me = next(u["id"] for u in admin.client.get("/api/users").json()["users"] if u["username"] == "rene")
+    pks = admin.client.get(f"/api/users/{me}/passkeys").json()["passkeys"]
+    assert len(pks) == 2
+    assert admin.client.delete(f"/api/users/{me}/passkeys/{pks[1]['id']}").status_code == 200
+    assert other.get("/api/docs").status_code == 401
+    assert admin.client.get("/api/docs").status_code == 200
+
+
 def test_bad_passkey_id_is_404_not_500(admin):
     r = admin.client.delete("/api/passkeys/!!")
     assert r.status_code in (400, 404)
