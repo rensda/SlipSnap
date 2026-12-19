@@ -56,11 +56,12 @@
 <text x="443.0" y="432.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">max. 3000 px · Duplikate per</text>
 <text x="443.0" y="446.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">SHA-256</text>
 <rect x="567" y="350" width="206" height="130" rx="8" fill="#d5e8d4" stroke="#82b366"/>
-<text x="670.0" y="390.9" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">OCR-Worker</text>
-<text x="670.0" y="405.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">RapidOCR (ONNX) + Tesseract,</text>
-<text x="670.0" y="418.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Poppler · Händler, Datum, Betrag,</text>
-<text x="670.0" y="432.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Art · RKSV-QR-Code (zxing-cpp) ·</text>
-<text x="670.0" y="446.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">optional KI-Erkennung</text>
+<text x="670.0" y="384.1" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">OCR-Worker</text>
+<text x="670.0" y="398.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">RapidOCR (ONNX) + Tesseract,</text>
+<text x="670.0" y="411.9" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Poppler · Händler, Datum, Betrag,</text>
+<text x="670.0" y="425.7" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Art · RKSV-QR-/Strichcode</text>
+<text x="670.0" y="439.4" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">(zxing-cpp) · optional</text>
+<text x="670.0" y="453.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">KI-Erkennung</text>
 <rect x="794" y="350" width="206" height="130" rx="8" fill="#d5e8d4" stroke="#82b366"/>
 <text x="897.0" y="397.8" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Hintergrunddienste</text>
 <text x="897.0" y="411.9" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">E-Mail-Import (IMAP) · Backups</text>

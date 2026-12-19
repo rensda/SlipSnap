@@ -103,7 +103,7 @@ box(340,215,206,115,"Anmeldung","Passkeys, Benutzer und Admin, Wiederherstellung
 box(567,215,206,115,"Dokumente","Erfassen, Kategorien, Arten, Jahr/Monat, smarte Suche, Favoriten, Trends, Papierkorb, Protokoll")
 box(794,215,206,115,"Export","PDF (durchsuchbar), Drucken, ZIP mit PDFs + Übersicht.csv")
 prep=box(340,350,206,130,"Aufbereitung beim Erfassen","PDF entschärfen · Bild drehen, EXIF/GPS entfernen, begradigen · max. 3000 px · Duplikate per SHA-256")
-ocrw=box(567,350,206,130,"OCR-Worker","RapidOCR (ONNX) + Tesseract, Poppler · Händler, Datum, Betrag, Art · RKSV-QR-Code (zxing-cpp) · optional KI-Erkennung")
+ocrw=box(567,350,206,130,"OCR-Worker","RapidOCR (ONNX) + Tesseract, Poppler · Händler, Datum, Betrag, Art · RKSV-QR-/Strichcode (zxing-cpp) · optional KI-Erkennung")
 bg=box(794,350,206,130,"Hintergrunddienste","E-Mail-Import (IMAP) · Backups nach Zeitplan mit Aufbewahrung · Papierkorb leeren (30 Tage)")
 cr=box(340,500,660,120,"Verschlüsselung (AES-256-GCM · HKDF · Argon2id)",col="crypto",lines=[
  "• Master-Schlüssel (/keys) → Datenbank-Schlüssel (SQLCipher) und Familienschlüssel",
