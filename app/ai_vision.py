@@ -44,8 +44,9 @@ PRESETS: list[dict] = [
              "danach wird das nächste Modell bzw. der nächste Anbieter verwendet."},
     {"id": "mistral", "name": "Mistral AI", "base_url": "https://api.mistral.ai/v1",
      "models": ["mistral-small-latest"], "needs_key": True, "enabled": False,
-     "note": "Französischer Anbieter, API-Schlüssel nötig. Nur kostenlos mit dem „Experiment“-Plan; "
-             "Fehler 402 bedeutet, dass die Nutzung kostenpflichtig wäre, der Anbieter wird dann übersprungen."},
+     "note": "Französischer Anbieter, API-Schlüssel nötig (gratis „Experiment“-Plan oder bezahlt). Das Modell ist "
+             "aus der Liste des Anbieters wählbar. Fehler 402 heißt: kein Guthaben bzw. Plan erlaubt es nicht, "
+             "der Anbieter wird dann übersprungen."},
     {"id": "custom", "name": "Eigener Anbieter (OpenAI-kompatibel)", "base_url": "",
      "models": [], "needs_key": False, "enabled": False,
      "note": "Beliebiger Dienst mit OpenAI-kompatibler Schnittstelle (/chat/completions). "
@@ -315,15 +316,112 @@ def _ask(http: httpx.Client, p: dict, model: str, images: list[bytes], prompt: s
         _cool(p["id"], model, r.headers.get("retry-after"))
         raise AiError("Limit erreicht (429)")
     if r.status_code == 402:
-        raise AiError("Nicht kostenlos (402): Plan erlaubt keine Gratis-Nutzung")
+        raise AiError("Zahlung nötig (402): Guthaben bzw. Plan beim Anbieter prüfen")
     if r.status_code in (401, 403):
         raise AiError(f"Zugriff verweigert ({r.status_code}): API-Schlüssel prüfen")
     if r.status_code != 200:
         raise AiError(f"Fehler {r.status_code}")
     try:
-        return r.json()["choices"][0]["message"]["content"] or ""
+        data = r.json()
+        content = data["choices"][0]["message"]["content"] or ""
     except (ValueError, KeyError, IndexError, TypeError) as exc:
         raise AiError("Unerwartete Antwort") from exc
+    _count_usage(p["id"], model, data.get("usage"))
+    return content
+
+
+# ---------------------------------------------------------------- Verbrauch
+# Guthaben liefert kein Anbieter über die normale API (Mistral: nur im Admin-Panel unter Billing).
+# SlipSnap zählt deshalb selbst mit: Anfragen und Tokens je Monat, Anbieter und Modell.
+USAGE_KEY = "ai_usage"
+_usage_store = None
+_usage_lock = threading.Lock()
+
+
+def set_usage_store(store) -> None:
+    global _usage_store
+    _usage_store = store
+
+
+def _count_usage(pid: str, model: str, usage) -> None:
+    if _usage_store is None:
+        return
+    u = usage if isinstance(usage, dict) else {}
+    tok = lambda k: int(u.get(k)) if isinstance(u.get(k), (int, float)) and u.get(k) >= 0 else 0  # noqa: E731
+    month = datetime.now(timezone.utc).strftime("%Y-%m")
+    try:
+        with _usage_lock:
+            data = _usage_store.get(USAGE_KEY, {}) or {}
+            e = data.setdefault(month, {}).setdefault(pid, {}).setdefault(model, {"requests": 0, "prompt": 0, "completion": 0})
+            e["requests"] += 1
+            e["prompt"] += tok("prompt_tokens")
+            e["completion"] += tok("completion_tokens")
+            for old in sorted(data)[:-13]:  # gut ein Jahr aufheben
+                data.pop(old)
+            _usage_store.set(USAGE_KEY, data)
+    except Exception:  # noqa: BLE001 – Zählen darf die Erkennung nie stören
+        log.warning("KI-Verbrauch konnte nicht gespeichert werden")
+
+
+def usage_summary(store) -> list[dict]:
+    """Verbrauch je Monat (neueste zuerst), Anbieter und Modell."""
+    data = store.get(USAGE_KEY, {}) or {}
+    out = []
+    for month in sorted(data, reverse=True):
+        for pid, models in data[month].items():
+            for model, e in models.items():
+                out.append({"month": month, "provider": preset(pid)["name"] if pid in PRESET_IDS else pid,
+                            "model": model, **e})
+    return out
+
+
+def _deprecated(value) -> bool:
+    if not value:
+        return False
+    try:
+        return date.fromisoformat(str(value)[:10]) <= date.today()
+    except ValueError:
+        return False
+
+
+def list_models(p: dict, transport: httpx.BaseTransport | None = None) -> list[dict]:
+    """Modelle des Anbieters (GET /models, OpenAI-kompatibel) für die Auswahlliste.
+
+    Je Modell: id und vision (True/False laut Anbieter, None wenn unbekannt). Modelle mit
+    Bildverständnis zuerst; Mistral meldet das in capabilities.vision."""
+    url = (p.get("base_url") or "").rstrip("/") + "/models"
+    if not url.startswith(("https://", "http://")):
+        raise AiError("Keine Adresse")
+    headers = {"Authorization": f"Bearer {p['api_key']}"} if p.get("api_key") else {}
+    try:
+        with httpx.Client(timeout=httpx.Timeout(20.0, connect=10.0), transport=transport) as http:
+            r = http.get(url, headers=headers)
+    except httpx.HTTPError as exc:
+        raise AiError(f"Nicht erreichbar ({type(exc).__name__})") from exc
+    if r.status_code in (401, 403):
+        raise AiError(f"Zugriff verweigert ({r.status_code}): API-Schlüssel prüfen")
+    if r.status_code != 200:
+        raise AiError(f"Fehler {r.status_code}")
+    try:
+        data = r.json()
+        items = data.get("data") if isinstance(data, dict) else data
+        if not isinstance(items, list):
+            raise TypeError
+    except (ValueError, TypeError) as exc:
+        raise AiError("Unerwartete Antwort") from exc
+    out: dict[str, dict] = {}
+    for m in items:
+        if not isinstance(m, dict) or not isinstance(m.get("id"), str):
+            continue
+        mid = m["id"].strip()
+        if not mid or len(mid) > 100 or any(ch.isspace() for ch in mid):
+            continue
+        caps = m.get("capabilities") if isinstance(m.get("capabilities"), dict) else {}
+        vision = caps.get("vision") if isinstance(caps.get("vision"), bool) else None
+        if caps.get("completion_chat") is False or _deprecated(m.get("deprecation")):
+            continue  # kein Chat-Modell bzw. bereits abgeschaltet
+        out[mid] = {"id": mid, "vision": vision, "name": _str(m.get("name"), 100) or mid}
+    return sorted(out.values(), key=lambda m: (m["vision"] is not True, m["id"].lower()))
 
 
 def _prompt(doc_types: list[str] | None) -> str:
