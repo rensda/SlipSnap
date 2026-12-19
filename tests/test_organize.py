@@ -48,6 +48,10 @@ def test_category_tags_and_filters(admin):
     # Kategorie entfernen
     admin.client.patch(f"/api/docs/{b['id']}", json={"category_id": None})
     assert ids(category="none")[0] == [b["id"]]
+    # Anzahl ohne Kategorie für den festen Knopf, unabhängig vom aktiven Filter
+    assert admin.client.get("/api/docs", params={"year": 2026}).json()["uncategorized"] == 1
+    admin.client.delete(f"/api/docs/{b['id']}")
+    assert admin.client.get("/api/docs").json()["uncategorized"] == 0  # Papierkorb zählt nicht
 
 
 def test_overview(family):
