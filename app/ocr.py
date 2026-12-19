@@ -169,6 +169,62 @@ def text_boxes(img: Image.Image) -> list[tuple[int, int, int, int]] | None:
             for b in r.boxes.tolist()]
 
 
+ORIENT_WORK = 1280  # Analysegröße (längste Seite) für die Lage-Erkennung
+
+
+def _vertical_boxes(boxes) -> tuple[int, int]:
+    """(Anzahl Textboxen, davon hochkant) – bei einem quer fotografierten Bon stehen die Zeilen senkrecht."""
+    import math
+
+    n = v = 0
+    for b in boxes:
+        w, h = math.dist(b[0], b[1]), math.dist(b[0], b[3])
+        if max(w, h) < 1.5 * min(w, h):
+            continue  # fast quadratisch (einzelne Zeichen, Logos): sagt nichts über die Lage
+        n += 1
+        v += h > w
+    return n, v
+
+
+def _read_score(engine, img: Image.Image) -> int:
+    """Zahl der sicher gelesenen Zeichen ohne Lagekorrektur der Zeilen: kopfstehender Text
+    wird dann kaum sicher gelesen (unsichere Boxen verwirft die Engine, RAPID_MIN_SCORE)."""
+    r = engine(np.asarray(img.convert("RGB"))[:, :, ::-1].copy(), use_det=True, use_cls=False, use_rec=True)
+    return sum(len(t.strip()) for t in (r.txts or ())) if r.boxes is not None else 0
+
+
+def orientation(img: Image.Image) -> int:
+    """Drehwinkel (gegen den Uhrzeigersinn, für Image.rotate), der den Beleg aufrecht stellt:
+    0, 90, 180 oder 270. 0, wenn RapidOCR fehlt oder die Lage nicht eindeutig ist.
+
+    Stehen die meisten Textzeilen senkrecht, ist das Foto quer: Gelesen wird um 90° und um 270°
+    gedreht, gewählt wird die Drehung mit deutlich mehr sicher gelesenem Text. Liegen die Zeilen
+    waagrecht, wird nur dann auch kopfstehend gelesen, wenn aufrecht wenig sicher erkannt wird."""
+    engine = _rapid()
+    if engine is None:
+        return 0
+    small = img.convert("RGB")
+    small.thumbnail((ORIENT_WORK, ORIENT_WORK))
+    with _rapid_lock:
+        r = engine(np.asarray(small)[:, :, ::-1].copy(), use_cls=False, use_rec=False)
+        boxes = r.boxes.tolist() if r.boxes is not None else []
+        n, v = _vertical_boxes(boxes)
+        if n < 5:
+            return 0
+        if v >= 0.7 * n:
+            a, b = (_read_score(engine, small.rotate(k, expand=True)) for k in (90, 270))
+            if max(a, b) >= 20 and max(a, b) >= 2 * min(a, b):
+                return 90 if a > b else 270
+            return 0
+        if v > 0.3 * n:
+            return 0  # gemischt: lieber nicht drehen
+        up = _read_score(engine, small)
+        if up >= 4 * len(boxes):  # im Schnitt mind. 4 sicher gelesene Zeichen je erkannter Textstelle: aufrecht
+            return 0
+        down = _read_score(engine, small.rotate(180))
+        return 180 if down >= 20 and down >= 2 * max(up, 1) else 0
+
+
 def ocr_image(data: bytes) -> str:
     """Hauptengine ist RapidOCR (deutlich genauer bei Handyfotos: Schatten, Knicke, Thermodruck).
     Fehlt ihr Händler, Datum oder Betrag, ergänzen die Tesseract-Lesarten; ohne RapidOCR
