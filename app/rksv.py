@@ -49,6 +49,14 @@ def parse(text: str) -> dict | None:
     }
 
 
+def prefer(found: dict, receipt: dict | None) -> dict:
+    """Erkannte Felder mit den exakten Werten aus dem QR-Code überschreiben."""
+    if receipt:
+        found.update(date=receipt["date"], amount=receipt["amount"], currency="EUR",
+                     doc_type=found.get("doc_type") or "Kassenbon")
+    return found
+
+
 def _variants(img: Image.Image):
     img = ImageOps.exif_transpose(img).convert("L")
     yield img

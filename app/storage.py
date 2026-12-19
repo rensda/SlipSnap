@@ -132,14 +132,8 @@ def _decode_heif(data: bytes) -> Image.Image:
     return img
 
 
-def normalize_upload(data: bytes, mime: str) -> tuple[bytes, str, bytes | None]:
-    """Gibt (Inhalt, MIME, Vorschaubild) zurück.
-
-    Bilder werden gedreht (EXIF), als JPEG gespeichert und von Metadaten
-    wie GPS-Position befreit. PDFs bleiben unverändert.
-    """
-    if data[:5] == b"%PDF-":
-        return data, PDF_MIME, None
+def open_image(data: bytes) -> Image.Image:
+    """Dekodiert ein hochgeladenes Bild (auch HEIC) mit Größengrenze, richtig gedreht (EXIF)."""
     heif = is_heif(data)
     try:
         with warnings.catch_warnings():
@@ -157,6 +151,18 @@ def normalize_upload(data: bytes, mime: str) -> tuple[bytes, str, bytes | None]:
         raise UnsupportedFile("Nur Bilder (JPEG, PNG, HEIC, WebP) und PDFs werden unterstützt") from exc
     if not heif:
         img = ImageOps.exif_transpose(img)
+    return img
+
+
+def normalize_upload(data: bytes, mime: str) -> tuple[bytes, str, bytes | None]:
+    """Gibt (Inhalt, MIME, Vorschaubild) zurück.
+
+    Bilder werden gedreht (EXIF), als JPEG gespeichert und von Metadaten
+    wie GPS-Position befreit. PDFs bleiben unverändert.
+    """
+    if data[:5] == b"%PDF-":
+        return data, PDF_MIME, None
+    img = open_image(data)
     if img.mode not in ("RGB", "L"):
         img = img.convert("RGB")
     try:
