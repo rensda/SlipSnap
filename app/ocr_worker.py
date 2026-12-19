@@ -91,11 +91,8 @@ class OcrWorker:
 
         text = ocr.recognize(contents)
         found = extract.extract(text)
+        # Der QR-Code der Registrierkasse ist exakter als die Texterkennung (in _apply bevorzugt)
         receipt = rksv.scan(contents)
-        if receipt:
-            # Der QR-Code der Registrierkasse ist exakter als die Texterkennung
-            found.update(date=receipt["date"], amount=receipt["amount"], currency="EUR",
-                         doc_type=found["doc_type"] or "Kassenbon")
 
         self._apply(doc_id, dek, text, found, receipt)
 
@@ -107,6 +104,9 @@ class OcrWorker:
                 return  # inzwischen gelöscht
             meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(doc_id, "meta")))
             ocr_text = row["ocr_text"]
+            # Kein Code auf den Seiten: ein nachträglich ergänzter QR-Code bleibt maßgeblich
+            receipt = receipt or meta.get("rksv")
+            rksv.prefer(found, receipt)
             meta["items"] = found.pop("items", [])
             before = meta.get("extracted") or {}
             meta["extracted"] = found
@@ -163,11 +163,7 @@ class OcrWorker:
                 return
             text = crypto.decrypt(dek, row["ocr_text"], _aad(doc_id, "text")).decode()
             found = extract.extract(text)
-            receipt = meta.get("rksv")
-            if receipt:
-                found.update(date=receipt["date"], amount=receipt["amount"], currency="EUR",
-                             doc_type=found["doc_type"] or "Kassenbon")
-            self._apply(doc_id, dek, None, found, receipt)
+            self._apply(doc_id, dek, None, found, None)
         except Exception:
             log.exception("Neuauswertung für %s fehlgeschlagen", doc_id)
         finally:
