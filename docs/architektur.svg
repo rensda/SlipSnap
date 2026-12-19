@@ -30,7 +30,7 @@
 <rect x="300" y="70" width="740" height="880" rx="6" fill="#f5f5f5" stroke="#666666"/>
 <text x="312" y="92" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1a1a1a">Unraid-Server (Heimnetz)</text>
 <rect x="320" y="105" width="700" height="575" rx="6" fill="#d5e8d4" stroke="#82b366"/>
-<text x="332" y="127" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1a1a1a">Container SlipSnap · ghcr.io/rensda/slipsnap · Python 3.13 · läuft als 99:100 · read-only</text>
+<text x="332" y="127" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1a1a1a">Container SlipSnap · ghcr.io/rensda/slipsnap · Python 3.14 · läuft als 99:100 · read-only</text>
 <rect x="340" y="145" width="660" height="50" rx="8" fill="#d5e8d4" stroke="#82b366"/>
 <text x="670.0" y="166.6" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Uvicorn + FastAPI · HTTPS :8443</text>
 <text x="670.0" y="180.7" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Content-Security-Policy · Origin-Prüfung bei schreibenden Aufrufen · Sitzungen nur im Arbeitsspeicher</text>

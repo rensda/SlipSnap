@@ -1,5 +1,5 @@
 # SlipSnap – ein Container, keine externen Dienste
-FROM python:3.13-slim
+FROM python:3.14-slim
 
 ARG VERSION=dev
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -23,7 +23,7 @@ COPY requirements.txt .
 # pip und setuptools werden zur Laufzeit nicht gebraucht (weniger Angriffsfläche, keine veralteten Pakete im Image)
 RUN pip install --no-cache-dir -r requirements.txt \
  && pip uninstall -y pip setuptools wheel \
- && rm -rf /usr/local/lib/python3.13/ensurepip/_bundled
+ && rm -rf /usr/local/lib/python3.14/ensurepip/_bundled
 COPY app ./app
 
 LABEL org.opencontainers.image.title="SlipSnap" \

@@ -97,7 +97,7 @@ box(40,430,200,60,"Drucken / Als PDF","über das Teilen-Menü","client")
 box(40,505,200,105,"iCloud Drive","Backup am Handy herunterladen und in der Dateien-App sichern (Apple hat keine Server-Schnittstelle)","client")
 
 group(300,70,740,880,"Unraid-Server (Heimnetz)","ext")
-cont=group(320,105,700,575,"Container SlipSnap · ghcr.io/rensda/slipsnap · Python 3.13 · läuft als 99:100 · read-only","app")
+cont=group(320,105,700,575,"Container SlipSnap · ghcr.io/rensda/slipsnap · Python 3.14 · läuft als 99:100 · read-only","app")
 uv=box(340,145,660,50,"Uvicorn + FastAPI · HTTPS :8443","Content-Security-Policy · Origin-Prüfung bei schreibenden Aufrufen · Sitzungen nur im Arbeitsspeicher")
 box(340,215,206,115,"Anmeldung","Passkeys, Benutzer und Admin, Wiederherstellungs­schlüssel, Upload-Schlüssel".replace("\u00ad",""))
 box(567,215,206,115,"Dokumente","Erfassen, Kategorien, Arten, Jahr/Monat, smarte Suche, Favoriten, Trends, Papierkorb, Protokoll")
