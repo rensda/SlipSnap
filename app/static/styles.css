@@ -405,3 +405,23 @@ details.cell:not([open]) { gap: 0; }
 @keyframes flash-row { 0%, 40% { box-shadow: inset 0 0 0 999px color-mix(in srgb, var(--accent) 22%, transparent); } 100% { box-shadow: inset 0 0 0 999px transparent; } }
 .swipe.flash .doc-cell { animation: flash-row 2s ease-out; }
 @media (prefers-reduced-motion: reduce) { .swipe.flash .doc-cell { animation: none; box-shadow: inset 4px 0 0 var(--accent); } }
+
+/* Mehrfachauswahl in der Liste */
+button.inline-link { background: none; border: 0; padding: 0; cursor: pointer; font: inherit; font-size: 13px; }
+.inline-link.strong { font-weight: 600; }
+.summary .links { display: inline-flex; gap: 16px; }
+.doc-cell .pick { width: 24px; height: 24px; border-radius: 12px; flex-shrink: 0; display: grid; place-items: center;
+  border: 1.5px solid var(--label3); color: transparent; }
+.doc-cell .pick svg { width: 15px; height: 15px; stroke-width: 3; }
+.doc-cell.picked .pick { background: var(--accent); border-color: var(--accent); color: #fff; }
+.doc-cell.picking { -webkit-user-select: none; user-select: none; }
+.selbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; display: flex; align-items: center; gap: 12px;
+  padding: 10px 16px calc(var(--safe-b) + 10px); border-top: .5px solid var(--sep);
+  background: var(--bar); backdrop-filter: saturate(180%) blur(20px); -webkit-backdrop-filter: saturate(180%) blur(20px); }
+.selbar .count { flex: 1; color: var(--label2); font-size: 15px; }
+.selbar .btn { width: auto; min-height: 44px; padding: 0 18px; }
+body.selecting .tabbar { visibility: hidden; }
+@media (min-width: 1000px) {
+  .selbar { left: var(--sidebar); }
+  body.selecting .tabbar { visibility: visible; }
+}

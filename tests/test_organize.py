@@ -119,3 +119,34 @@ def test_overview_per_person(family):
     items = lst["documents"]
     assert [d["id"] for d in items] == [a1["id"]]
     assert admin.client.get("/api/docs/overview?owner=999").json()["summary"]["count"] == 0
+
+
+def test_bulk_category(family):
+    admin, anna = family
+    c = cats(admin.client)
+    a = admin.upload("private").json()
+    b = admin.upload("shared").json()
+    x = anna.upload("private").json()
+    hidden = admin.client.get("/api/docs", params={"category": "none"}).json()
+    assert {a["id"], b["id"]} <= {d["id"] for d in hidden["documents"]}
+
+    r = admin.client.post("/api/docs/category", json={"ids": [a["id"], b["id"], a["id"]], "category_id": c["Wohnen"]})
+    assert r.status_code == 200 and r.json() == {"updated": 2}
+    docs = {d["id"]: d for d in admin.client.get("/api/docs").json()["documents"]}
+    assert docs[a["id"]]["category"]["name"] == docs[b["id"]]["category"]["name"] == "Wohnen"
+    assert admin.client.get("/api/docs").json()["uncategorized"] == 0
+    # nochmals dieselbe Kategorie: nichts geändert
+    assert admin.client.post("/api/docs/category", json={"ids": [a["id"]], "category_id": c["Wohnen"]}).json() == {"updated": 0}
+    # Kategorie entfernen
+    assert admin.client.post("/api/docs/category", json={"ids": [b["id"]], "category_id": None}).json() == {"updated": 1}
+    assert [d["id"] for d in admin.client.get("/api/docs", params={"category": "none"}).json()["documents"]] == [b["id"]]
+
+    # Private Dokumente anderer: abgelehnt, nichts geändert (alles oder nichts)
+    r = admin.client.post("/api/docs/category", json={"ids": [b["id"], x["id"]], "category_id": c["Wohnen"]})
+    assert r.status_code == 404
+    assert admin.client.get(f"/api/docs/{b['id']}").json()["category"] is None
+    # Unbekannte Kategorie, leere Liste
+    assert admin.client.post("/api/docs/category", json={"ids": [b["id"]], "category_id": 99999}).status_code == 400
+    assert admin.client.post("/api/docs/category", json={"ids": [], "category_id": c["Wohnen"]}).status_code == 422
+    # Anna darf ein „für alle“-Dokument einordnen
+    assert anna.client.post("/api/docs/category", json={"ids": [b["id"]], "category_id": c["Wohnen"]}).json() == {"updated": 1}
