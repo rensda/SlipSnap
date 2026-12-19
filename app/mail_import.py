@@ -17,6 +17,8 @@ from email.header import decode_header, make_header
 from email.message import Message
 from email.utils import parseaddr
 
+from . import mail_pdf
+
 log = logging.getLogger("slipsnap.mail")
 
 SETTINGS_KEY = "mail_import"
@@ -87,6 +89,72 @@ def attachments(msg: Message) -> list[tuple[bytes, str, str]]:
             continue
         out.append((data, mime, name or "anhang"))
     return out
+
+
+# Beilagen, die mit Rechnungen mitgeschickt werden (AGB, Widerrufsbelehrung, Datenschutz …).
+# Erkannt am Dateinamen oder an der Überschrift auf Seite 1 eines PDFs.
+INVOICE_NAME = re.compile(r"rechnung|invoice|beleg|quittung|receipt|gutschrift|bestell|order|faktura|lieferschein", re.I)
+EXTRA_NAME = re.compile(
+    r"(?<![a-zäöü])agbs?(?![a-zäöü])|gesch(ä|ae)ftsbedingungen|\w*bedingungen|terms|conditions|"
+    r"widerruf|r(ü|ue)cktritt|datenschutz|privacy|dsgvo|gdpr|impressum|cancellation|withdrawal|"
+    r"preisblatt|preisliste|produktinformation|leistungsbeschreibung", re.I)
+EXTRA_HEADING = re.compile(
+    r"allgemeinen? gesch(ä|ae)ftsbedingungen|(nutzungs|vertrags|liefer|teilnahme)bedingungen|"
+    r"widerrufs(belehrung|formular|recht)|muster-widerrufsformular|datenschutz(erkl(ä|ae)rung|hinweise?|information(en)?)|"
+    r"terms (and|&) conditions|terms of (service|use|sale)|privacy (policy|notice)|general terms", re.I)
+# Rechnungsmerkmale: steht eines davon auf Seite 1, ist es keine reine Beilage
+INVOICE_TEXT = re.compile(r"rechnungs?[- ]?(nummer|nr)|rechnung nr|invoice (no|number|#)|gesamtbetrag|zahlbetrag|"
+                          r"rechnungsbetrag|summe brutto|total amount", re.I)
+EXTRA_LABELS = (("agb", "AGB"), ("bedingungen", "AGB"), ("terms", "AGB"), ("conditions", "AGB"),
+                ("widerruf", "Widerrufsbelehrung"), ("withdrawal", "Widerrufsbelehrung"),
+                ("cancellation", "Widerrufsbelehrung"), ("datenschutz", "Datenschutz"), ("privacy", "Datenschutz"))
+
+
+def _first_page_text(data: bytes) -> str:
+    try:
+        import io
+
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(data))
+        if reader.is_encrypted or not reader.pages:
+            return ""
+        return reader.pages[0].extract_text() or ""
+    except Exception:  # noqa: BLE001 – unlesbar: lieber übernehmen
+        return ""
+
+
+def _label(text: str) -> str:
+    low = text.lower()
+    return next((lbl for key, lbl in EXTRA_LABELS if key in low), "Beilage")
+
+
+def extra_kind(data: bytes, mime: str, name: str) -> str | None:
+    """Art der Beilage (z. B. „AGB“), wenn der Anhang keine Rechnung ist, sonst None."""
+    plain = re.sub(r"[_\-.]+", " ", name.rsplit(".", 1)[0])
+    if INVOICE_NAME.search(plain):
+        return None
+    if EXTRA_NAME.search(plain):
+        return _label(plain)
+    if mime != "application/pdf":
+        return None
+    text = " ".join(_first_page_text(data).split())
+    m = EXTRA_HEADING.search(text[:150])  # Überschrift ganz oben, nicht ein Verweis im Fließtext
+    if not m or INVOICE_TEXT.search(text):
+        return None
+    return _label(m.group(0))
+
+
+def split_extras(files: list[tuple[bytes, str, str]]) -> tuple[list, list[str]]:
+    """Trennt Beilagen ab. Ergebnis: (übrige Anhänge, ["agb.pdf (AGB)", …])."""
+    keep, extras = [], []
+    for f in files:
+        kind = extra_kind(*f)
+        if kind:
+            extras.append(f"{f[2]} ({kind})")
+        else:
+            keep.append(f)
+    return keep, extras
 
 
 def connect(cfg: dict) -> imaplib.IMAP4:
@@ -257,7 +325,8 @@ class MailImporter:
                     uids = (data[0] or b"").split()[:budget] if typ == "OK" else []
                     budget -= len(uids)
                     for uid in uids:
-                        self._one(conn, uid, folder, owner, result, note_skip, junk=folder in self._junk)
+                        self._one(conn, uid, folder, owner, result, note_skip, junk=folder in self._junk,
+                                  skip_extras=cfg.get("skip_extras", True), body_pdf=cfg.get("body_pdf", True))
                     if budget <= 0:
                         break
                 if missing:
@@ -286,7 +355,8 @@ class MailImporter:
                     out.append(name)
         return out
 
-    def _one(self, conn, uid, folder, owner, result, note_skip, junk: bool = False) -> None:
+    def _one(self, conn, uid, folder, owner, result, note_skip, junk: bool = False,
+             skip_extras: bool = True, body_pdf: bool = True) -> None:
         """Eine Nachricht übernehmen oder mit Grund als „nicht übernommen“ vermerken.
 
         Aus Spam/Junk-Ordnern nur PDFs und nur mit eingeschaltetem Virenscan; sie bekommen das Schlagwort „Spam“."""
@@ -307,6 +377,27 @@ class MailImporter:
             return  # bleibt ungelesen, nächster Versuch beim nächsten Abruf
         msg = email.message_from_bytes(raw)
         files = attachments(msg)
+        extras: list[str] = []
+        if skip_extras and files:
+            files, extras = split_extras(files)
+        from_body = False
+        if not files and body_pdf and not junk:
+            # Rechnung im Mailtext: die Mail selbst als PDF übernehmen, wenn sie nach Rechnung aussieht
+            found = mail_pdf.body(msg)
+            if found and mail_pdf.looks_like_invoice(mail_pdf.plain_text(*found)):
+                try:
+                    pdf = mail_pdf.to_pdf(msg, *found, _text)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("E-Mail-Import: Mailtext nicht umwandelbar: %s", exc)
+                    note_skip(msg, "Mailtext konnte nicht als PDF gespeichert werden", folder)
+                    conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
+                    return
+                files = [(pdf, "application/pdf", mail_pdf.file_name(_text(msg.get("Subject"))))]
+                from_body = True
+        if not files and extras:
+            note_skip(msg, f"Nur Beilagen, keine Rechnung: {', '.join(extras)}", folder)
+            conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
+            return
         if junk and files:
             if not self.ctx.virus.on("mail"):
                 note_skip(msg, "Spam-Ordner: wird nur mit eingeschaltetem Virenscan übernommen", folder)
@@ -320,7 +411,8 @@ class MailImporter:
         if same:
             note_skip(msg, same["message"], folder)
         elif not files:
-            note_skip(msg, "Kein PDF- oder Bild-Anhang", folder)
+            note_skip(msg, "Kein PDF- oder Bild-Anhang" + (
+                ", Mailtext sieht nicht nach Rechnung aus" if body_pdf and not junk and mail_pdf.body(msg) else ""), folder)
         else:
             removed: list[str] = []
             try:
@@ -337,8 +429,11 @@ class MailImporter:
                 sender = parseaddr(_text(msg.get("From")))
                 subject = _text(msg.get("Subject")).strip()
                 note = f"Per E-Mail von {sender[1] or sender[0]}" + (f": {subject}" if subject else "")
+                if from_body:
+                    note += "\nAus dem Mailtext als PDF erstellt (ohne Bilder aus dem Internet)"
                 meta = docs._clean_meta({
-                    "notes": "\n".join(x for x in (note, docs.security_note(removed)) if x),
+                    "notes": "\n".join(x for x in (note, f"Nicht übernommen: {', '.join(extras)}" if extras else "",
+                                                    docs.security_note(removed)) if x),
                     "tags": ["E-Mail", "Spam"] if junk else ["E-Mail"],
                 })
                 try:

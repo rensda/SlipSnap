@@ -150,7 +150,7 @@ def test_skipped_mails_are_listed(app, admin):
     assert r["skipped"] == 1, r
     log = first(admin)["skipped_log"]
     assert log[0]["subject"] == "Ihre ASFINAG Rechnung" and log[0]["from"] == "rechnung@shop.example"
-    assert log[0]["reason"] == "Kein PDF- oder Bild-Anhang" and log[0]["parts"] == ["text/plain"]
+    assert log[0]["reason"] == "Kein PDF- oder Bild-Anhang, Mailtext sieht nicht nach Rechnung aus" and log[0]["parts"] == ["text/plain"]
 
 
 class FolderImap:
@@ -207,7 +207,7 @@ def test_more_folders_and_junk(app, admin):
     assert r["ok"] is False and r["error"] == "x: Ordner nicht gefunden: Gibtsnicht"
     log = first(admin)["skipped_log"]
     reasons = {e["subject"]: (e["folder"], e["reason"]) for e in log}
-    assert reasons["Newsletter"] == ("INBOX", "Kein PDF- oder Bild-Anhang")
+    assert reasons["Newsletter"] == ("INBOX", "Kein PDF- oder Bild-Anhang, Mailtext sieht nicht nach Rechnung aus")
     assert reasons["ASFINAG Rechnung"] == ("Junk", "Spam-Ordner: wird nur mit eingeschaltetem Virenscan übernommen")
 
     # Mit Virenscan: PDF aus dem Spam-Ordner wird übernommen und als „Spam“ markiert, Bilder nicht
@@ -349,3 +349,147 @@ def test_oversized_message_is_skipped_with_reason(app, admin):
     e = first(admin)["skipped_log"][0]
     assert e["subject"] == "Riesig" and e["from"] == "rechnung@shop.example"
     assert e["reason"].startswith("Nachricht zu groß") and "höchstens 50 MB" in e["reason"]
+
+
+def text_pdf(*lines: str) -> bytes:
+    """Einseitiges PDF mit echtem Text (für die Erkennung von Beilagen an der Überschrift)."""
+    ops = " ".join(f"BT /F1 12 Tf 50 {780 - 20 * i} Td ({ln}) Tj ET" for i, ln in enumerate(lines))
+    stream = ops.encode("latin-1")
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R "
+            b"/Resources << /Font << /F1 5 0 R >> >> >>",
+            b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"]
+    out = b"%PDF-1.4\n"
+    offsets = []
+    for i, o in enumerate(objs, start=1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+    out += b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
+    return out
+
+
+def test_extras_are_recognised():
+    from app.mail_import import extra_kind
+    pdf = pdf_bytes()
+    pdf_ = "application/pdf"
+    assert extra_kind(pdf, pdf_, "AGB_heise.pdf") == "AGB"
+    assert extra_kind(pdf, pdf_, "Allgemeine-Geschaeftsbedingungen.pdf") == "AGB"
+    assert extra_kind(pdf, pdf_, "Widerrufsbelehrung.pdf") == "Widerrufsbelehrung"
+    assert extra_kind(pdf, pdf_, "Datenschutzhinweise.pdf") == "Datenschutz"
+    assert extra_kind(pdf, pdf_, "terms_and_conditions.pdf") == "AGB"
+    # Rechnung im Namen gewinnt, ebenso unauffällige Namen ohne passende Überschrift
+    assert extra_kind(pdf, pdf_, "Rechnung_inkl_AGB.pdf") is None
+    assert extra_kind(pdf, pdf_, "RE_123.pdf") is None
+    assert extra_kind(pdf, pdf_, "Magbert.pdf") is None
+    # Überschrift auf Seite 1
+    agb = text_pdf("Allgemeine Gesch\xe4ftsbedingungen", "\xa7 1 Anwendungsbereich")
+    assert extra_kind(agb, pdf_, "dokument_2.pdf") == "AGB"
+    wr = text_pdf("Muster-Widerrufsformular", "An Shop GmbH")
+    assert extra_kind(wr, pdf_, "anhang.pdf") == "Widerrufsbelehrung"
+    inv = text_pdf("Shop GmbH", "Rechnung Nr. 4711", "Gesamtbetrag 19,99 EUR",
+                   "Es gelten unsere Allgemeinen Gesch\xe4ftsbedingungen")
+    assert extra_kind(inv, pdf_, "dokument_1.pdf") is None
+    # Überschrift oben, aber Rechnungsmerkmale auf derselben Seite: bleibt
+    both = text_pdf("Allgemeine Gesch\xe4ftsbedingungen und Rechnung", "Rechnungsnummer 4711")
+    assert extra_kind(both, pdf_, "dokument_3.pdf") is None
+
+
+def test_extras_are_left_out(app, admin):
+    agb = text_pdf("Allgemeine Gesch\xe4ftsbedingungen", "\xa7 1 Anwendungsbereich")
+    fake = FakeImap({
+        b"1": message("Bestellbest\xe4tigung", parts=[(pdf_bytes("red"), "application", "pdf", "Bestellung.pdf", False),
+                                                    (agb, "application", "pdf", "dokument.pdf", False),
+                                                    (pdf_bytes("blue"), "application", "pdf", "Widerrufsbelehrung.pdf", False)]),
+        b"2": message("Neue AGB", parts=[(agb, "application", "pdf", "agb.pdf", False)]),
+    })
+    ctx = app.state.ctx
+    ctx.mail = MailImporter(ctx, connect_fn=lambda cfg: fake)
+    me = next(u["id"] for u in admin.client.get("/api/users").json()["users"])
+    ctx.mail.save(owner_id=me, host="imap.example.com", username="x", password="y")
+    assert first(admin)["skip_extras"] is True  # Standard: eingeschaltet
+    r = ctx.mail.run()
+    assert (r["imported"], r["skipped"]) == (1, 1), r
+    d = admin.client.get("/api/docs").json()["documents"][0]
+    full = admin.client.get(f"/api/docs/{d['id']}").json()
+    assert len(full["pages"]) == 1 and full["meta"]["original_names"] == ["Bestellung.pdf"]
+    assert "Nicht übernommen: dokument.pdf (AGB), Widerrufsbelehrung.pdf (Widerrufsbelehrung)" in full["meta"]["notes"]
+    assert first(admin)["skipped_log"][0]["reason"] == "Nur Beilagen, keine Rechnung: agb.pdf (AGB)"
+
+    # ausgeschaltet: alles wird übernommen
+    acc = first(admin)
+    ctx.mail.update_account(acc["id"], skip_extras=False)
+    fake.msgs[b"3"] = message("Neue AGB 2", parts=[(pdf_bytes("green"), "application", "pdf", "AGB.pdf", False)])
+    assert ctx.mail.run()["imported"] == 1
+
+
+def html_mail(subject, html_body, images=()):
+    m = EmailMessage()
+    m["From"] = "Shop <noreply@shop.example>"
+    m["Subject"] = subject
+    m["Date"] = "Sat, 19 Dec 2026 10:15:00 +0100"
+    m.set_content("Bitte HTML anzeigen")
+    m.add_alternative(html_body, subtype="html")
+    for cid, data in images:
+        m.get_payload()[1].add_related(data, maintype="image", subtype="png", cid=f"<{cid}>")
+    return m.as_bytes()
+
+
+def test_invoice_in_mail_text_becomes_pdf(app, admin):
+    import io as _io
+
+    from pypdf import PdfReader
+    png = _io.BytesIO()
+    Image.new("RGB", (40, 20), "red").save(png, "PNG")
+    invoice = html_mail("Ihre Bestellung 4711", """<html><body><h1>Danke für Ihre Bestellung</h1>
+        <img src="cid:logo"><img src="https://tracker.example/pixel.gif">
+        <table><tr><td>Kaffee</td><td>12,90 €</td></tr><tr><td>Summe</td><td>12,90 €</td></tr></table></body></html>""",
+                        images=[("logo", png.getvalue())])
+    fake = FakeImap({
+        b"1": invoice,
+        b"2": html_mail("Newsletter Dezember", "<p>Unsere Neuheiten im Dezember, jetzt entdecken!</p>"),
+    })
+    ctx = app.state.ctx
+    ctx.mail = MailImporter(ctx, connect_fn=lambda cfg: fake)
+    me = next(u["id"] for u in admin.client.get("/api/users").json()["users"])
+    ctx.mail.save(owner_id=me, host="imap.example.com", username="x", password="y")
+    assert first(admin)["body_pdf"] is True
+    r = ctx.mail.run()
+    assert (r["imported"], r["skipped"]) == (1, 1), r
+    d = admin.client.get("/api/docs").json()["documents"][0]
+    full = admin.client.get(f"/api/docs/{d['id']}").json()
+    assert full["meta"]["original_names"] == ["Ihre Bestellung 4711.pdf"]
+    assert "Aus dem Mailtext als PDF erstellt" in full["meta"]["notes"]
+    pdf = admin.client.get(f"/api/docs/{d['id']}/pages/1").content
+    text = PdfReader(_io.BytesIO(pdf)).pages[0].extract_text()
+    assert "Summe" in text and "Ihre Bestellung 4711" in text and "noreply@shop.example" in text
+    log = first(admin)["skipped_log"]
+    assert log[0]["subject"] == "Newsletter Dezember"
+    assert log[0]["reason"] == "Kein PDF- oder Bild-Anhang, Mailtext sieht nicht nach Rechnung aus"
+
+
+def test_mail_pdf_loads_nothing_from_outside(monkeypatch):
+    import email
+
+    from app import mail_pdf
+    from app.mail_import import _text
+    calls = []
+    import urllib.request
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", lambda *a, **k: calls.append(a) or (_ for _ in ()).throw(OSError()))
+    msg = email.message_from_bytes(html_mail("Rechnung", '<link rel="stylesheet" href="https://x.example/a.css">'
+                                             '<img src="https://x.example/p.gif"><img src="file:///etc/passwd">Summe 5,00 €'))
+    kind, content = mail_pdf.body(msg)
+    assert mail_pdf.to_pdf(msg, kind, content, _text)[:5] == b"%PDF-"
+    assert calls == []
+
+
+def test_invoice_detection():
+    from app.mail_pdf import looks_like_invoice
+    assert looks_like_invoice("Ihre Rechnung Nr. 5 Gesamtbetrag: 19,99 €")
+    assert looks_like_invoice("Order confirmation Total EUR 1.234,50")
+    assert not looks_like_invoice("Rechnung folgt in Kürze")
+    assert not looks_like_invoice("Nur heute 19,99 € statt 29,99 € – jetzt zugreifen")

@@ -12,10 +12,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     SLIPSNAP_PORT=8443 \
     TZ=Europe/Vienna
 
-# Texterkennung (Tesseract, Deutsch + Englisch), PDF-Werkzeuge und HEIC-Dekoder (libheif ohne x265)
+# Texterkennung (Tesseract, Deutsch + Englisch), PDF-Werkzeuge, HEIC-Dekoder (libheif ohne x265)
+# und Pango/Schriften für WeasyPrint (Rechnung im Mailtext → PDF)
 RUN apt-get update \
  && apt-get upgrade -y --no-install-recommends \
  && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng poppler-utils libheif-examples libheif-plugin-libde265 tzdata \
+    libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-dejavu-core \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
