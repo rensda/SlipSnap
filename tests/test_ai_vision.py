@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from datetime import date
 
 import httpx
@@ -187,7 +188,7 @@ OCR_FOUND = {"merchant": "BlLLA", "date": "2026-11-03", "amount": "28.45", "curr
 def fake_ocr(monkeypatch):
     """Lokale Erkennung festlegen (schnell, unabhängig von Tesseract)."""
     monkeypatch.setattr(ocr, "recognize", lambda contents: "BlLLA\nSUMME 28,45")
-    monkeypatch.setattr(extract, "extract", lambda text: dict(OCR_FOUND, items=[]))
+    monkeypatch.setattr(extract, "extract", lambda text, people=(): dict(OCR_FOUND, items=[]))
     monkeypatch.setattr(rksv, "scan", lambda contents: None)
 
 
@@ -280,7 +281,7 @@ def test_refresh_keeps_ai_fields(app, admin, fake_ocr, monkeypatch):
     c = app.state.ctx
     seen = {}
 
-    def reextract(text):
+    def reextract(text, people=()):
         seen["text"] = text
         return dict(OCR_FOUND, items=[])
 
@@ -297,22 +298,14 @@ def test_refresh_keeps_ai_fields(app, admin, fake_ocr, monkeypatch):
     assert m["merchant"] == "BILLA AG" and m["amount"] == "23.45" and m["items"][0]["name"] == "Milch"
 
 
-def test_text_pdf_not_sent(app, admin, fake_ocr):
+def test_pdfs_are_sent_as_images(app, admin, fake_ocr):
+    """Auch PDFs mit Textebene gehen an die KI (Logo oft nur Bild, oben steht der Empfänger)."""
     from app.ocr_worker import OcrWorker
 
-    from pypdf import PdfWriter
-    import io
-    buf = io.BytesIO()
-    w = PdfWriter()
-    w.add_blank_page(200, 200)
-    w.write(buf)
-    # leeres PDF gilt als Scan, Seiten werden gerendert (falls pdftoppm vorhanden)
-    imgs = OcrWorker._ai_images([("application/pdf", buf.getvalue())])
-    assert len(imgs) <= 1
     text_pdf = (pytest.importorskip("pathlib").Path(__file__).parent / "fixtures_logo_bon.pdf").read_bytes()
-    from app.ocr_worker import _is_scan
-    if not _is_scan(text_pdf):
-        assert OcrWorker._ai_images([("application/pdf", text_pdf)]) == []
+    imgs = OcrWorker._ai_images([("application/pdf", text_pdf)])
+    if shutil.which("pdftoppm"):
+        assert len(imgs) == 1 and imgs[0][:2] == bytes([255, 216])
     assert len(OcrWorker._ai_images([("image/jpeg", jpeg_bytes())] * 6)) == ai_vision.MAX_PAGES
 
 

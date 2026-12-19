@@ -1414,7 +1414,7 @@ async function viewAiSettings(results = null) {
   render(`<div class="navbar"><div class="row"><a class="navbtn" href="#/einstellungen">${icon("back")} Einstellungen</a><div class="title-inline">KI-Erkennung</div><button class="navbtn right" id="save">Sichern</button></div></div><main>
     <p class="section-foot">Zusätzlich zur lokalen Texterkennung liest ein KI-Modell eines EU-Anbieters Händler, Datum, Betrag, Art und Einzelposten. Gültige KI-Werte haben Vorrang, der QR-Code der Registrierkasse bleibt maßgeblich.</p>
     <div class="section-title"></div><div class="group">${sw("en", "KI-Erkennung", cfg.enabled)}${sw("pr", "Auch „Nur für mich“-Belege senden", cfg.include_private)}</div>
-    <div class="section-foot">Das Belegbild wird an den gewählten Anbieter gesendet. Lokale Texterkennung läuft immer zusätzlich. „Nur für mich“-Belege werden nur gesendet, wenn das oben eingeschaltet ist. Gesendet werden Fotos und gescannte PDFs (bis 4 Seiten), Text-PDFs nicht.</div>
+    <div class="section-foot">Das Belegbild wird an den gewählten Anbieter gesendet. Lokale Texterkennung läuft immer zusätzlich. „Nur für mich“-Belege werden nur gesendet, wenn das oben eingeschaltet ist. Gesendet wird jedes Format: Fotos und PDFs (bis 4 Seiten), beim Erfassen und bei jedem „Text neu“.</div>
     ${provs.map(prov).join("")}
     <div class="section-foot">Die Anbieter werden der Reihe nach probiert, je Anbieter die Modelle von links nach rechts. Bei Limit (429), Fehler oder Kosten (402) kommt das nächste. Modell-IDs können sich beim Anbieter ändern.</div>
     <div class="section-title">Test</div><div class="group">

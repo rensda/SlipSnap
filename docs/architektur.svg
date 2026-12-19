@@ -50,11 +50,12 @@
 <text x="897.0" y="276.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">PDF (durchsuchbar), Drucken, ZIP</text>
 <text x="897.0" y="290.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">mit PDFs + Übersicht.csv</text>
 <rect x="340" y="350" width="206" height="130" rx="8" fill="#d5e8d4" stroke="#82b366"/>
-<text x="443.0" y="390.9" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Aufbereitung beim Erfassen</text>
-<text x="443.0" y="405.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">PDF entschärfen · Bild drehen,</text>
-<text x="443.0" y="418.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">EXIF/GPS entfernen, begradigen ·</text>
-<text x="443.0" y="432.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">max. 3000 px · Duplikate per</text>
-<text x="443.0" y="446.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">SHA-256</text>
+<text x="443.0" y="384.1" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Aufbereitung beim Erfassen</text>
+<text x="443.0" y="398.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">PDF entschärfen · Bild aufrecht</text>
+<text x="443.0" y="411.9" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">drehen, EXIF/GPS entfernen,</text>
+<text x="443.0" y="425.7" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">begradigen, zuschneiden ohne</text>
+<text x="443.0" y="439.4" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Textverlust · max. 3000 px ·</text>
+<text x="443.0" y="453.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Duplikate per SHA-256</text>
 <rect x="567" y="350" width="206" height="130" rx="8" fill="#d5e8d4" stroke="#82b366"/>
 <text x="670.0" y="384.1" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">OCR-Worker</text>
 <text x="670.0" y="398.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">RapidOCR (ONNX) + Tesseract,</text>
@@ -119,10 +120,11 @@
 <text x="1210.0" y="448.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Drive API, OAuth (nur eigene</text>
 <text x="1210.0" y="462.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Dateien)</text>
 <rect x="1100" y="490" width="220" height="70" rx="8" fill="#f5f5f5" stroke="#666666"/>
-<text x="1210.0" y="507.8" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">KI-Anbieter (EU)</text>
-<text x="1210.0" y="521.9" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Belegbild an OVHcloud AI Endpoints,</text>
-<text x="1210.0" y="535.7" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Mistral oder eigenen Anbieter ·</text>
-<text x="1210.0" y="549.4" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">standardmäßig aus</text>
+<text x="1210.0" y="500.9" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">KI-Anbieter (EU)</text>
+<text x="1210.0" y="515.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Belegbild bzw. PDF-Seiten an</text>
+<text x="1210.0" y="528.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">OVHcloud, Mistral oder eigenen</text>
+<text x="1210.0" y="542.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Anbieter · auch bei „Text neu“ ·</text>
+<text x="1210.0" y="556.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">standardmäßig aus</text>
 <rect x="1080" y="595" width="260" height="280" rx="6" fill="#e1d5e7" stroke="#9673a6" stroke-dasharray="6 4"/>
 <text x="1092" y="617" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1a1a1a">GitHub</text>
 <rect x="1100" y="630" width="220" height="105" rx="8" fill="#e1d5e7" stroke="#9673a6"/>
