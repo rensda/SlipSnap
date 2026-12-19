@@ -17,6 +17,8 @@ from email.header import decode_header, make_header
 from email.message import Message
 from email.utils import parseaddr
 
+from . import mail_pdf
+
 log = logging.getLogger("slipsnap.mail")
 
 SETTINGS_KEY = "mail_import"
@@ -324,7 +326,7 @@ class MailImporter:
                     budget -= len(uids)
                     for uid in uids:
                         self._one(conn, uid, folder, owner, result, note_skip, junk=folder in self._junk,
-                                  skip_extras=cfg.get("skip_extras", True))
+                                  skip_extras=cfg.get("skip_extras", True), body_pdf=cfg.get("body_pdf", True))
                     if budget <= 0:
                         break
                 if missing:
@@ -354,7 +356,7 @@ class MailImporter:
         return out
 
     def _one(self, conn, uid, folder, owner, result, note_skip, junk: bool = False,
-             skip_extras: bool = True) -> None:
+             skip_extras: bool = True, body_pdf: bool = True) -> None:
         """Eine Nachricht übernehmen oder mit Grund als „nicht übernommen“ vermerken.
 
         Aus Spam/Junk-Ordnern nur PDFs und nur mit eingeschaltetem Virenscan; sie bekommen das Schlagwort „Spam“."""
@@ -378,10 +380,24 @@ class MailImporter:
         extras: list[str] = []
         if skip_extras and files:
             files, extras = split_extras(files)
-            if not files:
-                note_skip(msg, f"Nur Beilagen, keine Rechnung: {', '.join(extras)}", folder)
-                conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
-                return
+        from_body = False
+        if not files and body_pdf and not junk:
+            # Rechnung im Mailtext: die Mail selbst als PDF übernehmen, wenn sie nach Rechnung aussieht
+            found = mail_pdf.body(msg)
+            if found and mail_pdf.looks_like_invoice(mail_pdf.plain_text(*found)):
+                try:
+                    pdf = mail_pdf.to_pdf(msg, *found, _text)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("E-Mail-Import: Mailtext nicht umwandelbar: %s", exc)
+                    note_skip(msg, "Mailtext konnte nicht als PDF gespeichert werden", folder)
+                    conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
+                    return
+                files = [(pdf, "application/pdf", mail_pdf.file_name(_text(msg.get("Subject"))))]
+                from_body = True
+        if not files and extras:
+            note_skip(msg, f"Nur Beilagen, keine Rechnung: {', '.join(extras)}", folder)
+            conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
+            return
         if junk and files:
             if not self.ctx.virus.on("mail"):
                 note_skip(msg, "Spam-Ordner: wird nur mit eingeschaltetem Virenscan übernommen", folder)
@@ -395,7 +411,8 @@ class MailImporter:
         if same:
             note_skip(msg, same["message"], folder)
         elif not files:
-            note_skip(msg, "Kein PDF- oder Bild-Anhang", folder)
+            note_skip(msg, "Kein PDF- oder Bild-Anhang" + (
+                ", Mailtext sieht nicht nach Rechnung aus" if body_pdf and not junk and mail_pdf.body(msg) else ""), folder)
         else:
             removed: list[str] = []
             try:
@@ -412,6 +429,8 @@ class MailImporter:
                 sender = parseaddr(_text(msg.get("From")))
                 subject = _text(msg.get("Subject")).strip()
                 note = f"Per E-Mail von {sender[1] or sender[0]}" + (f": {subject}" if subject else "")
+                if from_body:
+                    note += "\nAus dem Mailtext als PDF erstellt (ohne Bilder aus dem Internet)"
                 meta = docs._clean_meta({
                     "notes": "\n".join(x for x in (note, f"Nicht übernommen: {', '.join(extras)}" if extras else "",
                                                     docs.security_note(removed)) if x),

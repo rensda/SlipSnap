@@ -64,10 +64,13 @@
 <text x="670.0" y="439.4" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">(zxing-cpp) · optional</text>
 <text x="670.0" y="453.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">KI-Erkennung</text>
 <rect x="794" y="350" width="206" height="130" rx="8" fill="#d5e8d4" stroke="#82b366"/>
-<text x="897.0" y="397.8" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Hintergrunddienste</text>
-<text x="897.0" y="411.9" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">E-Mail-Import (IMAP) · Backups</text>
-<text x="897.0" y="425.7" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">nach Zeitplan mit Aufbewahrung ·</text>
-<text x="897.0" y="439.4" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Papierkorb leeren (30 Tage)</text>
+<text x="897.0" y="377.2" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Hintergrunddienste</text>
+<text x="897.0" y="391.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">E-Mail-Import (IMAP): AGB &amp; Co.</text>
+<text x="897.0" y="405.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">weglassen, Rechnung im Mailtext →</text>
+<text x="897.0" y="418.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">PDF (WeasyPrint, lädt nichts</text>
+<text x="897.0" y="432.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">nach) · Backups nach Zeitplan mit</text>
+<text x="897.0" y="446.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Aufbewahrung · Papierkorb leeren</text>
+<text x="897.0" y="460.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">(30 Tage)</text>
 <rect x="340" y="500" width="660" height="120" rx="8" fill="#ffe6cc" stroke="#d79b00"/>
 <text x="670.0" y="519.0" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Verschlüsselung (AES-256-GCM · HKDF · Argon2id)</text>
 <text x="354.0" y="541.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="start" fill="#1a1a1a">• Master-Schlüssel (/keys) → Datenbank-Schlüssel (SQLCipher) und Familienschlüssel</text>

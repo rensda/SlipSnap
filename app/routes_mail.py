@@ -21,6 +21,7 @@ def _public(acc: dict) -> dict:
         "username": acc.get("username", ""), "has_password": bool(acc.get("password")),
         "folder": acc.get("folder", "INBOX"), "include_junk": bool(acc.get("include_junk")),
         "skip_extras": bool(acc.get("skip_extras", True)),
+        "body_pdf": bool(acc.get("body_pdf", True)),
         "owner_id": acc.get("owner_id"), "interval": acc.get("interval", 15),
         "last_run": acc.get("last_run"), "last_result": acc.get("last_result"),
         "skipped_log": acc.get("skipped_log") or [],
@@ -43,6 +44,7 @@ class MailSettings(BaseModel):
     folder: str = Field(default="INBOX", min_length=1, max_length=300)  # mehrere durch Komma getrennt
     include_junk: bool = False
     skip_extras: bool = True  # AGB, Widerrufsbelehrung, Datenschutz usw. nicht übernehmen
+    body_pdf: bool = True  # Rechnung im Mailtext (ohne Anhang) als PDF übernehmen
     owner_id: int | None = None
     interval: int = 15
 

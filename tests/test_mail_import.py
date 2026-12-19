@@ -150,7 +150,7 @@ def test_skipped_mails_are_listed(app, admin):
     assert r["skipped"] == 1, r
     log = first(admin)["skipped_log"]
     assert log[0]["subject"] == "Ihre ASFINAG Rechnung" and log[0]["from"] == "rechnung@shop.example"
-    assert log[0]["reason"] == "Kein PDF- oder Bild-Anhang" and log[0]["parts"] == ["text/plain"]
+    assert log[0]["reason"] == "Kein PDF- oder Bild-Anhang, Mailtext sieht nicht nach Rechnung aus" and log[0]["parts"] == ["text/plain"]
 
 
 class FolderImap:
@@ -207,7 +207,7 @@ def test_more_folders_and_junk(app, admin):
     assert r["ok"] is False and r["error"] == "x: Ordner nicht gefunden: Gibtsnicht"
     log = first(admin)["skipped_log"]
     reasons = {e["subject"]: (e["folder"], e["reason"]) for e in log}
-    assert reasons["Newsletter"] == ("INBOX", "Kein PDF- oder Bild-Anhang")
+    assert reasons["Newsletter"] == ("INBOX", "Kein PDF- oder Bild-Anhang, Mailtext sieht nicht nach Rechnung aus")
     assert reasons["ASFINAG Rechnung"] == ("Junk", "Spam-Ordner: wird nur mit eingeschaltetem Virenscan übernommen")
 
     # Mit Virenscan: PDF aus dem Spam-Ordner wird übernommen und als „Spam“ markiert, Bilder nicht
@@ -425,3 +425,71 @@ def test_extras_are_left_out(app, admin):
     ctx.mail.update_account(acc["id"], skip_extras=False)
     fake.msgs[b"3"] = message("Neue AGB 2", parts=[(pdf_bytes("green"), "application", "pdf", "AGB.pdf", False)])
     assert ctx.mail.run()["imported"] == 1
+
+
+def html_mail(subject, html_body, images=()):
+    m = EmailMessage()
+    m["From"] = "Shop <noreply@shop.example>"
+    m["Subject"] = subject
+    m["Date"] = "Sat, 19 Dec 2026 10:15:00 +0100"
+    m.set_content("Bitte HTML anzeigen")
+    m.add_alternative(html_body, subtype="html")
+    for cid, data in images:
+        m.get_payload()[1].add_related(data, maintype="image", subtype="png", cid=f"<{cid}>")
+    return m.as_bytes()
+
+
+def test_invoice_in_mail_text_becomes_pdf(app, admin):
+    import io as _io
+
+    from pypdf import PdfReader
+    png = _io.BytesIO()
+    Image.new("RGB", (40, 20), "red").save(png, "PNG")
+    invoice = html_mail("Ihre Bestellung 4711", """<html><body><h1>Danke für Ihre Bestellung</h1>
+        <img src="cid:logo"><img src="https://tracker.example/pixel.gif">
+        <table><tr><td>Kaffee</td><td>12,90 €</td></tr><tr><td>Summe</td><td>12,90 €</td></tr></table></body></html>""",
+                        images=[("logo", png.getvalue())])
+    fake = FakeImap({
+        b"1": invoice,
+        b"2": html_mail("Newsletter Dezember", "<p>Unsere Neuheiten im Dezember, jetzt entdecken!</p>"),
+    })
+    ctx = app.state.ctx
+    ctx.mail = MailImporter(ctx, connect_fn=lambda cfg: fake)
+    me = next(u["id"] for u in admin.client.get("/api/users").json()["users"])
+    ctx.mail.save(owner_id=me, host="imap.example.com", username="x", password="y")
+    assert first(admin)["body_pdf"] is True
+    r = ctx.mail.run()
+    assert (r["imported"], r["skipped"]) == (1, 1), r
+    d = admin.client.get("/api/docs").json()["documents"][0]
+    full = admin.client.get(f"/api/docs/{d['id']}").json()
+    assert full["meta"]["original_names"] == ["Ihre Bestellung 4711.pdf"]
+    assert "Aus dem Mailtext als PDF erstellt" in full["meta"]["notes"]
+    pdf = admin.client.get(f"/api/docs/{d['id']}/pages/1").content
+    text = PdfReader(_io.BytesIO(pdf)).pages[0].extract_text()
+    assert "Summe" in text and "Ihre Bestellung 4711" in text and "noreply@shop.example" in text
+    log = first(admin)["skipped_log"]
+    assert log[0]["subject"] == "Newsletter Dezember"
+    assert log[0]["reason"] == "Kein PDF- oder Bild-Anhang, Mailtext sieht nicht nach Rechnung aus"
+
+
+def test_mail_pdf_loads_nothing_from_outside(monkeypatch):
+    import email
+
+    from app import mail_pdf
+    from app.mail_import import _text
+    calls = []
+    import urllib.request
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", lambda *a, **k: calls.append(a) or (_ for _ in ()).throw(OSError()))
+    msg = email.message_from_bytes(html_mail("Rechnung", '<link rel="stylesheet" href="https://x.example/a.css">'
+                                             '<img src="https://x.example/p.gif"><img src="file:///etc/passwd">Summe 5,00 €'))
+    kind, content = mail_pdf.body(msg)
+    assert mail_pdf.to_pdf(msg, kind, content, _text)[:5] == b"%PDF-"
+    assert calls == []
+
+
+def test_invoice_detection():
+    from app.mail_pdf import looks_like_invoice
+    assert looks_like_invoice("Ihre Rechnung Nr. 5 Gesamtbetrag: 19,99 €")
+    assert looks_like_invoice("Order confirmation Total EUR 1.234,50")
+    assert not looks_like_invoice("Rechnung folgt in Kürze")
+    assert not looks_like_invoice("Nur heute 19,99 € statt 29,99 € – jetzt zugreifen")

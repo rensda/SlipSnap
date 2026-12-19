@@ -1395,7 +1395,7 @@ async function viewMailImport(id) {
   const isNew = id === "neu";
   const [{ accounts, intervals }, { users }] = await Promise.all([api("/api/mail-import"), api("/api/users")]);
   const cfg = isNew ? { name: "", enabled: true, interval: 15, host: "", security: "ssl", port: 993, username: "", has_password: false,
-    folder: "INBOX", include_junk: false, skip_extras: true, owner_id: state.user.id, skipped_log: [] } : accounts.find((a) => a.id === id);
+    folder: "INBOX", include_junk: false, skip_extras: true, body_pdf: true, owner_id: state.user.id, skipped_log: [] } : accounts.find((a) => a.id === id);
   if (!cfg) { location.hash = "#/email-import"; return; }
   cfg.intervals = intervals;
   const active = users.filter((u) => u.status === "active");
@@ -1416,8 +1416,9 @@ async function viewMailImport(id) {
       <div class="cell"><span class="grow">Auch Spam/Junk durchsuchen</span><label class="switch"><input type="checkbox" id="jk" ${cfg.include_junk ? "checked" : ""}><span></span></label></div></div>
     <div class="section-foot">Mehrere Ordner durch Komma trennen, z. B. „INBOX, Rechnungen“. Spam/Junk wird automatisch gefunden. Bei Gmail, Outlook & Co. ein App-Passwort verwenden. Das Passwort wird verschlüsselt gespeichert.</div>
     <div class="section-title">Anhänge</div><div class="group">
-      <div class="cell"><span class="grow">AGB, Widerruf, Datenschutz weglassen</span><label class="switch"><input type="checkbox" id="sx" ${cfg.skip_extras !== false ? "checked" : ""}><span></span></label></div></div>
-    <div class="section-foot">Erkannt am Dateinamen oder an der Überschrift auf der ersten Seite. Was weggelassen wurde, steht in der Notiz des Dokuments.</div>
+      <div class="cell"><span class="grow">AGB, Widerruf, Datenschutz weglassen</span><label class="switch"><input type="checkbox" id="sx" ${cfg.skip_extras !== false ? "checked" : ""}><span></span></label></div>
+      <div class="cell"><span class="grow">Rechnung im Mailtext als PDF</span><label class="switch"><input type="checkbox" id="bp" ${cfg.body_pdf !== false ? "checked" : ""}><span></span></label></div></div>
+    <div class="section-foot">Beilagen werden am Dateinamen oder an der Überschrift auf der ersten Seite erkannt und in der Notiz des Dokuments genannt. Mails ohne Anhang werden als PDF übernommen, wenn der Text nach Rechnung aussieht (Betrag und z. B. „Rechnung“, „Bestellung“, „Summe“); Bilder aus dem Internet werden dabei nicht geladen.</div>
     <div class="section-title">Importierte Dokumente</div><div class="group">
       <div class="cell"><label for="ow">Gehören</label><select id="ow"><option value="">Bitte wählen</option>${active.map((u) => `<option value="${u.id}" ${u.id === cfg.owner_id ? "selected" : ""}>${esc(u.display_name)}</option>`).join("")}</select></div></div>
     <div class="section-foot">Importe sind immer „Für alle“ sichtbar, weil der Server ohne Anmeldung keine privaten Dokumente verschlüsseln kann. Der Besitzer kann sie danach auf „Nur für mich“ stellen.</div>
@@ -1433,7 +1434,7 @@ async function viewMailImport(id) {
       <div class="section-foot">Bereits übernommene Dokumente bleiben erhalten.</div>`}</main>`);
   const body = () => ({ name: $("#nm").value.trim(), enabled: $("#en").checked, interval: Number($("#iv").value), host: $("#ho").value.trim(), security: $("#se").value,
     port: Number($("#po").value) || 993, username: $("#us").value.trim(), password: $("#pw").value || null,
-    folder: $("#fo").value.trim() || "INBOX", include_junk: $("#jk").checked, skip_extras: $("#sx").checked, owner_id: $("#ow").value ? Number($("#ow").value) : null });
+    folder: $("#fo").value.trim() || "INBOX", include_junk: $("#jk").checked, skip_extras: $("#sx").checked, body_pdf: $("#bp").checked, owner_id: $("#ow").value ? Number($("#ow").value) : null });
   $("#se").onchange = () => { $("#po").value = $("#se").value === "ssl" ? 993 : 143; };
   const save = async () => {
     const r = isNew ? await api("/api/mail-import/accounts", { method: "POST", json: body() })
