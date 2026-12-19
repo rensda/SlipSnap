@@ -58,6 +58,9 @@ jobs:
         run: |
           docker run --rm --entrypoint sh slipsnap:scan -c '! dpkg -l | grep -i x265'
           docker run --rm -v "$PWD/tests/fixtures:/fx:ro" slipsnap:scan python -c "from app.storage import normalize_upload; d, m, t = normalize_upload(open('/fx/sample.heic', 'rb').read(), 'image/heic'); assert m == 'image/jpeg' and d[:2] == bytes([255, 216]); print('HEIC ok')"
+      - name: Texterkennung im Image prüfen (RapidOCR offline, als Nicht-root)
+        run: |
+          docker run --rm --network none --user 99:100 slipsnap:scan python -c "from PIL import Image, ImageDraw, ImageFont; from app import ocr; img = Image.new('RGB', (900, 300), 'white'); ImageDraw.Draw(img).text((40, 100), 'SUMME EUR 12,34', fill='black', font=ImageFont.load_default(48)); t = ocr.rapid_text(img); assert '12,34' in t, t; print('OCR ok:', t)"
       # Auf Commit festgelegt (v0.35.0) – Tags dieser Action wurden im März 2026 kompromittiert
       - uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
         with:

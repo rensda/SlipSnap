@@ -5,9 +5,11 @@ import io
 import shutil
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 
-from PIL import Image, ImageOps
+import numpy as np
+from PIL import Image, ImageFilter, ImageOps
 
 LANGS = "deu+eng"
 TIMEOUT = 180
@@ -36,6 +38,17 @@ def _prepare(img: Image.Image) -> Image.Image:
     return ImageOps.autocontrast(img, cutoff=1)
 
 
+def _flatten(img: Image.Image) -> Image.Image:
+    """Schatten und ungleichmäßige Beleuchtung ausgleichen: die Papierhelligkeit wird pro
+    Bildbereich geschätzt (Schrift per Maximumfilter entfernt, dann geglättet) und
+    herausgerechnet. Ein globaler Kontrastausgleich lässt Schattenbereiche grau, dort
+    verliert Tesseract sonst ganze Spalten (z. B. die Beträge am rechten Bonrand)."""
+    small = img.reduce(8) if min(img.size) >= 400 else img
+    bg = small.filter(ImageFilter.MaxFilter(7)).filter(ImageFilter.GaussianBlur(6)).resize(img.size, Image.BILINEAR)
+    a = np.asarray(img, dtype=np.float32) / np.maximum(np.asarray(bg, dtype=np.float32), 1.0) * 255.0
+    return ImageOps.autocontrast(Image.fromarray(np.clip(a, 0, 255).astype(np.uint8)), cutoff=1)
+
+
 def _tesseract(path: Path, psm: str) -> str:
     out = subprocess.run(
         ["tesseract", str(path), "stdout", "-l", LANGS, "--psm", psm],
@@ -50,21 +63,150 @@ def _amount_count(text: str) -> int:
     return len(AMOUNT.findall(text))
 
 
+def _score(text: str) -> tuple[int, int]:
+    """Welche Lesart ist besser: zuerst die Zahl erkannter Felder (Händler, Datum, Betrag),
+    dann die Zahl erkannter Beträge."""
+    from .extract import extract
+
+    found = extract(text)
+    return sum(bool(found[k]) for k in ("merchant", "date", "amount")), _amount_count(text)
+
+
+def _vote_date(readings: list[str]) -> str:
+    """Datum per Mehrheit der Lesarten: Ziffern wie 2026/2020 oder 14/01 verwechselt die
+    Texterkennung leicht, aber selten in allen Lesarten gleich. Die Datumszeile der besten
+    Lesart wird bei Bedarf durch die der Mehrheit ersetzt."""
+    from collections import Counter
+
+    from .extract import find_date
+
+    def date_line(text: str):
+        for line in text.splitlines():
+            if d := find_date(line):
+                return line, d
+        return None, None
+
+    best = readings[0]
+    found = [date_line(t) for t in readings]
+    votes = Counter(d for _, d in found if d)
+    if not votes:
+        return best
+    top, n = votes.most_common(1)[0]
+    line, d = found[0]
+    if d is None or d == top or votes[d] >= n:
+        return best
+    better = next(l for l, x in found if x == top)
+    return best.replace(line, better, 1)
+
+
+def _complete(text: str, other: str) -> str:
+    """Felder, die nur die andere Lesart erkannt hat, aus ihr ergänzen: deren Zeile wird
+    angehängt (Händler vorangestellt). Bei schwierigen Fotos liest oft jede Lesart einen
+    anderen Teil richtig („Bon 10-12-2026“ hier, „Gesamt 84,20“ dort)."""
+    from .extract import extract, find_amount, find_date, find_merchant
+
+    have, alt = extract(text), extract(other)
+    lines = [l for l in other.splitlines() if l.strip()]
+    head, tail = [], []
+    if not have["merchant"] and alt["merchant"]:
+        head = [l for l in lines[:8] if find_merchant(l) == alt["merchant"]][:1]
+    if not have["date"] and alt["date"]:
+        tail += [l for l in lines if (d := find_date(l)) and d.isoformat() == alt["date"]][:1]
+    if not have["amount"] and alt["amount"]:
+        for i in range(len(lines)):
+            pair = "\n".join(lines[i:i + 2])
+            if (a := find_amount(pair)) is not None and f"{a:.2f}" == alt["amount"]:
+                tail += lines[i:i + 2]
+                break
+    return "\n".join(head + [text.rstrip()] + tail) if head or tail else text
+
+
+RAPID_MIN_SCORE = 0.8  # unsichere Boxen verwerfen (v. a. stilisierte Logos wie „Jkb“ über dem Händlernamen)
+_rapid_engine = None
+_rapid_lock = threading.Lock()
+
+
+def _rapid():
+    """RapidOCR (PP-OCR-Modelle über ONNX Runtime, im pip-Paket enthalten, läuft offline).
+    None, wenn nicht installiert."""
+    global _rapid_engine
+    with _rapid_lock:
+        if _rapid_engine is None:
+            try:
+                from rapidocr import RapidOCR
+            except ImportError:
+                _rapid_engine = False
+            else:
+                _rapid_engine = RapidOCR(params={"Global.log_level": "warning", "Global.text_score": RAPID_MIN_SCORE})
+        return _rapid_engine or None
+
+
+def rapid_text(img: Image.Image) -> str | None:
+    engine = _rapid()
+    if engine is None:
+        return None
+    from .ocr_lines import group_lines
+
+    with _rapid_lock:  # die Engine ist nicht für parallele Aufrufe gedacht
+        # Schalter immer explizit: die Engine merkt sich sonst die Werte des letzten Aufrufs (text_boxes)
+        r = engine(np.asarray(img.convert("RGB"))[:, :, ::-1].copy(), use_det=True, use_cls=True, use_rec=True)  # BGR
+    if r.boxes is None:
+        return ""
+    return "\n".join(group_lines(r.boxes.tolist(), list(r.txts)))
+
+
+def text_boxes(img: Image.Image) -> list[tuple[int, int, int, int]] | None:
+    """Rechtecke aller erkannten Textstellen (nur Detektor, ohne Lesen) – damit das Zuschneiden
+    beim Speichern keinen Text abschneidet. None, wenn RapidOCR fehlt."""
+    engine = _rapid()
+    if engine is None:
+        return None
+    with _rapid_lock:
+        r = engine(np.asarray(img.convert("RGB"))[:, :, ::-1].copy(), use_cls=False, use_rec=False)
+    if r.boxes is None:
+        return []
+    return [(int(min(p[0] for p in b)), int(min(p[1] for p in b)), int(max(p[0] for p in b)), int(max(p[1] for p in b)))
+            for b in r.boxes.tolist()]
+
+
 def ocr_image(data: bytes) -> str:
+    """Hauptengine ist RapidOCR (deutlich genauer bei Handyfotos: Schatten, Knicke, Thermodruck).
+    Fehlt ihr Händler, Datum oder Betrag, ergänzen die Tesseract-Lesarten; ohne RapidOCR
+    arbeitet allein Tesseract."""
+    from .extract import extract
+
+    raw = ImageOps.exif_transpose(Image.open(io.BytesIO(data)))
+    text = rapid_text(raw)
+    if text is not None:
+        found = extract(text)
+        if all(found[k] for k in ("merchant", "date", "amount")) or not available():
+            return text
+        try:
+            return _complete(text, _tesseract_ocr(raw))
+        except (subprocess.SubprocessError, OSError):
+            return text
+    return _tesseract_ocr(raw)
+
+
+def _tesseract_ocr(raw: Image.Image) -> str:
     if not available():
         raise OcrUnavailable("Tesseract ist nicht installiert")
-    img = _prepare(Image.open(io.BytesIO(data)))
+    img = _prepare(raw)
     with tempfile.TemporaryDirectory() as tmp:
-        src = Path(tmp) / "page.png"
-        img.save(src)
-        # Zwei Lesarten: automatische Seitenaufteilung (gut für Briefe) und
-        # ein einzelner Textblock (hält bei Kassenbons Betrag und Zeile
-        # zusammen). Genommen wird die Lesart mit mehr erkannten Beträgen.
-        auto = _tesseract(src, "3")
-        block = _tesseract(src, "6")
-        tall = img.height > 1.6 * img.width
-        a, b = _amount_count(auto), _amount_count(block)
-        text = block if b > a or (b == a and tall) else auto
+        flat, plain = Path(tmp) / "flat.png", Path(tmp) / "page.png"
+        _flatten(img).save(flat)
+        img.save(plain)
+        # Lesarten: automatische Seitenaufteilung (gut für Briefe) und ein einzelner Textblock
+        # (hält bei Kassenbons Betrag und Zeile zusammen), jeweils mit Schattenausgleich und,
+        # als Rückfall, ohne. Genommen wird die Lesart mit den meisten erkannten Feldern;
+        # was ihr fehlt, ergänzen die anderen.
+        modes = ("6", "3") if img.height > 1.6 * img.width else ("3", "6")
+        readings = [_tesseract(src, psm) for src in (flat, plain) for psm in modes]
+        readings.sort(key=_score, reverse=True)  # stabil: bei Gleichstand die frühere Lesart
+        text = _vote_date(readings)
+        for other in readings[1:]:
+            text = _complete(text, other)
+        # Logo im nicht ausgeglichenen Bild suchen: der Ausgleich hellt dunkle Balken auf
         logo = _inverted_logo(img, Path(tmp), text)
         return f"{logo}\n{text}" if logo else text
 
