@@ -343,7 +343,7 @@ class MailImporter:
                 })
                 try:
                     docs.store_document(self.ctx, owner, "shared", self.ctx.family_key, pages, meta,
-                                        source="mail", actor_id=None)
+                                        source="mail", actor_id=None, origin="mail")
                 except Exception as exc:  # noqa: BLE001
                     log.warning("E-Mail-Import: Speichern fehlgeschlagen: %s", exc)
                     note_skip(msg, f"Speichern fehlgeschlagen: {str(exc)[:150]}", folder)
