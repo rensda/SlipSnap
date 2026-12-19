@@ -86,7 +86,7 @@ def edge(a,b,ex,ey,nx,ny,pts=(),dashed=False):
 
 W,H=1360,970
 text(20,8,1000,30,"SlipSnap – Architektur",20,True)
-text(20,38,1320,22,"Ein Docker-Container im Heimnetz. Alles läuft lokal; Internet nur für optionale Backups (OneDrive, Google Drive) und den E-Mail-Import.",12,color="#555555")
+text(20,38,1320,22,"Ein Docker-Container im Heimnetz. Alles läuft lokal; Internet nur für optionale Backups (OneDrive, Google Drive), den E-Mail-Import und die KI-Erkennung.",12,color="#555555")
 
 group(20,70,240,560,"Handy / PC (Browser)","client")
 pwa=box(40,110,200,70,"PWA (Vanilla JS)","Service Worker, als App auf dem Home-Bildschirm","client")
@@ -103,7 +103,7 @@ box(340,215,206,115,"Anmeldung","Passkeys, Benutzer und Admin, Wiederherstellung
 box(567,215,206,115,"Dokumente","Erfassen, Kategorien, Arten, Jahr/Monat, smarte Suche, Favoriten, Trends, Papierkorb, Protokoll")
 box(794,215,206,115,"Export","PDF (durchsuchbar), Drucken, ZIP mit PDFs + Übersicht.csv")
 prep=box(340,350,206,130,"Aufbereitung beim Erfassen","PDF entschärfen · Bild drehen, EXIF/GPS entfernen, begradigen · max. 3000 px · Duplikate per SHA-256")
-box(567,350,206,130,"OCR-Worker","Tesseract (deu + eng), Poppler · Händler, Datum, Betrag, Art · RKSV-QR-Code (zxing-cpp)")
+ocrw=box(567,350,206,130,"OCR-Worker","RapidOCR (ONNX) + Tesseract, Poppler · Händler, Datum, Betrag, Art · RKSV-QR-Code (zxing-cpp) · optional KI-Erkennung")
 bg=box(794,350,206,130,"Hintergrunddienste","E-Mail-Import (IMAP) · Backups nach Zeitplan mit Aufbewahrung · Papierkorb leeren (30 Tage)")
 cr=box(340,500,660,120,"Verschlüsselung (AES-256-GCM · HKDF · Argon2id)",col="crypto",lines=[
  "• Master-Schlüssel (/keys) → Datenbank-Schlüssel (SQLCipher) und Familienschlüssel",
@@ -119,28 +119,30 @@ av=box(340,845,260,80,"Container ClamAV (optional)","clamav/clamav · clamd TCP 
 
 group(1080,70,260,130,"Heimnetz","ext",True)
 lan=box(1100,105,220,75,"Backup-Ziele im Netz","SMB 2/3 · SFTP (Host-Schlüssel wird gemerkt)","ext")
-group(1080,230,260,300,"Internet (optional)","ext",True)
+group(1080,230,260,345,"Internet (optional)","ext",True)
 imap=box(1100,265,220,60,"E-Mail-Postfächer","IMAP, ein oder mehrere Konten, nur ungelesene Mails","ext")
-od=box(1100,345,220,70,"OneDrive","Microsoft Graph, OAuth (eigene App-Registrierung)","ext")
-gd=box(1100,435,220,70,"Google Drive","Drive API, OAuth (nur eigene Dateien)","ext")
-group(1080,580,260,280,"GitHub","gh",True)
-ga=box(1100,615,220,105,"GitHub Actions","Tests · pip-audit · Trivy · CodeQL bei jedem Push und täglich (Neubau mit Sicherheitsupdates) · Dependabot","gh")
-gr=box(1100,740,220,85,"ghcr.io","Image rensda/slipsnap:latest","gh")
+od=box(1100,340,220,60,"OneDrive","Microsoft Graph, OAuth (eigene App-Registrierung)","ext")
+gd=box(1100,415,220,60,"Google Drive","Drive API, OAuth (nur eigene Dateien)","ext")
+ki=box(1100,490,220,70,"KI-Anbieter (EU)","Belegbild an OVHcloud AI Endpoints, Mistral oder eigenen Anbieter · standardmäßig aus","ext")
+group(1080,595,260,280,"GitHub","gh",True)
+ga=box(1100,630,220,105,"GitHub Actions","Tests · pip-audit · Trivy · CodeQL bei jedem Push und täglich (Neubau mit Sicherheitsupdates) · Dependabot","gh")
+gr=box(1100,755,220,85,"ghcr.io","Image rensda/slipsnap:latest","gh")
 
 edge(pwa,uv,1,60/70,0,0.5)
 text(248,128,90,32,"HTTPS :8443\neigene Domain",11,color="#333333",bg=True,align="center")
 edge(bg,lan,1,10/130,0,0.5,[(1050,360),(1050,142.5)])
 edge(bg,imap,1,40/130,0,0.5,[(1060,390),(1060,295)])
-edge(bg,od,1,70/130,0,0.5,[(1070,420),(1070,380)])
-edge(bg,gd,1,100/130,0,0.5,[(1060,450),(1060,470)])
+edge(bg,od,1,70/130,0,0.5,[(1070,420),(1070,370)])
+edge(bg,gd,1,95/130,0,0.5)
+edge(ocrw,ki,180/206,1,0,0.5,[(747,490),(1040,490),(1040,525)])
 edge(bg,bk,1,123/130,0.5,0,[(1010,473),(1010,690),(942.5,690)])
 edge(prep,av,0,0.5,0,0.5,[(330,415),(330,885)])
 text(345,808,250,20,"Virenscan beim Erfassen (INSTREAM)",11,color="#333333")
 edge(cr,data,110/660,1,0.5,0)
 edge(cr,keys,297.5/660,1,0.5,0)
 edge(ga,gr,0.5,1,0.5,0)
-edge(gr,cont,0,0.5,1,535/575,[(1060,782.5),(1060,640)],dashed=True)
-text(1100,830,220,22,"Update: Unraid holt das neue Image",11,color="#333333",align="center")
+edge(gr,cont,0,0.5,1,535/575,[(1060,797.5),(1060,640)],dashed=True)
+text(1100,845,220,22,"Update: Unraid holt das neue Image",11,color="#333333",align="center")
 
 xml='<mxGraphModel dx="1400" dy="980" grid="1" gridSize="10" page="1" pageWidth="1360" pageHeight="970" math="0" shadow="0"><root><mxCell id="0"/><mxCell id="1" parent="0"/>'+"".join(cells)+'</root></mxGraphModel>'
 open(os.path.join(out,"architektur.drawio"),"w").write('<mxfile host="drawio"><diagram id="slipsnap-architektur" name="Architektur">'+xml+'</diagram></mxfile>\n')

@@ -253,3 +253,21 @@ def test_old_documents_are_reevaluated(app, admin):
     docs = {d["id"]: d["meta"] for d in admin.client.get("/api/docs").json()["documents"]}
     assert docs[ids[0]]["amount"] == "119.49" and docs[ids[0]]["title"] == "Salzburg AG"
     assert docs[ids[1]]["amount"] == "99.00" and docs[ids[1]]["extract_version"] == extract.VERSION
+
+
+def test_total_word_misread_by_ocr():
+    from app.extract import find_amount
+    from decimal import Decimal
+
+    assert find_amount("1 Lego 29,99\n5 besant 90,36\n20% MwSt 15,06") == Decimal("90.36")
+    assert find_amount("Gesant 3,20") == Decimal("3.20")
+    assert find_amount("Bankomat\n12,50\nDanke") == Decimal("12.50")
+    assert find_amount("Lagerbestand 5,00") is None
+
+
+def test_merchant_ignores_ocr_noise():
+    from app.extract import find_merchant
+
+    assert find_merchant("oo ar |\nx") is None
+    assert find_merchant("| JakoB K6 ©\nSpiele + Bücher") == "JakoB KG"
+    assert find_merchant("JakoB Kb 5\nSpiele") == "JakoB KG"

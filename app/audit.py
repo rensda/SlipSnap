@@ -5,7 +5,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 KEEP_DAYS = 365
-FIELDS = {"title": "Titel", "doc_type": "Art", "doc_date": "Datum", "amount": "Betrag", "currency": "Währung",
+FIELDS = {"title": "Titel", "merchant": "Händler", "doc_type": "Art", "doc_date": "Datum", "amount": "Betrag", "currency": "Währung",
           "notes": "Notiz", "category_id": "Kategorie", "tags": "Tags"}
 
 
