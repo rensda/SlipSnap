@@ -1581,9 +1581,9 @@ async function viewShareSetup(token = null) {
     <div class="section-title">Kurzbefehl einrichten (einmalig)</div><div class="group">
       ${step(1, "App <b>Kurzbefehle</b> öffnen → <b>+</b> (neuer Kurzbefehl).")}
       ${step(2, "Unten auf <b>ⓘ</b> → <b>Im Share-Sheet anzeigen</b> einschalten. Oben bei „Empfängt“: <b>Bilder</b>, <b>PDFs</b> und <b>Dateien</b>.")}
-      ${step(3, `Aktion <b>Inhalte von URL abrufen</b> hinzufügen. URL:<div class="code small sel">${esc(url)}</div>Für „Nur für mich“ statt „Für alle“ an die URL <b>?visibility=private</b> anhängen.`)}
-      ${step(4, "Bei der Aktion auf <b>▸</b>: Methode <b>POST</b>. Header hinzufügen: Schlüssel <b>Authorization</b>, Wert <b>Bearer </b> + dein Upload-Schlüssel (mit Leerzeichen dazwischen).")}
-      ${step(5, "Haupttext anfordern: <b>Formular</b>. Neues Feld vom Typ <b>Datei</b>, Schlüssel <b>files</b>, Wert <b>Kurzbefehleingabe</b>.")}
+      ${step(3, `Aktion <b>Inhalte von URL abrufen</b> hinzufügen. URL:<div class="code small sel">${esc(url)}</div>Im URL-Feld darf nur diese Adresse stehen, keine Variable. Für „Nur für mich“ statt „Für alle“ an die URL <b>?visibility=private</b> anhängen.`)}
+      ${step(4, "Bei der Aktion auf den Pfeil neben „abrufen“ tippen: Methode <b>POST</b>. Bei Header <b>neue Überschrift hinzufügen</b>: Schlüssel <b>Authorization</b>, Wert <b>Bearer </b> + dein Upload-Schlüssel (mit Leerzeichen dazwischen).")}
+      ${step(5, "Haupttext anfordern: <b>Formular</b>. <b>neues Feld hinzufügen</b> → Typ <b>Datei</b>, Schlüssel <b>files</b>, Wert <b>Kurzbefehleingabe</b>.")}
       ${step(6, "Optional: Aktion <b>Mitteilung anzeigen</b> mit „In SlipSnap gesichert“. Kurzbefehl z.&nbsp;B. „An SlipSnap“ nennen.")}
     </div>
     <div class="section-foot">Danach im Teilen-Menü einer Datei „An SlipSnap“ wählen. Funktioniert im Heimnetz. Die Texterkennung läuft wie beim Erfassen automatisch.</div>
