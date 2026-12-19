@@ -1028,7 +1028,7 @@ async function viewDoc(id) {
       <div class="cell stack"><textarea id="n" class="compact" placeholder="Notizen">${esc(d.meta.notes)}</textarea></div>
     </div>
     ${itemsHtml(d.meta.items)}
-    ${rksvHtml(d.meta.rksv)}
+    ${rksvHtml(d.meta.rksv, d.ocr_status === "pending")}
     <div class="group">
       ${d.ocr_status === "pending" ? '<div class="cell sub"><span class="spinner dark"></span> Text wird erkannt…</div>'
         : d.ocr_status === "failed" ? '<div class="cell sub warn">Texterkennung fehlgeschlagen</div>'
@@ -1062,6 +1062,24 @@ async function viewDoc(id) {
     haptic();
     toast("Übernommen – zum Speichern auf „Sichern“ tippen");
   }));
+  // QR-Code der Registrierkasse nachträglich fotografieren (lange Bons passen oft nicht auf ein Foto)
+  const qrIn = $("#qrIn");
+  if (qrIn) {
+    let qrBtn = null;
+    $$("[data-rksv]").forEach((b) => (b.onclick = () => { qrBtn = b; qrIn.click(); }));
+    qrIn.onchange = () => {
+      const f = qrIn.files[0];
+      qrIn.value = "";
+      if (!f || !qrBtn) return;
+      busy(qrBtn, async () => {
+        const fd = new FormData();
+        fd.append("file", f, f.name || "qr.jpg");
+        await api(`/api/docs/${id}/rksv`, { method: "POST", form: fd });
+        hud("Code übernommen"); // hud() löst selbst haptic() aus
+        viewDoc(id);
+      });
+    };
+  }
   if (d.ocr_status === "pending") {
     clearTimeout(viewDoc._t);
     const poll = async () => {
@@ -1135,17 +1153,20 @@ function itemsHtml(items) {
       <div class="row-between item-row"><span class="ellipsis">${qty(it.qty)}${esc(it.name)}</span><span class="value">${fmtAmount(it.price, "EUR")}</span></div>`).join("")}</details></div>`;
 }
 
-// QR-Code der Registrierkasse (RKSV): exakte Werte vom Beleg
-function rksvHtml(r) {
-  if (!r) return "";
+// QR- oder Strichcode der Registrierkasse (RKSV): exakte Werte vom Beleg
+function rksvHtml(r, pending) {
+  const input = '<input id="qrIn" type="file" accept="image/*" capture="environment" class="hidden">';
+  if (!r) return pending ? "" : `<div class="group"><button class="cell indent" data-rksv><span class="badge-ico bg-green">${icon("shield")}</span>
+    <div class="grow"><div class="ellipsis">QR-/Strichcode ergänzen</div><div class="sub">Bon zu lang? QR- oder Strichcode der Kasse separat fotografieren.</div></div>${icon("camera", "chev")}</button>${input}</div>`;
   const t = r.datetime ? new Date(r.datetime).toLocaleTimeString("de-AT", { hour: "2-digit", minute: "2-digit" }) : "";
-  return `<div class="group"><details class="cell stack rksv"><summary>${icon("shield")} QR-Code der Registrierkasse <span class="sub">· ${fmtAmount(r.amount, "EUR")}</span></summary>
+  return `<div class="group"><details class="cell stack rksv"><summary>${icon("shield")} Code der Registrierkasse <span class="sub">· ${fmtAmount(r.amount, "EUR")}</span></summary>
     <div class="cell"><span class="grow">Datum, Uhrzeit</span><span class="value">${esc(fmtDate(r.date))}${t ? `, ${esc(t)}` : ""}</span></div>
     <div class="cell"><span class="grow">Gesamt</span><span class="value">${fmtAmount(r.amount, "EUR")}</span></div>
     ${Object.entries(r.vat || {}).map(([k, v]) => `<div class="cell indent"><span class="grow sub">MwSt-Satz ${esc(k)}</span><span class="value">${fmtAmount(v, "EUR")}</span></div>`).join("")}
     <div class="cell"><span class="grow">Belegnummer</span><span class="value">${esc(r.receipt_no)}</span></div>
     <div class="cell"><span class="grow">Kasse</span><span class="value ellipsis">${esc(r.cash_register)}</span></div>
-    <div class="sub small-note">Datum und Betrag stammen aus dem QR-Code und sind genauer als die Texterkennung. Beträge brutto je Steuersatz.</div></details></div>`;
+    <div class="sub small-note">Datum und Betrag stammen aus dem QR- bzw. Strichcode und sind genauer als die Texterkennung. Beträge brutto je Steuersatz.</div>
+    <button class="linkbtn" data-rksv>Anderen Code fotografieren</button>${input}</details></div>`;
 }
 
 function typeOptions(types, current) {
