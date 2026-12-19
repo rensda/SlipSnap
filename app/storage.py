@@ -157,7 +157,7 @@ def open_image(data: bytes) -> Image.Image:
 def normalize_upload(data: bytes, mime: str) -> tuple[bytes, str, bytes | None]:
     """Gibt (Inhalt, MIME, Vorschaubild) zurück.
 
-    Bilder werden gedreht (EXIF), als JPEG gespeichert und von Metadaten
+    Bilder werden gedreht (EXIF, quer fotografierte Bons nach der Textlage), als JPEG gespeichert und von Metadaten
     wie GPS-Position befreit. PDFs bleiben unverändert.
     """
     if data[:5] == b"%PDF-":
@@ -165,6 +165,13 @@ def normalize_upload(data: bytes, mime: str) -> tuple[bytes, str, bytes | None]:
     img = open_image(data)
     if img.mode not in ("RGB", "L"):
         img = img.convert("RGB")
+    try:
+        from .ocr import orientation
+
+        if angle := orientation(img):  # quer oder kopfstehend fotografierter Bon
+            img = img.rotate(angle, expand=True)
+    except Exception:  # noqa: BLE001 – im Zweifel das Foto unverändert lassen
+        log.exception("Lage-Erkennung fehlgeschlagen")
     try:
         from .ocr import text_boxes
 
