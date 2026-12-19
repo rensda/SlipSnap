@@ -189,6 +189,7 @@ pre.ocr { white-space: pre-wrap; word-break: break-word; font: 13px/1.45 ui-mono
 .chip.filter { color: var(--accent); }
 .chip.on { background: var(--accent); color: #fff; }
 .chip .sub { color: var(--label2); font-size: 13px; }
+.chip.on .sub { color: rgba(255, 255, 255, .85); }
 .dot { width: 10px; height: 10px; border-radius: 5px; flex-shrink: 0; display: inline-block; background: #C7C7CC; }
 .cell > .dot { width: 12px; height: 12px; border-radius: 6px; }
 .summary { color: var(--label2); font-size: 13px; margin: 14px 16px -12px; }
