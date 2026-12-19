@@ -106,9 +106,13 @@ def _walk(root, fix: bool) -> set[str]:
                         stack.extend(annots)
                     continue
                 # auch /Parent und /P folgen: Formularfelder können nur darüber erreichbar sein
-                # (Zyklen fängt ``seen`` ab)
-                stack.append(item[k])
-            if item.get("/Type") == "/Filespec" or item.get("/Subtype") == "/EmbeddedFile":
+                # (Zyklen fängt ``seen`` ab). ``raw_get`` statt ``item[k]``: ``item[k]`` löst
+                # Verweise auf, dann griffe ``seen`` nicht und gemeinsam genutzte Objekte (Seiten,
+                # Schriften) würden bei getaggten PDFs tausendfach erneut durchlaufen.
+                stack.append(item.raw_get(k))
+            # Ein /Filespec ohne /EF ist nur ein Dateiname (z. B. in /AF); der Inhalt steckt in /EF
+            # bzw. im /EmbeddedFile-Stream und wird dort erkannt und entfernt.
+            if item.get("/Subtype") == "/EmbeddedFile":
                 found.add("Eingebettete Datei")
         elif isinstance(item, ArrayObject):
             stack.extend(item)
