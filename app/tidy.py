@@ -103,8 +103,12 @@ def _angle(gray: np.ndarray) -> float:
     return best
 
 
-def tidy(img: Image.Image) -> Image.Image:
-    """Begradigt und schneidet zu, wenn sicher erkennbar; sonst unverändert."""
+def tidy(img: Image.Image, detect=None) -> Image.Image:
+    """Begradigt und schneidet zu, wenn sicher erkennbar; sonst unverändert.
+
+    detect(img) liefert optional die Rechtecke erkannter Textstellen. Der Zuschnitt wird so
+    erweitert, dass jeder Text drin bleibt: Liegt ein Teil des Belegs im Schatten, ist er
+    dunkler als die Otsu-Schwelle und fiele sonst samt Preisspalte weg."""
     if min(img.size) < MIN_SIDE:
         return img
     small = img.convert("L")
@@ -128,5 +132,25 @@ def tidy(img: Image.Image) -> Image.Image:
         mx, my = (x1 - x0) * MARGIN, (y1 - y0) * MARGIN
         crop = (max(0, int((x0 - mx) * scale)), max(0, int((y0 - my) * scale)),
                 min(img.width, int((x1 + mx) * scale)), min(img.height, int((y1 + my) * scale)))
+        crop = _keep_text(img, crop, detect)
         img = img.crop(crop)
     return img
+
+
+def _keep_text(img: Image.Image, crop: tuple[int, int, int, int], detect) -> tuple[int, int, int, int]:
+    if detect is None:
+        return crop
+    try:
+        boxes = detect(img)
+    except Exception:  # noqa: BLE001 – ohne Detektor lieber gar nicht zuschneiden als Text verlieren
+        return (0, 0, img.width, img.height)
+    if not boxes:
+        return crop
+    pad = max(8, int(0.01 * max(img.size)))
+    x0, y0, x1, y1 = crop
+    for bx0, by0, bx1, by1 in boxes:
+        if by1 - by0 > 0.12 * img.height or (bx1 - bx0) * (by1 - by0) > 0.05 * img.width * img.height:
+            continue  # keine Textzeile (Kanten, Muster des Untergrunds)
+        x0, y0 = min(x0, bx0 - pad), min(y0, by0 - pad)
+        x1, y1 = max(x1, bx1 + pad), max(y1, by1 + pad)
+    return max(0, x0), max(0, y0), min(img.width, x1), min(img.height, y1)

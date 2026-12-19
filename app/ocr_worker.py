@@ -6,12 +6,13 @@ Besitzer angemeldet ist (Aufträge entstehen beim Hochladen bzw. Auflisten).
 """
 from __future__ import annotations
 
+import io
 import json
 import logging
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 
-from . import crypto, extract, ocr, rksv
+from . import ai_vision, crypto, extract, ocr, rksv
 
 log = logging.getLogger("slipsnap.ocr")
 
@@ -20,12 +21,25 @@ def _aad(doc_id: str, what: str) -> str:
     return f"doc/{doc_id}/{what}"
 
 
+def _is_scan(data: bytes) -> bool:
+    """PDF ohne nennenswerten eingebetteten Text (gescanntes Dokument)?"""
+    from pypdf import PdfReader
+
+    try:
+        reader = PdfReader(io.BytesIO(data))
+        text = "".join((page.extract_text() or "") for page in reader.pages[:ai_vision.MAX_PAGES])
+    except Exception:  # noqa: BLE001
+        return False
+    return len(text.strip()) < ocr.MIN_PDF_TEXT
+
+
 class OcrWorker:
     def __init__(self, ctx):
         self.ctx = ctx
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ocr")
         self._lock = threading.Lock()
         self._queued: dict[str, Future] = {}
+        self.ai_transport = None  # für Tests: httpx-Transport der KI-Erkennung
 
     def enqueue(self, doc_id: str, dek: bytes) -> None:
         with self._lock:
@@ -65,7 +79,7 @@ class OcrWorker:
     def _process(self, doc_id: str, dek: bytes) -> None:
         c = self.ctx
         with c.db.connect() as conn:
-            doc = conn.execute("SELECT file_gen FROM documents WHERE id=?", (doc_id,)).fetchone()
+            doc = conn.execute("SELECT file_gen, visibility FROM documents WHERE id=?", (doc_id,)).fetchone()
             pages = conn.execute(
                 "SELECT page_no, mime, has_thumb FROM document_pages WHERE document_id=? ORDER BY page_no", (doc_id,)
             ).fetchall()
@@ -91,12 +105,54 @@ class OcrWorker:
 
         text = ocr.recognize(contents)
         found = extract.extract(text)
-        # Der QR-Code der Registrierkasse ist exakter als die Texterkennung (in _apply bevorzugt)
+        ai = self._ai(doc_id, doc["visibility"], contents)
+        if ai:
+            # Werte der KI bevorzugen, wo sie gültig sind; ihren Volltext für die Suche anhängen
+            found, fields = ai_vision.merge(found, ai)
+            ai_meta = ai_vision.stamp(ai, fields)
+            if ai.get("text"):
+                text = (text or "").rstrip() + ai_vision.AI_TEXT_MARK + ai["text"]
+        else:
+            ai_meta = None
+        # Der QR-/Strichcode der Registrierkasse ist exakter als Texterkennung und KI (in _apply bevorzugt)
         receipt = rksv.scan(contents)
 
-        self._apply(doc_id, dek, text, found, receipt)
+        self._apply(doc_id, dek, text, found, receipt, ai_meta)
 
-    def _apply(self, doc_id: str, dek: bytes, text: str | None, found: dict, receipt: dict | None) -> None:
+    def _ai(self, doc_id: str, visibility: str, contents: list[tuple[str, bytes]]) -> dict | None:
+        """Optionale KI-Erkennung. Fehler dürfen die Texterkennung nie scheitern lassen."""
+        try:
+            cfg = ai_vision.normalize(self.ctx.settings_store.get(ai_vision.SETTINGS_KEY))
+            if not cfg["enabled"] or (visibility != "shared" and not cfg["include_private"]):
+                return None  # „Nur für mich“-Belege werden standardmäßig nie gesendet
+            images = self._ai_images(contents)
+            if not images:
+                return None
+            with self.ctx.db.connect() as conn:
+                types = [r["key"] for r in conn.execute("SELECT key FROM doc_types ORDER BY sort")]
+            return ai_vision.recognize(images, cfg, transport=self.ai_transport, doc_types=types)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("KI-Erkennung für %s übersprungen (%s)", doc_id, type(exc).__name__)
+            return None
+
+    @staticmethod
+    def _ai_images(contents: list[tuple[str, bytes]]) -> list[bytes]:
+        """Bilder für die KI: Fotos direkt, von PDFs nur gescannte Seiten (Text-PDFs liest die lokale Erkennung exakt)."""
+        out: list[bytes] = []
+        for mime, data in contents:
+            if len(out) >= ai_vision.MAX_PAGES:
+                break
+            if mime.startswith("image/"):
+                out.append(data)
+            elif mime == "application/pdf" and _is_scan(data):
+                for page in range(1, min(ocr.pdf_page_count(data), ai_vision.MAX_PAGES - len(out)) + 1):
+                    img = ocr.render_pdf_page(data, page, ai_vision.MAX_SIDE)
+                    if img:
+                        out.append(img)
+        return out
+
+    def _apply(self, doc_id: str, dek: bytes, text: str | None, found: dict, receipt: dict | None,
+               ai_meta: dict | None = None) -> None:
         c = self.ctx
         with c.db.transaction() as conn:
             row = conn.execute("SELECT meta, ocr_text FROM documents WHERE id=?", (doc_id,)).fetchone()
@@ -107,12 +163,18 @@ class OcrWorker:
             # Kein Code auf den Seiten: ein nachträglich ergänzter QR-Code bleibt maßgeblich
             receipt = receipt or meta.get("rksv")
             rksv.prefer(found, receipt)
+            if receipt and ai_meta:
+                ai_meta["fields"] = [f for f in ai_meta["fields"] if f not in ("date", "amount", "currency")]
             meta["items"] = found.pop("items", [])
             before = meta.get("extracted") or {}
             meta["extracted"] = found
             meta["extract_version"] = extract.VERSION
             if receipt:
                 meta["rksv"] = receipt
+            if ai_meta:
+                meta["ai"] = ai_meta
+            elif text is not None:
+                meta.pop("ai", None)  # neu erkannt ohne KI: alter Hinweis gilt nicht mehr
             if text is None:  # nur neu auswerten: gespeicherten Text verwenden
                 text = crypto.decrypt(dek, ocr_text, _aad(doc_id, "text")).decode()
 
@@ -124,6 +186,12 @@ class OcrWorker:
             # Werte, die eine ältere Erkennung falsch eingetragen hat
             if untouched("title", "merchant") and found["merchant"]:
                 meta["title"] = found["merchant"]
+            if "merchant" not in meta:
+                # Dokument von vor dem Händler-Feld: bisher galt der Titel als Händler, ein vom
+                # Benutzer eingegebener Titel bleibt so erhalten und wird nicht durch die Erkennung ersetzt
+                meta["merchant"] = meta.get("title") or found["merchant"] or ""
+            elif untouched("merchant", "merchant") and found["merchant"]:
+                meta["merchant"] = found["merchant"]
             if untouched("doc_date", "date") and found["date"]:
                 meta["doc_date"] = found["date"]
             if untouched("amount", "amount") and found["amount"]:
@@ -134,7 +202,7 @@ class OcrWorker:
                 meta["doc_type"] = found["doc_type"]
             meta.pop("doc_type_auto", None)
             if meta.get("category_auto"):
-                name = extract.guess_category(meta.get("title") or found["merchant"], meta.get("doc_type"))
+                name = extract.guess_category(meta.get("merchant") or meta.get("title") or found["merchant"], meta.get("doc_type"))
                 cat = conn.execute("SELECT id FROM categories WHERE name=?", (name,)).fetchone() if name else None
                 if cat:
                     meta["category_id"] = cat["id"]
@@ -162,8 +230,17 @@ class OcrWorker:
             if meta.get("extract_version", 1) >= extract.VERSION:
                 return
             text = crypto.decrypt(dek, row["ocr_text"], _aad(doc_id, "text")).decode()
-            found = extract.extract(text)
-            self._apply(doc_id, dek, None, found, None)
+            # nur den lokal erkannten Teil neu auswerten; Felder von der KI bleiben wie erkannt
+            found = extract.extract(text.split(ai_vision.AI_TEXT_MARK, 1)[0])
+            ai = meta.get("ai")
+            if ai:
+                before = meta.get("extracted") or {}
+                for key in ai.get("fields", []):
+                    if key == "items":
+                        found["items"] = meta.get("items") or []
+                    elif before.get(key):
+                        found[key] = before[key]
+            self._apply(doc_id, dek, None, found, None)  # ein gespeicherter Code gilt weiter (_apply)
         except Exception:
             log.exception("Neuauswertung für %s fehlgeschlagen", doc_id)
         finally:

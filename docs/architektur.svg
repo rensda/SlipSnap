@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1360" height="970" viewBox="0 0 1360 970"><rect width="1360" height="970" fill="#ffffff"/><text x="20.0" y="28.8" font-family="Helvetica, Arial, sans-serif" font-size="20" text-anchor="start" font-weight="bold" fill="#1a1a1a">SlipSnap – Architektur</text>
-<text x="20.0" y="52.5" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="start" fill="#555555">Ein Docker-Container im Heimnetz. Alles läuft lokal; Internet nur für optionale Backups (OneDrive, Google Drive) und den E-Mail-Import.</text>
+<text x="20.0" y="52.5" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="start" fill="#555555">Ein Docker-Container im Heimnetz. Alles läuft lokal; Internet nur für optionale Backups (OneDrive, Google Drive), den E-Mail-Import und die KI-Erkennung.</text>
 <rect x="20" y="70" width="240" height="560" rx="6" fill="#dae8fc" stroke="#6c8ebf"/>
 <text x="32" y="92" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1a1a1a">Handy / PC (Browser)</text>
 <rect x="40" y="110" width="200" height="70" rx="8" fill="#dae8fc" stroke="#6c8ebf"/>
@@ -56,10 +56,11 @@
 <text x="443.0" y="432.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">max. 3000 px · Duplikate per</text>
 <text x="443.0" y="446.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">SHA-256</text>
 <rect x="567" y="350" width="206" height="130" rx="8" fill="#d5e8d4" stroke="#82b366"/>
-<text x="670.0" y="397.8" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">OCR-Worker</text>
-<text x="670.0" y="411.9" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Tesseract (deu + eng), Poppler ·</text>
-<text x="670.0" y="425.7" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Händler, Datum, Betrag, Art ·</text>
-<text x="670.0" y="439.4" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">RKSV-QR-Code (zxing-cpp)</text>
+<text x="670.0" y="390.9" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">OCR-Worker</text>
+<text x="670.0" y="405.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">RapidOCR (ONNX) + Tesseract,</text>
+<text x="670.0" y="418.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Poppler · Händler, Datum, Betrag,</text>
+<text x="670.0" y="432.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Art · RKSV-QR-Code (zxing-cpp) ·</text>
+<text x="670.0" y="446.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">optional KI-Erkennung</text>
 <rect x="794" y="350" width="206" height="130" rx="8" fill="#d5e8d4" stroke="#82b366"/>
 <text x="897.0" y="397.8" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Hintergrunddienste</text>
 <text x="897.0" y="411.9" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">E-Mail-Import (IMAP) · Backups</text>
@@ -102,31 +103,36 @@
 <text x="1210.0" y="132.2" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Backup-Ziele im Netz</text>
 <text x="1210.0" y="146.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">SMB 2/3 · SFTP (Host-Schlüssel wird</text>
 <text x="1210.0" y="160.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">gemerkt)</text>
-<rect x="1080" y="230" width="260" height="300" rx="6" fill="#f5f5f5" stroke="#666666" stroke-dasharray="6 4"/>
+<rect x="1080" y="230" width="260" height="345" rx="6" fill="#f5f5f5" stroke="#666666" stroke-dasharray="6 4"/>
 <text x="1092" y="252" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1a1a1a">Internet (optional)</text>
 <rect x="1100" y="265" width="220" height="60" rx="8" fill="#f5f5f5" stroke="#666666"/>
 <text x="1210.0" y="284.7" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">E-Mail-Postfächer</text>
 <text x="1210.0" y="298.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">IMAP, ein oder mehrere Konten, nur</text>
 <text x="1210.0" y="312.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">ungelesene Mails</text>
-<rect x="1100" y="345" width="220" height="70" rx="8" fill="#f5f5f5" stroke="#666666"/>
-<text x="1210.0" y="369.7" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">OneDrive</text>
-<text x="1210.0" y="383.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Microsoft Graph, OAuth (eigene</text>
-<text x="1210.0" y="397.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">App-Registrierung)</text>
-<rect x="1100" y="435" width="220" height="70" rx="8" fill="#f5f5f5" stroke="#666666"/>
-<text x="1210.0" y="459.7" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Google Drive</text>
-<text x="1210.0" y="473.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Drive API, OAuth (nur eigene</text>
-<text x="1210.0" y="487.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Dateien)</text>
-<rect x="1080" y="580" width="260" height="280" rx="6" fill="#e1d5e7" stroke="#9673a6" stroke-dasharray="6 4"/>
-<text x="1092" y="602" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1a1a1a">GitHub</text>
-<rect x="1100" y="615" width="220" height="105" rx="8" fill="#e1d5e7" stroke="#9673a6"/>
-<text x="1210.0" y="643.5" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">GitHub Actions</text>
-<text x="1210.0" y="657.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Tests · pip-audit · Trivy · CodeQL</text>
-<text x="1210.0" y="671.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">bei jedem Push und täglich (Neubau</text>
-<text x="1210.0" y="685.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">mit Sicherheitsupdates) ·</text>
-<text x="1210.0" y="698.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Dependabot</text>
-<rect x="1100" y="740" width="220" height="85" rx="8" fill="#e1d5e7" stroke="#9673a6"/>
-<text x="1210.0" y="779.1" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">ghcr.io</text>
-<text x="1210.0" y="793.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Image rensda/slipsnap:latest</text>
+<rect x="1100" y="340" width="220" height="60" rx="8" fill="#f5f5f5" stroke="#666666"/>
+<text x="1210.0" y="359.7" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">OneDrive</text>
+<text x="1210.0" y="373.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Microsoft Graph, OAuth (eigene</text>
+<text x="1210.0" y="387.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">App-Registrierung)</text>
+<rect x="1100" y="415" width="220" height="60" rx="8" fill="#f5f5f5" stroke="#666666"/>
+<text x="1210.0" y="434.7" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Google Drive</text>
+<text x="1210.0" y="448.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Drive API, OAuth (nur eigene</text>
+<text x="1210.0" y="462.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Dateien)</text>
+<rect x="1100" y="490" width="220" height="70" rx="8" fill="#f5f5f5" stroke="#666666"/>
+<text x="1210.0" y="507.8" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">KI-Anbieter (EU)</text>
+<text x="1210.0" y="521.9" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Belegbild an OVHcloud AI Endpoints,</text>
+<text x="1210.0" y="535.7" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Mistral oder eigenen Anbieter ·</text>
+<text x="1210.0" y="549.4" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">standardmäßig aus</text>
+<rect x="1080" y="595" width="260" height="280" rx="6" fill="#e1d5e7" stroke="#9673a6" stroke-dasharray="6 4"/>
+<text x="1092" y="617" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1a1a1a">GitHub</text>
+<rect x="1100" y="630" width="220" height="105" rx="8" fill="#e1d5e7" stroke="#9673a6"/>
+<text x="1210.0" y="658.5" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">GitHub Actions</text>
+<text x="1210.0" y="672.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Tests · pip-audit · Trivy · CodeQL</text>
+<text x="1210.0" y="686.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">bei jedem Push und täglich (Neubau</text>
+<text x="1210.0" y="700.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">mit Sicherheitsupdates) ·</text>
+<text x="1210.0" y="713.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Dependabot</text>
+<rect x="1100" y="755" width="220" height="85" rx="8" fill="#e1d5e7" stroke="#9673a6"/>
+<text x="1210.0" y="794.1" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">ghcr.io</text>
+<text x="1210.0" y="808.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Image rensda/slipsnap:latest</text>
 <path d="M240.0,170.0 L331.0,170.0" fill="none" stroke="#555555" stroke-width="1.3"/>
 <path d="M340.0,170.0 L331.0,174.5 L331.0,165.5 Z" fill="#555555"/>
 <rect x="257.9" y="131.2" width="70.1" height="13.8" fill="#ffffff"/>
@@ -137,10 +143,12 @@
 <path d="M1100.0,142.5 L1091.0,147.0 L1091.0,138.0 Z" fill="#555555"/>
 <path d="M1000.0,390.0 L1060.0,390.0 L1060.0,295.0 L1091.0,295.0" fill="none" stroke="#555555" stroke-width="1.3"/>
 <path d="M1100.0,295.0 L1091.0,299.5 L1091.0,290.5 Z" fill="#555555"/>
-<path d="M1000.0,420.0 L1070.0,420.0 L1070.0,380.0 L1091.0,380.0" fill="none" stroke="#555555" stroke-width="1.3"/>
-<path d="M1100.0,380.0 L1091.0,384.5 L1091.0,375.5 Z" fill="#555555"/>
-<path d="M1000.0,450.0 L1060.0,450.0 L1060.0,470.0 L1091.0,470.0" fill="none" stroke="#555555" stroke-width="1.3"/>
-<path d="M1100.0,470.0 L1091.0,474.5 L1091.0,465.5 Z" fill="#555555"/>
+<path d="M1000.0,420.0 L1070.0,420.0 L1070.0,370.0 L1091.0,370.0" fill="none" stroke="#555555" stroke-width="1.3"/>
+<path d="M1100.0,370.0 L1091.0,374.5 L1091.0,365.5 Z" fill="#555555"/>
+<path d="M1000.0,445.0 L1091.0,445.0" fill="none" stroke="#555555" stroke-width="1.3"/>
+<path d="M1100.0,445.0 L1091.0,449.5 L1091.0,440.5 Z" fill="#555555"/>
+<path d="M747.0,480.0 L747.0,490.0 L1040.0,490.0 L1040.0,525.0 L1091.0,525.0" fill="none" stroke="#555555" stroke-width="1.3"/>
+<path d="M1100.0,525.0 L1091.0,529.5 L1091.0,520.5 Z" fill="#555555"/>
 <path d="M1000.0,473.0 L1010.0,473.0 L1010.0,690.0 L942.5,690.0 L942.5,696.0" fill="none" stroke="#555555" stroke-width="1.3"/>
 <path d="M942.5,705.0 L938.0,696.0 L947.0,696.0 Z" fill="#555555"/>
 <path d="M340.0,415.0 L330.0,415.0 L330.0,885.0 L331.0,885.0" fill="none" stroke="#555555" stroke-width="1.3"/>
@@ -150,8 +158,8 @@
 <path d="M450.0,705.0 L445.5,696.0 L454.5,696.0 Z" fill="#555555"/>
 <path d="M637.5,620.0 L637.5,696.0" fill="none" stroke="#555555" stroke-width="1.3"/>
 <path d="M637.5,705.0 L633.0,696.0 L642.0,696.0 Z" fill="#555555"/>
-<path d="M1210.0,720.0 L1210.0,731.0" fill="none" stroke="#555555" stroke-width="1.3"/>
-<path d="M1210.0,740.0 L1205.5,731.0 L1214.5,731.0 Z" fill="#555555"/>
-<path d="M1100.0,782.5 L1060.0,782.5 L1060.0,640.0 L1029.0,640.0" fill="none" stroke="#555555" stroke-width="1.3" stroke-dasharray="6 4"/>
+<path d="M1210.0,735.0 L1210.0,746.0" fill="none" stroke="#555555" stroke-width="1.3"/>
+<path d="M1210.0,755.0 L1205.5,746.0 L1214.5,746.0 Z" fill="#555555"/>
+<path d="M1100.0,797.5 L1060.0,797.5 L1060.0,640.0 L1029.0,640.0" fill="none" stroke="#555555" stroke-width="1.3" stroke-dasharray="6 4"/>
 <path d="M1020.0,640.0 L1029.0,635.5 L1029.0,644.5 Z" fill="#555555"/>
-<text x="1210.0" y="844.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#333333">Update: Unraid holt das neue Image</text></svg>
+<text x="1210.0" y="859.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#333333">Update: Unraid holt das neue Image</text></svg>

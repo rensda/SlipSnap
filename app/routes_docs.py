@@ -108,7 +108,7 @@ def doc_types(c: AppContext = Depends(ctx), _: CurrentUser = Depends(current_use
 def _matches(doc: dict, text: str, terms: list[str]) -> bool:
     m = doc["meta"]
     hay = " ".join(str(x or "") for x in (
-        m.get("title"), m.get("doc_type"), m.get("notes"), m.get("amount"), doc["owner"]["name"],
+        m.get("title"), m.get("merchant"), m.get("doc_type"), m.get("notes"), m.get("amount"), doc["owner"]["name"],
         (doc.get("category") or {}).get("name"), " ".join(m.get("tags") or []),
         " ".join(m.get("original_names") or []), text,
     )).lower()
@@ -145,16 +145,21 @@ def merchant_key(value: str | None) -> str:
     return re.sub(r"\s+", " ", value or "").strip().lower()
 
 
+def doc_merchant(meta: dict) -> str:
+    """Händler des Dokuments; ältere Dokumente ohne eigenes Händler-Feld verwenden den Titel."""
+    return meta.get("merchant") or meta.get("title") or ""
+
+
 def _merchants(docs: list[dict]) -> list[dict]:
-    """Händler (= Titel) mit Anzahl und Summe; angezeigt wird die häufigste Schreibweise."""
+    """Händler mit Anzahl und Summe; angezeigt wird die häufigste Schreibweise."""
     agg: dict[str, dict] = {}
     for d in docs:
-        key = merchant_key(d["meta"].get("title"))
+        key = merchant_key(doc_merchant(d["meta"]))
         if not key:
             continue
         m = agg.setdefault(key, {"docs": [], "names": {}})
         m["docs"].append(d)
-        name = re.sub(r"\s+", " ", d["meta"]["title"]).strip()
+        name = re.sub(r"\s+", " ", doc_merchant(d["meta"])).strip()
         m["names"][name] = m["names"].get(name, 0) + 1
     out = [{"name": max(m["names"].items(), key=lambda kv: (kv[1], kv[0]))[0],
             "count": len(m["docs"]), "total": _total(m["docs"])} for m in agg.values()]
@@ -207,7 +212,7 @@ class Filters:
             return False
         if self.owner is not None and doc["owner"]["id"] != self.owner:
             return False
-        if self.merchant and merchant_key(doc["meta"].get("title")) != self.merchant:
+        if self.merchant and merchant_key(doc_merchant(doc["meta"])) != self.merchant:
             return False
         if self.terms and not _matches(doc, _text(row, dek), self.terms):
             return False
@@ -344,7 +349,7 @@ def export_zip(f: Filters = Depends(), c: AppContext = Depends(ctx), user: Curre
     used: set[str] = set()
     rows_csv = io.StringIO()
     w = _SafeCsv(csv.writer(rows_csv, delimiter=";"))
-    w.writerow(["Datei", "Datum", "Titel", "Art", "Kategorie", "Betrag", "Währung", "Schlagwörter", "Sichtbarkeit", "Besitzer", "Notizen"])
+    w.writerow(["Datei", "Datum", "Titel", "Händler", "Art", "Kategorie", "Betrag", "Währung", "Schlagwörter", "Sichtbarkeit", "Besitzer", "Notizen"])
     with c.db.connect() as conn, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
         for row, dek, doc in _filtered(c, user, conn, f):
             name = _export_name(doc)
@@ -354,7 +359,7 @@ def export_zip(f: Filters = Depends(), c: AppContext = Depends(ctx), user: Curre
             used.add(fn.lower())
             z.writestr(fn, _doc_pdf(c, conn, row, dek, doc))
             m = doc["meta"]
-            w.writerow([fn, doc_day(doc), m.get("title") or "", m.get("doc_type") or "",
+            w.writerow([fn, doc_day(doc), m.get("title") or "", doc_merchant(m), m.get("doc_type") or "",
                          (doc.get("category") or {}).get("name") or "",
                          (m.get("amount") or "").replace(".", ","), m.get("currency") or "",
                          ", ".join(m.get("tags") or []), "nur für mich" if doc["visibility"] == "private" else "für alle",
@@ -385,7 +390,7 @@ def overview(owner: int | None = None, merchant: str | None = Query(default=None
     docs = visible if owner is None else by_owner.get(owner, [])
     merchants = _merchants(docs)
     if merchant_key(merchant):
-        docs = [d for d in docs if merchant_key(d["meta"].get("title")) == merchant_key(merchant)]
+        docs = [d for d in docs if merchant_key(doc_merchant(d["meta"])) == merchant_key(merchant)]
     years: dict[int, dict[int, list]] = {}
     by_cat: dict = {}
     by_type: dict = {}
@@ -477,7 +482,7 @@ def trends(year: int | None = Query(default=None, ge=1900, le=2200), owner: int 
         return out
 
     months = bucket(lambda d: int(doc_day(d)[5:7]))
-    merchants = bucket(lambda d: (d["meta"].get("title") or d["meta"].get("doc_type") or "Ohne Titel").strip())
+    merchants = bucket(lambda d: (doc_merchant(d["meta"]) or d["meta"].get("doc_type") or "Ohne Titel").strip())
     by_cat = bucket(lambda d: (d.get("category") or {}).get("id"))
     fmt = lambda v: f"{v:.2f}"  # noqa: E731
     top = sorted(merchants.items(), key=lambda kv: (-kv[1][0], -kv[1][1], kv[0].lower()))
@@ -595,7 +600,8 @@ def _create_doc(c: AppContext, user: CurrentUser, raw: list, visibility: str, fi
             doc_type = dt.key_for(conn, doc_type)
     meta = _clean_meta({"title": fields.get("title", ""), "doc_type": doc_type, "doc_date": fields.get("doc_date", ""),
                         "notes": notes, "category_id": category_id or None,
-                        "tags": fields.get("tags", "").split(",")})
+                        "tags": fields.get("tags", "").split(",")}
+                       | ({"merchant": fields["merchant"]} if "merchant" in fields else {}))
     wrap_key = c.family_key if visibility == "shared" else user.key
     doc_id, dek = store_document(c, user.id, visibility, wrap_key, pages, meta,
                                  auto_type=not doc_type.strip(), auto_category=not category_id.strip())
@@ -717,6 +723,8 @@ def store_document(c: AppContext, owner_id: int, visibility: str, wrap_key: byte
 def _clean_meta(m: dict) -> dict:
     out = {
         "title": (m.get("title") or "").strip()[:200],
+        # ohne eigenes Händler-Feld (ältere Dokumente) gilt wie bisher der Titel als Händler
+        "merchant": ((m["merchant"] if "merchant" in m else m.get("title")) or "").strip()[:200],
         "doc_type": (m.get("doc_type") or "Sonstiges").strip()[:60] or "Sonstiges",
         "notes": (m.get("notes") or "").strip()[:5000],
         "doc_date": None,
@@ -820,6 +828,7 @@ def export_pdf(doc_id: str, download: bool = False, c: AppContext = Depends(ctx)
 
 class UpdateDoc(BaseModel):
     title: str | None = Field(default=None, max_length=200)
+    merchant: str | None = Field(default=None, max_length=200)
     doc_type: str | None = Field(default=None, max_length=60)
     doc_date: str | None = None
     notes: str | None = Field(default=None, max_length=5000)

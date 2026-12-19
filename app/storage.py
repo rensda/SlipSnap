@@ -166,7 +166,9 @@ def normalize_upload(data: bytes, mime: str) -> tuple[bytes, str, bytes | None]:
     if img.mode not in ("RGB", "L"):
         img = img.convert("RGB")
     try:
-        img = tidy.tidy(img)  # Bonfoto begradigen und zuschneiden, wenn eindeutig erkennbar
+        from .ocr import text_boxes
+
+        img = tidy.tidy(img, detect=text_boxes)  # Bonfoto begradigen und zuschneiden, ohne Text abzuschneiden
     except Exception:  # noqa: BLE001 – im Zweifel das Foto unverändert lassen
         log.exception("Begradigen fehlgeschlagen")
     if max(img.size) > STORE_MAX_SIDE:
