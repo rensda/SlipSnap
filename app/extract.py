@@ -40,7 +40,7 @@ TOTAL_WORDS = re.compile(
     re.I,
 )
 PAYMENT_WORDS = re.compile(r"(bankomat|kreditkarte|maestro|visa|mastercard|debitkarte|kartenzahlung|ec-karte|girocard)", re.I)
-AMOUNT = re.compile(r"(?<![\d.,])(\d{1,3}(?:[.\s]\d{3})*|\d+)[,.](\d{2})(?!\d)")
+AMOUNT = re.compile(r"(?<![\d.,])(\d{1,3}(?:[.\s]\d{3})*|\d+)[,.](\d{2})(?![.,]?\d)")  # nicht in Datumsangaben wie 14.11.2026
 DATE_NUM = re.compile(r"(?<!\d)(\d{1,2})[./-](\d{1,2})[./-](\d{4}|\d{2})(?!\d)")
 DATE_ISO = re.compile(r"(?<!\d)(20\d{2})-(\d{2})-(\d{2})(?!\d)")
 DATE_TEXT = re.compile(r"(?<!\d)(\d{1,2})\.?\s+([A-Za-zäÄöÖüÜ]{3,9})\.?\s+(\d{4})", re.I)
@@ -55,7 +55,7 @@ def _to_decimal(whole: str, cents: str) -> Decimal | None:
 
 # Wird erhöht, wenn sich die Felderkennung verbessert: gespeicherte Dokumente werden dann aus ihrem
 # schon erkannten Text neu ausgewertet (vom Benutzer geänderte Felder bleiben).
-VERSION = 2
+VERSION = 3
 
 # Manche PDFs (z. B. Salzburg AG) setzen Ziffern einzeln: „120 , 00“ statt „120,00“
 SPACED_AMOUNT = re.compile(r"(?<=\d) +([,.]) +(?=\d{2}(?!\d))")
@@ -65,12 +65,38 @@ def tidy_numbers(text: str) -> str:
     return SPACED_AMOUNT.sub(r"\1", text)
 
 
+# Summenbegriffe, die die Texterkennung bei fetter Bonschrift um einen Buchstaben verfehlt („5 besant 84,00“)
+FUZZY_TOTALS = ("gesamt", "summe")
+
+
+# Typische Verwechslungen der Texterkennung bei Bonschrift
+CONFUSED = {frozenset(p) for p in ("bg", "nm", "ft", "ce", "il", "ao", "sa")}
+
+
+def _one_off(a: str, b: str) -> bool:
+    """Ein Zeichen ersetzt, eingefügt oder entfernt – oder höchstens zwei typische Verwechslungen."""
+    if a == b or abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        diff = [frozenset((x, y)) for x, y in zip(a, b) if x != y]
+        return len(diff) == 1 or (len(diff) == 2 and all(d in CONFUSED for d in diff))
+    short, long_ = sorted((a, b), key=len)
+    return any(long_[:i] + long_[i + 1:] == short for i in range(len(long_)))
+
+
+def _fix_total_words(line: str) -> str:
+    if TOTAL_WORDS.search(line) or not AMOUNT.search(line):
+        return line
+    return re.sub(r"(?<![A-Za-zÄÖÜäöüß])[A-Za-zÄÖÜäöü]{4,7}(?![A-Za-zÄÖÜäöüß])", lambda m: next(
+        (w for w in FUZZY_TOTALS if _one_off(m.group().lower(), w)), m.group()), line)
+
+
 def find_amount(text: str) -> Decimal | None:
-    lines = [l for l in tidy_numbers(text).splitlines() if l.strip()]
+    lines = [_fix_total_words(l) for l in tidy_numbers(text).splitlines() if l.strip()]
     candidates: list[tuple[int, Decimal]] = []
     for i, line in enumerate(lines):
         amounts = [a for a in (_to_decimal(*m.groups()) for m in AMOUNT.finditer(line)) if a is not None]
-        if not amounts and TOTAL_WORDS.search(line) and i + 1 < len(lines):
+        if not amounts and (TOTAL_WORDS.search(line) or PAYMENT_WORDS.search(line)) and i + 1 < len(lines):
             # OCR trennt Begriff und Betrag manchmal in zwei Zeilen
             nxt = lines[i + 1]
             if not re.search(r"[A-Za-zÄÖÜäöü]{4,}", AMOUNT.sub("", nxt)) or re.search(r"€|eur", nxt, re.I):
@@ -189,6 +215,19 @@ def domain_merchant(text: str) -> str | None:
     return " ".join(LEGAL.get(w, w.upper() if len(w) <= 3 else w.capitalize()) for w in best.split("-") if w)
 
 
+# Mindestens ein Wort aus drei Buchstaben – Reste wie „oo ar“ aus Schatten oder Knicken sind kein Name
+WORD = re.compile(r"[A-Za-zÄÖÜäöüß]{3}")
+LEGAL_FORM = re.compile(r"\b(KG|GmbH|GesmbH|Ges\.m\.b\.H\.|AG|OG|e\.U\.|SE|OHG|UG)\b\.?$")
+# Texterkennung liest die Rechtsform am Zeilenende oft falsch („JakoB K6“, „JakoB Kb“)
+LEGAL_MISREAD = re.compile(r"(?<=[A-Za-zäöüß] )K[6b]$")
+
+
+def _strip_noise(line: str) -> str:
+    """Rahmen- und Störzeichen am Zeilenrand entfernen („| JakoB KG ©“ → „JakoB KG“)."""
+    line = re.sub(r"^[^\wÄÖÜäöü]+|[^\wÄÖÜäöü)]+$", "", line.strip())
+    return re.sub(r"(?:\s+\S)+$", "", line)  # einzelne Zeichen am Ende („JakoB KG 5“)
+
+
 def find_merchant(text: str) -> str | None:
     head = [l for l in text.splitlines() if l.strip()][:8]  # Händler steht oben
     found = known_merchant(head[:4])
@@ -206,14 +245,21 @@ def find_merchant(text: str) -> str | None:
     from_domain = domain_merchant(text)
     if from_domain:
         return from_domain
-    for line in head:
-        clean = line.strip(" *-_=|.:")
+    for i, line in enumerate(head):
+        clean = _strip_noise(line)
         letters = sum(ch.isalpha() for ch in clean)
         if re.fullmatch(r"(eur|euro|chf|usd|€)\s*", clean, re.I):
             continue  # Spaltenkopf der Beträge
         if letters >= 3 and letters / max(len(clean), 1) > 0.6 and not ADDRESS.search(clean) and not re.search(
             r"rechnung|beleg|kassa|bon|datum|tel|www|http|uid|filiale", clean, re.I
-        ) and not SENTENCE.search(clean):
+        ) and not SENTENCE.search(clean) and WORD.search(clean):
+            if letters <= 4:
+                # kurz wie ein gelesenes Logo („JKB“): steht darunter der Firmenname mit Rechtsform, den nehmen
+                firm = next((c for c in map(_strip_noise, head[i + 1:i + 3])
+                             if LEGAL_FORM.search(LEGAL_MISREAD.sub("KG", c))), None)
+                if firm:
+                    clean = firm
+            clean = LEGAL_MISREAD.sub("KG", clean)
             return clean[:60].title() if clean.isupper() else clean[:60]
     return None
 
@@ -347,6 +393,7 @@ def find_items(text: str) -> list[dict]:
 
 
 def extract(text: str) -> dict:
+    text = "\n".join(_fix_total_words(l) for l in text.splitlines())
     amount = find_amount(text)
     dt = find_date(text)
     doc_type = guess_type(text)

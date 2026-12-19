@@ -39,6 +39,9 @@ const ICONS = {
   pencil: '<path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M14 6l4 4"/>',
   star: '<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/>',
   undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
+  sparkle: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z"/>',
+  up: '<path d="M6 15l6-6 6 6"/>',
+  down: '<path d="M6 9l6 6 6-6"/>',
 };
 function icon(name, cls = "") {
   return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ""}</svg>`;
@@ -344,6 +347,7 @@ async function route() {
   if (hash === "/teilen") return viewShareSetup();
   if (hash === "/email-import" && state.user.is_admin) return viewMailAccounts();
   if (hash.startsWith("/email-import/") && state.user.is_admin) return viewMailImport(hash.split("/")[2]);
+  if (hash === "/ki-erkennung" && state.user.is_admin) return viewAiSettings();
   if (hash === "/virenscan") return viewVirusScan();
   if (hash.split("?")[0] === "/backup" && state.user.is_admin) return viewBackup(new URLSearchParams(hash.split("?")[1] || ""));
   app.innerHTML = ""; location.hash = "#/";
@@ -428,7 +432,7 @@ function thumbHtml(d) {
 // Händler-Symbol: Initialen in der Kategoriefarbe (ohne Kategorie: feste Farbe je Händler)
 const MONO_COLORS = ["#FF9500", "#007AFF", "#34C759", "#AF52DE", "#FF2D55", "#5856D6", "#00C7BE", "#FF3B30", "#A2845E"];
 function leadHtml(d) {
-  const t = (d.meta.title || "").trim();
+  const t = (d.meta.merchant || d.meta.title || "").trim();
   if (!t) return thumbHtml(d);
   const words = t.replace(/[^\p{L}\p{N} ]/gu, " ").split(/\s+/).filter(Boolean);
   const ini = (words.length > 1 ? words[0][0] + words[1][0] : (words[0] || t).slice(0, 1)).toUpperCase();
@@ -1011,6 +1015,7 @@ async function viewDoc(id) {
     </div>
     <div class="group">
       <div class="cell"><label for="t">Titel</label><input id="t" value="${esc(d.meta.title)}" placeholder="${esc(d.meta.doc_type)}"></div>${sugg.title || ""}
+      <div class="cell"><label for="mer">Händler</label><input id="mer" value="${esc(d.meta.merchant ?? d.meta.title ?? "")}" placeholder="z. B. BILLA"></div>${sugg.merchant || ""}
       <div class="cell"><label for="dt">Datum</label><input id="dt" type="date" value="${esc(d.meta.doc_date || "")}"></div>${sugg.doc_date || ""}
       <div class="cell"><label for="am">Betrag</label><input id="am" inputmode="decimal" placeholder="0,00" value="${esc(d.meta.amount ? String(d.meta.amount).replace(".", ",") : "")}"><span class="value">€</span></div>${sugg.amount || ""}
       <div class="cell"><label for="ty">Art</label><select id="ty">${typeOptions(types, d.meta.doc_type)}</select></div>${sugg.doc_type || ""}
@@ -1028,7 +1033,8 @@ async function viewDoc(id) {
       ${d.ocr_status === "pending" ? '<div class="cell sub"><span class="spinner dark"></span> Text wird erkannt…</div>'
         : d.ocr_status === "failed" ? '<div class="cell sub warn">Texterkennung fehlgeschlagen</div>'
         : d.text && d.text.trim() ? `<details class="cell stack"><summary>Erkannter Text <span class="sub">· ${esc(d.text.trim().split("\n").length)} Zeilen</span></summary><pre class="ocr">${esc(d.text.trim())}</pre></details>`
-        : '<div class="cell sub">Kein Text gefunden</div>'}</div>
+        : '<div class="cell sub">Kein Text gefunden</div>'}
+      ${d.meta.ai ? `<div class="cell sub">KI: ${esc(d.meta.ai.provider)} · ${esc(d.meta.ai.model)}</div>` : ""}</div>
     <div class="footer-note">Erfasst am ${esc(fmtDate(d.created_at))}${d.meta.original_names && d.meta.original_names[0] ? ` · ${esc(d.meta.original_names.join(", "))}` : ""}</div></div></div></main>`);
   let vis = d.visibility;
   $$("#vis button").forEach((b) => {
@@ -1036,7 +1042,7 @@ async function viewDoc(id) {
     b.onclick = () => { vis = b.dataset.v; $$("#vis button").forEach((x) => x.classList.toggle("on", x === b)); };
   });
   $("#save").onclick = (e) => busy(e.currentTarget, async () => {
-    const body = { title: $("#t").value, doc_type: $("#ty").value, doc_date: $("#dt").value || null, notes: $("#n").value, amount: $("#am").value.trim() || null,
+    const body = { title: $("#t").value, merchant: $("#mer").value, doc_type: $("#ty").value, doc_date: $("#dt").value || null, notes: $("#n").value, amount: $("#am").value.trim() || null,
       category_id: $("#ca").value ? Number($("#ca").value) : null, tags: $("#tg").value.split(",").map((t) => t.trim()).filter(Boolean) };
     if (d.is_owner) body.visibility = vis;
     await api(`/api/docs/${id}`, { method: "PATCH", json: body });
@@ -1048,6 +1054,7 @@ async function viewDoc(id) {
   $$("[data-apply]").forEach((b) => (b.onclick = () => {
     const [field, value] = [b.dataset.apply, b.dataset.value];
     if (field === "title") $("#t").value = value;
+    if (field === "merchant") $("#mer").value = value;
     if (field === "doc_date") $("#dt").value = value;
     if (field === "amount") $("#am").value = value.replace(".", ",");
     if (field === "doc_type") $("#ty").value = value;
@@ -1109,7 +1116,7 @@ function suggestionChips(d) {
   const out = {};
   if (!ex) return out;
   [
-    ["title", ex.merchant, d.meta.title, ex.merchant],
+    ["merchant", ex.merchant, d.meta.merchant ?? d.meta.title, ex.merchant],
     ["doc_date", ex.date, d.meta.doc_date, fmtDate(ex.date)],
     ["amount", ex.amount, d.meta.amount, fmtAmount(ex.amount, ex.currency)],
     ["doc_type", ex.doc_type, d.meta.doc_type, ex.doc_type],
@@ -1263,6 +1270,7 @@ function viewSettings() {
       <a class="cell indent" href="#/benutzer"><span class="badge-ico bg-orange">${icon("people")}</span><span class="grow">Benutzer</span>${icon("chev", "chev")}</a>
       <a class="cell indent" href="#/backup"><span class="badge-ico bg-blue">${icon("cloud")}</span><span class="grow">Backup</span>${icon("chev", "chev")}</a>
       <a class="cell indent" href="#/email-import"><span class="badge-ico bg-indigo">${icon("mail")}</span><span class="grow">E-Mail-Import</span>${icon("chev", "chev")}</a>
+      <a class="cell indent" href="#/ki-erkennung"><span class="badge-ico bg-orange">${icon("sparkle")}</span><span class="grow">KI-Erkennung</span>${icon("chev", "chev")}</a>
       <a class="cell indent" href="#/virenscan"><span class="badge-ico bg-green">${icon("shield")}</span><span class="grow">Virenscan</span>${icon("chev", "chev")}</a>
       <a class="cell indent" href="#/protokoll"><span class="badge-ico bg-gray">${icon("list")}</span><span class="grow">Protokoll</span>${icon("chev", "chev")}</a></div>` : ""}
     <div class="section-title"></div><div class="group"><button class="cell destructive" id="lo">Abmelden</button></div>
@@ -1362,6 +1370,61 @@ async function viewMailImport(id) {
   if (del) del.onclick = () => openSheet(`<main><p></p><div class="group"><div class="cell sub">Das Postfach wird nicht mehr abgerufen. Übernommene Dokumente bleiben.</div>
       <button class="cell destructive" id="go">Postfach entfernen</button></div><p></p><div class="group"><button class="cell action" data-close>Abbrechen</button></div></main>`,
     (el, close) => { $("#go", el).onclick = async () => { try { await api(`/api/mail-import/accounts/${encodeURIComponent(id)}`, { method: "DELETE" }); close(); location.hash = "#/email-import"; } catch (e) { toast(e.message); } }; });
+}
+
+// ---------------------------------------------------------------- KI-Erkennung (Admin)
+async function viewAiSettings(results = null) {
+  setTabs("settings");
+  const cfg = await api("/api/ai-settings");
+  const sw = (id, label, on) => `<div class="cell"><span class="grow">${label}</span><label class="switch"><input type="checkbox" id="${id}" ${on ? "checked" : ""}><span></span></label></div>`;
+  const provs = cfg.providers;
+  const prov = (p, i) => `<div class="section-title">${esc(p.name)}</div><div class="group" data-pid="${esc(p.id)}">
+      <div class="cell"><span class="grow">Verwenden</span><label class="switch"><input type="checkbox" class="pen" ${p.enabled ? "checked" : ""}><span></span></label></div>
+      <div class="cell"><label>Adresse</label><input class="purl" autocapitalize="none" placeholder="https://…/v1" value="${esc(p.base_url)}" ${p.id === "custom" ? "" : "readonly"}></div>
+      <div class="cell"><label>Modelle</label><input class="pmod" autocapitalize="none" autocomplete="off" placeholder="Modell-ID, weitere durch Komma" value="${esc(p.models.join(", "))}"></div>
+      <div class="cell"><label>API-Schlüssel</label><input class="pkey" type="password" autocomplete="new-password" placeholder="${p.has_key ? "gespeichert" : p.needs_key ? "nötig" : "nicht nötig"}"></div>
+      ${p.has_key ? '<div class="cell"><span class="grow">Gespeicherten Schlüssel löschen</span><label class="switch"><input type="checkbox" class="pclr"><span></span></label></div>' : ""}
+      ${p.last ? `<div class="cell sub ${p.last.error ? "warn" : ""}">Zuletzt (${esc(p.last.model)}): ${esc(p.last.error || "erfolgreich")} · ${esc(fmtDate(p.last.at))}</div>` : ""}
+      <div class="cell"><span class="grow sub">Reihenfolge</span>
+        <button class="navbtn pup" ${i === 0 ? "disabled" : ""} aria-label="Nach oben">${icon("up")}</button>
+        <button class="navbtn pdown" ${i === provs.length - 1 ? "disabled" : ""} aria-label="Nach unten">${icon("down")}</button></div></div>
+    <div class="section-foot">${esc(p.note)}</div>`;
+  render(`<div class="navbar"><div class="row"><a class="navbtn" href="#/einstellungen">${icon("back")} Einstellungen</a><div class="title-inline">KI-Erkennung</div><button class="navbtn right" id="save">Sichern</button></div></div><main>
+    <p class="section-foot">Zusätzlich zur lokalen Texterkennung liest ein KI-Modell eines EU-Anbieters Händler, Datum, Betrag, Art und Einzelposten. Gültige KI-Werte haben Vorrang, der QR-Code der Registrierkasse bleibt maßgeblich.</p>
+    <div class="section-title"></div><div class="group">${sw("en", "KI-Erkennung", cfg.enabled)}${sw("pr", "Auch „Nur für mich“-Belege senden", cfg.include_private)}</div>
+    <div class="section-foot">Das Belegbild wird an den gewählten Anbieter gesendet. Lokale Texterkennung läuft immer zusätzlich. „Nur für mich“-Belege werden nur gesendet, wenn das oben eingeschaltet ist. Gesendet werden Fotos und gescannte PDFs (bis 4 Seiten), Text-PDFs nicht.</div>
+    ${provs.map(prov).join("")}
+    <div class="section-foot">Die Anbieter werden der Reihe nach probiert, je Anbieter die Modelle von links nach rechts. Bei Limit (429), Fehler oder Kosten (402) kommt das nächste. Modell-IDs können sich beim Anbieter ändern.</div>
+    <div class="section-title">Test</div><div class="group">
+      ${(results || []).map((r) => `<div class="cell"><div class="grow"><div class="ellipsis">${esc(r.provider)}${r.model ? ` · ${esc(r.model)}` : ""}</div>
+        <div class="sub ${r.ok ? "" : "warn"}">${r.ok ? (r.read_ok ? "Funktioniert, Testbetrag richtig gelesen" : `Antwortet, gelesener Betrag: ${esc(r.amount || "keiner")}`) : esc(r.error)}</div></div><span class="value">${r.ms ? `${(r.ms / 1000).toFixed(1)} s` : ""}</span></div>`).join("")}
+      <button class="cell action" id="test">Verbindung testen</button></div>
+    <div class="section-foot">Sichert die Einstellungen und schickt ein kleines Testbild („TESTBON 12,34 EUR“) an jedes Modell der eingeschalteten Anbieter.</div></main>`);
+  const order = provs.map((p) => p.id);
+  const body = () => ({ enabled: $("#en").checked, include_private: $("#pr").checked,
+    providers: order.map((pid) => {
+      const g = $(`[data-pid="${pid}"]`); const clr = $(".pclr", g);
+      return { id: pid, enabled: $(".pen", g).checked, base_url: $(".purl", g).value.trim(),
+        models: $(".pmod", g).value.split(",").map((m) => m.trim()).filter(Boolean),
+        api_key: $(".pkey", g).value || null, clear_key: !!(clr && clr.checked) };
+    }) });
+  const save = () => api("/api/ai-settings", { method: "PUT", json: body() });
+  $$("[data-pid]").forEach((g) => {
+    const move = (btn, delta) => busy(btn, async () => {
+      const b = body(); const i = b.providers.findIndex((p) => p.id === g.dataset.pid);
+      const [p] = b.providers.splice(i, 1); b.providers.splice(i + delta, 0, p);
+      await api("/api/ai-settings", { method: "PUT", json: b }); viewAiSettings(results);
+    });
+    $(".pup", g).onclick = (e) => move(e.currentTarget, -1);
+    $(".pdown", g).onclick = (e) => move(e.currentTarget, 1);
+  });
+  $("#save").onclick = (e) => busy(e.currentTarget, async () => { await save(); toast("Gesichert"); viewAiSettings(results); });
+  $("#test").onclick = (e) => busy(e.currentTarget, async () => {
+    await save();
+    const r = await api("/api/ai-settings/test", { method: "POST" });
+    if (!r.results.length) toast("Kein Anbieter eingeschaltet");
+    viewAiSettings(r.results);
+  });
 }
 
 // ---------------------------------------------------------------- Virenscan
