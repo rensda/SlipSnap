@@ -12,7 +12,7 @@ import logging
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 
-from . import ai_vision, crypto, extract, ocr, rksv
+from . import ai_vision, crypto, extract, ocr, rksv, storage
 
 log = logging.getLogger("slipsnap.ocr")
 
@@ -41,11 +41,12 @@ class OcrWorker:
         self._queued: dict[str, Future] = {}
         self.ai_transport = None  # für Tests: httpx-Transport der KI-Erkennung
 
-    def enqueue(self, doc_id: str, dek: bytes) -> None:
+    def enqueue(self, doc_id: str, dek: bytes, turn: bool = False) -> None:
+        """turn: quer oder kopfstehend gespeicherte Bilder vor der Erkennung aufrecht drehen."""
         with self._lock:
             if doc_id in self._queued:
                 return
-            self._queued[doc_id] = self._pool.submit(self._run, doc_id, dek)
+            self._queued[doc_id] = self._pool.submit(self._run, doc_id, dek, turn)
 
     def wait(self, timeout: float | None = None) -> None:
         """Für Tests: auf alle laufenden Aufträge warten."""
@@ -59,10 +60,10 @@ class OcrWorker:
             row = conn.execute("SELECT file_gen FROM documents WHERE id=?", (doc_id,)).fetchone()
         return row["file_gen"] if row else None
 
-    def _run(self, doc_id: str, dek: bytes) -> None:
+    def _run(self, doc_id: str, dek: bytes, turn: bool = False) -> None:
         gen = self._file_gen(doc_id)
         try:
-            self._process(doc_id, dek)
+            self._process(doc_id, dek, turn)
         except Exception:
             if gen is not None and self._file_gen(doc_id) != gen:
                 # Während der Erkennung neu verschlüsselt (Wechsel auf „nur für mich“): der alte
@@ -76,7 +77,7 @@ class OcrWorker:
             with self._lock:
                 self._queued.pop(doc_id, None)
 
-    def _process(self, doc_id: str, dek: bytes) -> None:
+    def _process(self, doc_id: str, dek: bytes, turn: bool = False) -> None:
         c = self.ctx
         with c.db.connect() as conn:
             doc = conn.execute("SELECT file_gen, visibility FROM documents WHERE id=?", (doc_id,)).fetchone()
@@ -87,6 +88,8 @@ class OcrWorker:
             return
         gen = doc["file_gen"]
         contents = [(p["mime"], c.files.read_page(doc_id, p["page_no"], dek, gen=gen)) for p in pages]
+        if turn:
+            contents = [self._turn(doc_id, dek, gen, p["page_no"], mime, data) for p, (mime, data) in zip(pages, contents)]
 
         # Vorschaubilder für PDFs nachreichen
         for p, (mime, data) in zip(pages, contents):
@@ -118,6 +121,30 @@ class OcrWorker:
         receipt = rksv.scan(contents)
 
         self._apply(doc_id, dek, text, found, receipt, ai_meta)
+
+    def _turn(self, doc_id: str, dek: bytes, gen: int, page_no: int, mime: str, data: bytes) -> tuple[str, bytes]:
+        """Seite aufrecht drehen und neu speichern, wenn sie quer oder kopfstehend liegt."""
+        if mime == "application/pdf":
+            return mime, data
+        try:
+            turned = storage.turn_upright(data)
+        except Exception:  # noqa: BLE001 – im Zweifel das Bild unverändert lassen
+            log.exception("Drehen von %s/%s fehlgeschlagen", doc_id, page_no)
+            return mime, data
+        if turned is None:
+            return mime, data
+        content, thumb = turned
+        with self.ctx.db.transaction() as conn:
+            now = conn.execute("SELECT file_gen FROM documents WHERE id=?", (doc_id,)).fetchone()
+            if now is None or now["file_gen"] != gen:
+                return mime, data  # inzwischen umgeschlüsselt oder gelöscht: nichts überschreiben
+            self.ctx.files.write_page(doc_id, page_no, dek, content, thumb, gen)
+            conn.execute("UPDATE document_pages SET mime='image/jpeg', has_thumb=1 WHERE document_id=? AND page_no=?",
+                         (doc_id, page_no))
+            # neue Bild-Adresse für den Browser-Zwischenspeicher (Seiten werden eine Stunde gehalten)
+            conn.execute("UPDATE documents SET updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?", (doc_id,))
+        log.info("Seite %s/%s aufrecht gedreht", doc_id, page_no)
+        return "image/jpeg", content
 
     def _ai(self, doc_id: str, visibility: str, contents: list[tuple[str, bytes]]) -> dict | None:
         """Optionale KI-Erkennung. Fehler dürfen die Texterkennung nie scheitern lassen."""

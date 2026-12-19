@@ -180,6 +180,10 @@ def normalize_upload(data: bytes, mime: str) -> tuple[bytes, str, bytes | None]:
         log.exception("Begradigen fehlgeschlagen")
     if max(img.size) > STORE_MAX_SIDE:
         img.thumbnail((STORE_MAX_SIDE, STORE_MAX_SIDE), Image.LANCZOS)
+    return _store(img)
+
+
+def _store(img: Image.Image) -> tuple[bytes, str, bytes]:
     out = io.BytesIO()
     img.save(out, "JPEG", quality=STORE_QUALITY, optimize=True)
     thumb = img.copy()
@@ -187,6 +191,20 @@ def normalize_upload(data: bytes, mime: str) -> tuple[bytes, str, bytes | None]:
     tout = io.BytesIO()
     thumb.save(tout, "JPEG", quality=80)
     return out.getvalue(), "image/jpeg", tout.getvalue()
+
+
+def turn_upright(data: bytes) -> tuple[bytes, bytes] | None:
+    """Gespeichertes Belegbild aufrecht drehen, wenn es quer oder kopfstehend liegt (für Belege,
+    die vor der automatischen Lage-Erkennung gespeichert wurden). (Bild, Vorschaubild) oder None,
+    wenn nichts zu drehen ist."""
+    from .ocr import orientation
+
+    img = open_image(data)
+    angle = orientation(img)
+    if not angle:
+        return None
+    content, _, thumb = _store(img.rotate(angle, expand=True))
+    return content, thumb
 
 
 class FileStore:

@@ -425,7 +425,7 @@ function docDate(d) { return d.meta.doc_date || d.created_at.slice(0, 10); }
 
 function thumbHtml(d) {
   const p = d.pages[0];
-  if (p && p.has_thumb) return `<img class="thumb" loading="lazy" alt="" src="/api/docs/${d.id}/pages/1?thumb=true">`;
+  if (p && p.has_thumb) return `<img class="thumb" loading="lazy" alt="" src="/api/docs/${d.id}/pages/1?thumb=true&v=${encodeURIComponent(d.updated_at || "")}">`;
   return `<span class="thumb">${icon(p && p.mime === "application/pdf" ? "pdf" : "doc")}</span>`;
 }
 
@@ -1119,7 +1119,8 @@ async function viewDoc(id) {
         pages[i].insertAdjacentHTML("beforeend", `<a class="linkbtn" href="/api/docs/${esc(id)}/pages/${p.page_no}" data-file="print">PDF öffnen${count > 30 ? ` (${count} Seiten)` : ""}</a>`);
         return;
       }
-      const res = await fetch(`/api/docs/${id}/pages/${p.page_no}`, { credentials: "same-origin" });
+      // v: nach dem Drehen („Text neu“) nicht das zwischengespeicherte alte Bild zeigen
+      const res = await fetch(`/api/docs/${id}/pages/${p.page_no}?v=${encodeURIComponent(d.updated_at || "")}`, { credentials: "same-origin" });
       if (!res.ok) throw new Error();
       const url = URL.createObjectURL(await res.blob());
       blobUrls.push(url);
