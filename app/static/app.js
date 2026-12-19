@@ -429,6 +429,21 @@ function thumbHtml(d) {
   return `<span class="thumb">${icon(p && p.mime === "application/pdf" ? "pdf" : "doc")}</span>`;
 }
 
+// Herkunft: kleines Abzeichen am Händler-Symbol (wie kam das Dokument ins System?)
+const ORIGINS = {
+  mail: { label: "per E-Mail", html: '<b>@</b>' },
+  camera: { label: "mit der Kamera", icon: "camera" },
+  photo: { label: "als Bild hochgeladen", icon: "photo" },
+  pdf: { label: "als PDF hochgeladen", html: "<b>PDF</b>" },
+  share: { label: "über Teilen", icon: "share" },
+};
+function originBadge(d) {
+  const o = ORIGINS[d.origin];
+  if (!o) return "";
+  return `<span class="origin o-${d.origin}" title="Erfasst ${o.label}" aria-label="Erfasst ${o.label}">${o.html || icon(o.icon)}</span>`;
+}
+function leadWithOrigin(d) { return `<span class="lead">${leadHtml(d)}${originBadge(d)}</span>`; }
+
 // Händler-Symbol: Initialen in der Kategoriefarbe (ohne Kategorie: feste Farbe je Händler)
 const MONO_COLORS = ["#FF9500", "#007AFF", "#34C759", "#AF52DE", "#FF2D55", "#5856D6", "#00C7BE", "#FF3B30", "#A2845E"];
 function leadHtml(d) {
@@ -594,7 +609,7 @@ function drawList() {
     <div class="swipe" data-id="${d.id}" data-vis="${d.visibility}" data-own="${d.is_owner ? 1 : 0}" data-del="${d.is_owner || state.user.is_admin ? 1 : 0}">
     ${d.is_owner ? `<div class="sw-bg sw-l"><button data-act="vis" class="${d.visibility === "private" ? "bg-indigo" : "bg-gray"}">${icon(d.visibility === "private" ? "people" : "lock")}<span>${d.visibility === "private" ? "Für alle" : "Nur für mich"}</span></button></div>` : ""}
     <div class="sw-bg sw-r"><button data-act="share" class="bg-blue">${icon("share")}<span>Teilen</span></button>${d.is_owner || state.user.is_admin ? `<button data-act="del" class="bg-red">${icon("trash")}<span>Löschen</span></button>` : ""}</div>
-    <a class="cell doc-cell indent" href="#/dokument/${d.id}">${leadHtml(d)}
+    <a class="cell doc-cell indent" href="#/dokument/${d.id}">${leadWithOrigin(d)}
       <div class="grow"><div class="row-between"><span class="title ellipsis">${esc(docTitle(d))}</span><span class="amount">${fmtAmount(d.meta.amount, d.meta.currency)}</span></div>
       <div class="meta">${d.visibility === "private" ? icon("lock") : icon("people")}<span>${esc(fmtDate(docDate(d)))}</span>
       ${d.category ? `${dot(d.category.color)}<span class="ellipsis">${esc(d.category.name)}</span>` : ""}
@@ -1035,7 +1050,7 @@ async function viewDoc(id) {
         : d.text && d.text.trim() ? `<details class="cell stack"><summary>Erkannter Text <span class="sub">· ${esc(d.text.trim().split("\n").length)} Zeilen</span></summary><pre class="ocr">${esc(d.text.trim())}</pre></details>`
         : '<div class="cell sub">Kein Text gefunden</div>'}
       ${d.meta.ai ? `<div class="cell sub">KI: ${esc(d.meta.ai.provider)} · ${esc(d.meta.ai.model)}</div>` : ""}</div>
-    <div class="footer-note">Erfasst am ${esc(fmtDate(d.created_at))}${d.meta.original_names && d.meta.original_names[0] ? ` · ${esc(d.meta.original_names.join(", "))}` : ""}</div></div></div></main>`);
+    <div class="footer-note">Erfasst am ${esc(fmtDate(d.created_at))}${ORIGINS[d.origin] ? ` ${ORIGINS[d.origin].label}` : ""}${d.meta.original_names && d.meta.original_names[0] ? ` · ${esc(d.meta.original_names.join(", "))}` : ""}</div></div></div></main>`);
   let vis = d.visibility;
   $$("#vis button").forEach((b) => {
     b.classList.toggle("on", b.dataset.v === vis);
@@ -1190,7 +1205,7 @@ async function loadShared() {
       for (const req of await cache.keys()) {
         const res = await cache.match(req);
         const blob = await res.blob();
-        state.capture.push(new File([blob], decodeURIComponent(res.headers.get("X-Name") || "datei"), { type: blob.type }));
+        state.capture.push(withOrigin(new File([blob], decodeURIComponent(res.headers.get("X-Name") || "datei"), { type: blob.type }), "share"));
       }
       await caches.delete("slipsnap-share");
     }
@@ -1228,14 +1243,15 @@ async function viewCapture() {
   $$("#vis button").forEach((b) => (b.onclick = () => { vis = b.dataset.v; $$("#vis button").forEach((x) => x.classList.toggle("on", x === b)); visHint(); }));
   $("#cam").onclick = () => $("#camIn").click();
   $("#pick").onclick = () => $("#pickIn").click();
-  const add = (e) => { for (const f of e.target.files) state.capture.push(f); e.target.value = ""; drawCapture(); };
-  $("#camIn").onchange = add;
-  $("#pickIn").onchange = add;
+  const add = (from) => (e) => { for (const f of e.target.files) state.capture.push(withOrigin(f, from)); e.target.value = ""; drawCapture(); };
+  $("#camIn").onchange = add("camera");
+  $("#pickIn").onchange = add("pick");
   drawCapture();
   $("#save").onclick = (e) => busy(e.currentTarget, async () => {
     const fd = new FormData();
     state.capture.forEach((f) => fd.append("files", f, f.name || "foto.jpg"));
     fd.append("visibility", vis);
+    fd.append("origin", captureOrigin(state.capture[0]));
     fd.append("doc_type", $("#ty").value);
     fd.append("title", $("#t").value);
     fd.append("doc_date", $("#dt").value);
@@ -1250,6 +1266,14 @@ async function viewCapture() {
     if (d.duplicates && d.duplicates.length) { haptic(); toast("Gesichert – diesen Beleg gibt es vermutlich schon"); } else hud("Gesichert");
     location.hash = `#/dokument/${d.id}`;
   });
+}
+
+// Herkunft je Datei merken; fürs Dokument zählt die erste Seite
+function withOrigin(f, from) { f.slipOrigin = from; return f; }
+function captureOrigin(f) {
+  if (!f) return "";
+  if (f.slipOrigin === "camera" || f.slipOrigin === "share") return f.slipOrigin;
+  return f.type === "application/pdf" ? "pdf" : "photo";
 }
 
 function drawCapture() {

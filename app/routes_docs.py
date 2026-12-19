@@ -64,6 +64,29 @@ def _text(row, dek: bytes) -> str:
     return crypto.decrypt(dek, row["ocr_text"], _aad(row["id"], "text")).decode()
 
 
+ORIGINS = ("camera", "photo", "pdf", "share", "mail")
+APP_ORIGINS = ("camera", "photo", "pdf", "share")  # was die App beim Erfassen angeben darf
+
+
+def _origin(row, meta: dict, pages) -> str | None:
+    """Wie das Dokument ins System kam. Ältere Dokumente ohne gespeicherte Herkunft:
+    E-Mail-Import erkennbar an seiner Notiz, sonst PDF am Dateityp; bei Bildern unbekannt."""
+    if "origin" in row.keys() and row["origin"] in ORIGINS:
+        return row["origin"]
+    if (meta.get("notes") or "").startswith("Per E-Mail von "):
+        return "mail"
+    if pages and pages[0]["mime"] == "application/pdf":
+        return "pdf"
+    return None
+
+
+def _app_origin(value: str, pages: list) -> str:
+    """Herkunft beim Erfassen in der App; ohne gültige Angabe aus dem Dateityp der ersten Seite."""
+    if value in APP_ORIGINS:
+        return value
+    return "pdf" if pages and pages[0][0][1] == "application/pdf" else "photo"
+
+
 def _serialize(conn, row, dek: bytes, user: CurrentUser, with_text: bool = False, cats: dict | None = None,
                types: dict | None = None) -> dict:
     meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(row["id"], "meta")))
@@ -94,6 +117,7 @@ def _serialize(conn, row, dek: bytes, user: CurrentUser, with_text: bool = False
         "meta": meta,
         "category": category,
         "ocr_status": row["ocr_status"],
+        "origin": _origin(row, meta, pages),
         **({"text": _text(row, dek)} if with_text else {}),
         "pages": [dict(p) | {"has_thumb": bool(p["has_thumb"])} for p in pages],
     }
@@ -604,7 +628,8 @@ def _create_doc(c: AppContext, user: CurrentUser, raw: list, visibility: str, fi
                        | ({"merchant": fields["merchant"]} if "merchant" in fields else {}))
     wrap_key = c.family_key if visibility == "shared" else user.key
     doc_id, dek = store_document(c, user.id, visibility, wrap_key, pages, meta,
-                                 auto_type=not doc_type.strip(), auto_category=not category_id.strip())
+                                 auto_type=not doc_type.strip(), auto_category=not category_id.strip(),
+                                 origin=_app_origin(fields.get("origin", ""), pages))
     with c.db.connect() as conn:
         row = conn.execute("SELECT * FROM documents WHERE id=?", (doc_id,)).fetchone()
         result = _serialize(conn, row, dek, user)
@@ -641,7 +666,7 @@ def _inbox_store(c: AppContext, user_id: int, user_key: bytes, raw: list, visibi
     pages = prepare_pages(raw, c, removed, source="share")
     meta = _clean_meta({"tags": [], "notes": security_note(removed)})
     wrap_key = c.family_key if visibility == "shared" else user_key
-    doc_id, _ = store_document(c, user_id, visibility, wrap_key, pages, meta, source="share")
+    doc_id, _ = store_document(c, user_id, visibility, wrap_key, pages, meta, source="share", origin="share")
     return doc_id
 
 
@@ -684,7 +709,7 @@ def security_note(removed: list[str]) -> str:
 
 def store_document(c: AppContext, owner_id: int, visibility: str, wrap_key: bytes, pages: list, meta: dict,
                    auto_type: bool = True, auto_category: bool = True, source: str = "app",
-                   actor_id: int | None = -1) -> tuple[str, bytes]:
+                   actor_id: int | None = -1, origin: str | None = None) -> tuple[str, bytes]:
     """Speichert ein neues Dokument verschlüsselt und stellt es in die Texterkennung."""
     if not pages or len(pages) > MAX_PAGES:
         raise HTTPException(400, f"Bitte 1 bis {MAX_PAGES} Dateien auswählen")
@@ -702,9 +727,10 @@ def store_document(c: AppContext, owner_id: int, visibility: str, wrap_key: byte
     try:
         with c.db.transaction() as conn:
             conn.execute(
-                "INSERT INTO documents(id, owner_id, visibility, wrapped_key, meta) VALUES (?,?,?,?,?)",
+                "INSERT INTO documents(id, owner_id, visibility, wrapped_key, meta, origin) VALUES (?,?,?,?,?,?)",
                 (doc_id, owner_id, visibility, crypto.encrypt(wrap_key, dek, _aad(doc_id, "key")),
-                 crypto.encrypt(dek, json.dumps(meta).encode(), _aad(doc_id, "meta"))),
+                 crypto.encrypt(dek, json.dumps(meta).encode(), _aad(doc_id, "meta")),
+                 origin if origin in ORIGINS else ("mail" if source == "mail" else None)),
             )
             for i, ((content, mime, thumb), _name, _h) in enumerate(pages, start=1):
                 conn.execute(
