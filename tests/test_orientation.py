@@ -54,3 +54,28 @@ def test_upload_of_sideways_receipt_is_upright():
 def test_without_rapid_nothing_turns(monkeypatch):
     monkeypatch.setattr(ocr, "_rapid", lambda: None)
     assert ocr.orientation(Image.new("RGB", (800, 1200), "white")) == 0
+
+
+@needs_rapid
+def test_rerun_ocr_turns_stored_sideways_receipt(admin, app, monkeypatch):
+    """Vor der Lage-Erkennung gespeicherte Belege: „Text neu“ dreht das gespeicherte Bild."""
+    buf = io.BytesIO()
+    receipt().rotate(90, expand=True).save(buf, "JPEG", quality=92)
+    monkeypatch.setattr(ocr, "orientation", lambda img: 0)  # wie ein alter Upload: quer gespeichert
+    r = admin.client.post("/api/docs", data={"visibility": "private"},
+                          files=[("files", ("bon.jpg", buf.getvalue(), "image/jpeg"))])
+    assert r.status_code == 200, r.text
+    doc_id = r.json()["id"]
+    app.state.ctx.ocr.wait(120)
+    page = Image.open(io.BytesIO(admin.client.get(f"/api/docs/{doc_id}/pages/1").content))
+    assert page.width > page.height
+    monkeypatch.undo()
+
+    assert admin.client.post(f"/api/docs/{doc_id}/ocr").status_code == 200
+    app.state.ctx.ocr.wait(120)
+    page = Image.open(io.BytesIO(admin.client.get(f"/api/docs/{doc_id}/pages/1").content))
+    assert page.height > page.width
+    thumb = Image.open(io.BytesIO(admin.client.get(f"/api/docs/{doc_id}/pages/1", params={"thumb": 1}).content))
+    assert thumb.height > thumb.width
+    d = admin.client.get(f"/api/docs/{doc_id}").json()
+    assert d["ocr_status"] == "done" and "3,27" in d["text"]

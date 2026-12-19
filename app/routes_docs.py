@@ -921,11 +921,12 @@ def _reencrypt_files(c: AppContext, conn, doc_id: str, old_dek: bytes, new_dek: 
 
 @router.post("/{doc_id}/ocr")
 def rerun_ocr(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
-    """Texterkennung erneut ausführen (z. B. nach einem Update)."""
+    """Texterkennung erneut ausführen (z. B. nach einem Update). Quer oder kopfstehend gespeicherte
+    Bilder (vor der automatischen Lage-Erkennung erfasst) werden dabei aufrecht gedreht."""
     with c.db.transaction() as conn:
         _, dek = _load(c, user, conn, doc_id)
         conn.execute("UPDATE documents SET ocr_status='pending' WHERE id=?", (doc_id,))
-    c.ocr.enqueue(doc_id, dek)
+    c.ocr.enqueue(doc_id, dek, turn=True)
     return {"ok": True}
 
 
