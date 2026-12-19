@@ -45,7 +45,7 @@ PRESETS: list[dict] = [
     {"id": "mistral", "name": "Mistral AI", "base_url": "https://api.mistral.ai/v1",
      "models": ["mistral-small-latest"], "needs_key": True, "enabled": False,
      "note": "Französischer Anbieter, API-Schlüssel nötig (gratis „Experiment“-Plan oder bezahlt). Das Modell ist "
-             "aus der Liste des Anbieters wählbar. Fehler 402 heißt: kein Guthaben bzw. Plan erlaubt es nicht, "
+             "aus der Liste des Anbieters wählbar, auch das OCR-Modell (mistral-ocr-latest). Fehler 402 heißt: kein Guthaben bzw. Plan erlaubt es nicht, "
              "der Anbieter wird dann übersprungen."},
     {"id": "custom", "name": "Eigener Anbieter (OpenAI-kompatibel)", "base_url": "",
      "models": [], "needs_key": False, "enabled": False,
@@ -296,16 +296,57 @@ def _cool(pid: str, model: str, retry_after: str | None) -> None:
 
 def _ask(http: httpx.Client, p: dict, model: str, images: list[bytes], prompt: str) -> str:
     """Eine Anfrage; liefert den Antworttext oder wirft AiError (mit kurzer Meldung ohne Inhalte)."""
-    url = p["base_url"].rstrip("/") + "/chat/completions"
-    headers = {"Authorization": f"Bearer {p['api_key']}"} if p.get("api_key") else {}
+    if is_ocr_model(model):
+        return _ask_ocr(http, p, model, images, prompt)
     content = [{"type": "text", "text": prompt}] + [
         {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(img).decode()}}
         for img in images]
     body = {"model": model, "messages": [{"role": "user", "content": content}], "temperature": 0,
             "max_tokens": 4096, "response_format": {"type": "json_object"}}
+    r = _post(http, p, model, "/chat/completions", body)
+    try:
+        data = r.json()
+        content = data["choices"][0]["message"]["content"] or ""
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        raise AiError("Unerwartete Antwort") from exc
+    _count_usage(p["id"], model, data.get("usage"))
+    return content
+
+
+# ---------------------------------------------------------------- OCR-Modelle (Mistral)
+# Mistrals OCR-Modelle (z. B. mistral-ocr-latest) laufen nicht über /chat/completions, sondern
+# über POST /v1/ocr. Text kommt seitenweise als Markdown, die Felder über document_annotation
+# (JSON-Schema). Aufbau laut offiziellem Mistral-SDK (OCRRequest/OCRResponse).
+OCR_FIELDS = {
+    "merchant": {"type": ["string", "null"], "description": "Name des Geschäfts bzw. der Firma wie aufgedruckt, keine Adresse"},
+    "date": {"type": ["string", "null"], "description": "Kauf- bzw. Rechnungsdatum als JJJJ-MM-TT"},
+    "total": {"type": ["string", "null"], "description": "tatsächlich bezahlter Endbetrag mit Dezimalpunkt, z. B. 123.45"},
+    "currency": {"type": ["string", "null"], "description": "Währung als ISO-Code, z. B. EUR"},
+    "doc_type": {"type": ["string", "null"], "description": "Art des Dokuments"},
+    "items": {"type": "array", "description": "Einzelposten", "items": {"type": "object", "properties": {
+        "name": {"type": "string"}, "qty": {"type": ["number", "null"]}, "price": {"type": ["string", "null"]}}}},
+}
+
+
+def is_ocr_model(model: str) -> bool:
+    return "ocr" in (model or "").lower()
+
+
+def _ocr_document(images: list[bytes]) -> dict:
+    if len(images) == 1:
+        return {"type": "image_url", "image_url": "data:image/jpeg;base64," + base64.b64encode(images[0]).decode()}
+    pages = [Image.open(io.BytesIO(b)).convert("RGB") for b in images]
+    buf = io.BytesIO()
+    pages[0].save(buf, "PDF", save_all=True, append_images=pages[1:], resolution=150)
+    return {"type": "document_url", "document_url": "data:application/pdf;base64," + base64.b64encode(buf.getvalue()).decode()}
+
+
+def _post(http: httpx.Client, p: dict, model: str, path: str, body: dict) -> httpx.Response:
+    url = p["base_url"].rstrip("/") + path
+    headers = {"Authorization": f"Bearer {p['api_key']}"} if p.get("api_key") else {}
     try:
         r = http.post(url, json=body, headers=headers)
-        if r.status_code == 400 and "response_format" in r.text:
+        if r.status_code == 400 and "response_format" in body and "response_format" in r.text:
             body.pop("response_format")  # nicht jedes Modell kennt den JSON-Modus
             r = http.post(url, json=body, headers=headers)
     except httpx.TimeoutException as exc:
@@ -321,13 +362,24 @@ def _ask(http: httpx.Client, p: dict, model: str, images: list[bytes], prompt: s
         raise AiError(f"Zugriff verweigert ({r.status_code}): API-Schlüssel prüfen")
     if r.status_code != 200:
         raise AiError(f"Fehler {r.status_code}")
+    return r
+
+
+def _ask_ocr(http: httpx.Client, p: dict, model: str, images: list[bytes], prompt: str) -> str:
+    """OCR-Modell: liefert ein JSON-Objekt als Text, wie es ein Chat-Modell liefern würde."""
+    body = {"model": model, "document": _ocr_document(images),
+            "document_annotation_format": {"type": "json_schema", "json_schema": {
+                "name": "beleg", "schema": {"type": "object", "properties": OCR_FIELDS}, "strict": False}},
+            "document_annotation_prompt": prompt.split("\n  \"text\"")[0]}
+    r = _post(http, p, model, "/ocr", body)
     try:
         data = r.json()
-        content = data["choices"][0]["message"]["content"] or ""
-    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        text = "\n\n".join(pg.get("markdown") or "" for pg in data["pages"]).strip()
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise AiError("Unerwartete Antwort") from exc
-    _count_usage(p["id"], model, data.get("usage"))
-    return content
+    fields = _json_object(data.get("document_annotation") or "") or {}
+    _count_usage(p["id"], model, None)
+    return json.dumps({**fields, "text": text})
 
 
 # ---------------------------------------------------------------- Verbrauch
@@ -418,8 +470,12 @@ def list_models(p: dict, transport: httpx.BaseTransport | None = None) -> list[d
             continue
         caps = m.get("capabilities") if isinstance(m.get("capabilities"), dict) else {}
         vision = caps.get("vision") if isinstance(caps.get("vision"), bool) else None
-        if caps.get("completion_chat") is False or _deprecated(m.get("deprecation")):
-            continue  # kein Chat-Modell bzw. bereits abgeschaltet
+        if is_ocr_model(mid):
+            vision = True  # eigener OCR-Endpunkt, wird gesondert angesprochen
+        elif caps.get("completion_chat") is False:
+            continue  # kein Chat-Modell
+        if _deprecated(m.get("deprecation")):
+            continue  # bereits abgeschaltet
         out[mid] = {"id": mid, "vision": vision, "name": _str(m.get("name"), 100) or mid}
     return sorted(out.values(), key=lambda m: (m["vision"] is not True, m["id"].lower()))
 
