@@ -1403,6 +1403,7 @@ async function viewAiSettings(results = null) {
   const prov = (p, i) => `<div class="section-title">${esc(p.name)}</div><div class="group" data-pid="${esc(p.id)}">
       <div class="cell"><span class="grow">Verwenden</span><label class="switch"><input type="checkbox" class="pen" ${p.enabled ? "checked" : ""}><span></span></label></div>
       <div class="cell"><label>Adresse</label><input class="purl" autocapitalize="none" placeholder="https://…/v1" value="${esc(p.base_url)}" ${p.id === "custom" ? "" : "readonly"}></div>
+      ${p.has_key || !p.needs_key ? `<div class="cell"><label>Modell</label><select class="psel"><option value="">Liste wird geladen …</option></select></div>` : ""}
       <div class="cell"><label>Modelle</label><input class="pmod" autocapitalize="none" autocomplete="off" placeholder="Modell-ID, weitere durch Komma" value="${esc(p.models.join(", "))}"></div>
       <div class="cell"><label>API-Schlüssel</label><input class="pkey" type="password" autocomplete="new-password" placeholder="${p.has_key ? "gespeichert" : p.needs_key ? "nötig" : "nicht nötig"}"></div>
       ${p.has_key ? '<div class="cell"><span class="grow">Gespeicherten Schlüssel löschen</span><label class="switch"><input type="checkbox" class="pclr"><span></span></label></div>' : ""}
@@ -1417,6 +1418,12 @@ async function viewAiSettings(results = null) {
     <div class="section-foot">Das Belegbild wird an den gewählten Anbieter gesendet. Lokale Texterkennung läuft immer zusätzlich. „Nur für mich“-Belege werden nur gesendet, wenn das oben eingeschaltet ist. Gesendet wird jedes Format: Fotos und PDFs (bis 4 Seiten), beim Erfassen und bei jedem „Text neu“.</div>
     ${provs.map(prov).join("")}
     <div class="section-foot">Die Anbieter werden der Reihe nach probiert, je Anbieter die Modelle von links nach rechts. Bei Limit (429), Fehler oder Kosten (402) kommt das nächste. Modell-IDs können sich beim Anbieter ändern.</div>
+    <div class="section-title">Verbrauch</div><div class="group">
+      ${(cfg.usage || []).length ? cfg.usage.slice(0, 24).map((u) => `<div class="cell"><div class="grow"><div class="ellipsis">${esc(u.provider)} · ${esc(u.model)}</div>
+        <div class="sub">${esc(u.month.slice(5))}/${esc(u.month.slice(0, 4))} · ${u.requests.toLocaleString("de-AT")} Anfragen</div></div>
+        <span class="value">${(u.prompt + u.completion).toLocaleString("de-AT")} Tokens</span></div>`).join("")
+        : '<div class="cell sub">Noch keine Anfragen</div>'}</div>
+    <div class="section-foot">Zählt SlipSnap selbst mit (Tokens laut Antwort des Anbieters). Das Guthaben gibt Mistral über die API nicht heraus: Du siehst es im Mistral Admin Panel unter Billing → Credits, den Verbrauch unter API → Usage. Ist das Guthaben aufgebraucht, antwortet Mistral mit Fehler 402 und SlipSnap nimmt den nächsten Anbieter.</div>
     <div class="section-title">Test</div><div class="group">
       ${(results || []).map((r) => `<div class="cell"><div class="grow"><div class="ellipsis">${esc(r.provider)}${r.model ? ` · ${esc(r.model)}` : ""}</div>
         <div class="sub ${r.ok ? "" : "warn"}">${r.ok ? (r.read_ok ? "Funktioniert, Testbetrag richtig gelesen" : `Antwortet, gelesener Betrag: ${esc(r.amount || "keiner")}`) : esc(r.error)}</div></div><span class="value">${r.ms ? `${(r.ms / 1000).toFixed(1)} s` : ""}</span></div>`).join("")}
@@ -1439,6 +1446,24 @@ async function viewAiSettings(results = null) {
     });
     $(".pup", g).onclick = (e) => move(e.currentTarget, -1);
     $(".pdown", g).onclick = (e) => move(e.currentTarget, 1);
+  });
+  // Auswahlliste mit allen Modellen des Anbieters (Modelle mit Bildverständnis zuerst); die Wahl
+  // wird erstes Modell der Liste, die übrigen bleiben als Ausweichmodelle dahinter
+  $$("[data-pid]").forEach(async (g) => {
+    const sel = $(".psel", g);
+    if (!sel || !$(".purl", g).value) { if (sel) sel.closest(".cell").remove(); return; }
+    try {
+      const { models } = await api(`/api/ai-settings/models/${encodeURIComponent(g.dataset.pid)}`);
+      const cur = $(".pmod", g).value.split(",").map((m) => m.trim()).filter(Boolean);
+      const label = (m) => `${m.id}${m.vision === true ? " · Bild" : m.vision === false ? " · nur Text" : ""}`;
+      sel.innerHTML = `<option value="">${models.length ? "Modell wählen …" : "Keine Modelle gefunden"}</option>` +
+        models.map((m) => `<option value="${esc(m.id)}" ${m.id === cur[0] ? "selected" : ""}>${esc(label(m))}</option>`).join("");
+      sel.onchange = () => {
+        if (!sel.value) return;
+        const rest = $(".pmod", g).value.split(",").map((m) => m.trim()).filter((m) => m && m !== sel.value);
+        $(".pmod", g).value = [sel.value, ...rest].join(", ");
+      };
+    } catch (err) { sel.innerHTML = `<option value="">${esc(err.message || "Liste nicht ladbar")}</option>`; }
   });
   $("#save").onclick = (e) => busy(e.currentTarget, async () => { await save(); toast("Gesichert"); viewAiSettings(results); });
   $("#test").onclick = (e) => busy(e.currentTarget, async () => {

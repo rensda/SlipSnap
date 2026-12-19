@@ -27,6 +27,7 @@ class OcrWorker:
         self._lock = threading.Lock()
         self._queued: dict[str, Future] = {}
         self.ai_transport = None  # für Tests: httpx-Transport der KI-Erkennung
+        ai_vision.set_usage_store(ctx.settings_store)
 
     def enqueue(self, doc_id: str, dek: bytes, turn: bool = False) -> None:
         """turn: quer oder kopfstehend gespeicherte Bilder vor der Erkennung aufrecht drehen."""
