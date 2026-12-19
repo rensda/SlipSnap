@@ -325,7 +325,9 @@ def list_docs(f: Filters = Depends(), c: AppContext = Depends(ctx), user: Curren
     for d in out:
         d["duplicates"] = dups.get(d["id"], [])
         d["same_file"] = d["id"] in same_file
+    uncategorized = sum(1 for _, _, d in everything if not (d.get("category") or {}).get("id"))
     return {"documents": out, "summary": {"count": len(out), "total": _total(out)},
+            "uncategorized": uncategorized,
             "query": {"labels": f.query.labels} if f.query.smart else None}
 
 
