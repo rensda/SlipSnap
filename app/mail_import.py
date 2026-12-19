@@ -385,6 +385,18 @@ class MailImporter:
             # Rechnung im Mailtext: die Mail selbst als PDF übernehmen, wenn sie nach Rechnung aussieht
             found = mail_pdf.body(msg)
             if found and mail_pdf.looks_like_invoice(mail_pdf.plain_text(*found)):
+                # Erst die ganze Mail (Text, HTML, eingebettete Bilder) auf Schadsoftware prüfen, dann umwandeln.
+                # Das fertige PDF wird danach wie jeder Anhang nochmals geprüft und entschärft.
+                from .virusscan import Infected, Unavailable
+                try:
+                    self.ctx.virus.check([(raw, "message/rfc822", "mail.eml")], "mail")
+                except Infected as exc:
+                    note_skip(msg, f"{exc} – nicht gespeichert", folder)
+                    conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
+                    return
+                except Unavailable as exc:
+                    note_skip(msg, str(exc), folder)
+                    return  # ungelesen lassen, beim nächsten Abruf nochmals
                 try:
                     pdf = mail_pdf.to_pdf(msg, *found, _text)
                 except Exception as exc:  # noqa: BLE001
