@@ -493,3 +493,43 @@ def test_invoice_detection():
     assert looks_like_invoice("Order confirmation Total EUR 1.234,50")
     assert not looks_like_invoice("Rechnung folgt in Kürze")
     assert not looks_like_invoice("Nur heute 19,99 € statt 29,99 € – jetzt zugreifen")
+
+
+def test_mail_text_is_scanned_before_conversion(app, admin, monkeypatch):
+    from app import mail_pdf, virusscan
+    invoice = html_mail("Rechnung 77", "<p>Rechnung 77, Summe 9,90 €</p>")
+    fake = FakeImap({b"1": invoice})
+    ctx = app.state.ctx
+    ctx.mail = MailImporter(ctx, connect_fn=lambda cfg: fake)
+    me = next(u["id"] for u in admin.client.get("/api/users").json()["users"])
+    ctx.mail.save(owner_id=me, host="imap.example.com", username="x", password="y")
+    converted = []
+    real = mail_pdf.to_pdf
+    monkeypatch.setattr(mail_pdf, "to_pdf", lambda *a: converted.append(1) or real(*a))
+
+    class Scanner:
+        enabled = True
+        scanned = []
+        error = None
+        def on(self, source):
+            return True
+        def blocker(self):
+            return None
+        def check(self, files, source="app"):
+            self.scanned.append([d[:5] for d, _, _ in files])
+            if self.error and files[0][1] == "message/rfc822":
+                raise self.error
+    sc = Scanner()
+    ctx.virus = sc
+    # Fund in der Mail: nicht umgewandelt, nicht gespeichert, als gelesen markiert
+    sc.error = virusscan.Infected("Eicar-Test-Signature")
+    assert ctx.mail.run()["imported"] == 0 and converted == [] and fake.seen == {b"1"}
+    assert first(admin)["skipped_log"][0]["reason"] == "Schadsoftware gefunden: Eicar-Test-Signature – nicht gespeichert"
+    # Dienst weg: ungelesen lassen
+    fake.seen.clear()
+    sc.error = virusscan.Unavailable("Virenscan nicht erreichbar (clamav:3310)")
+    assert ctx.mail.run()["imported"] == 0 and converted == [] and fake.seen == set()
+    # sauber: erst die Mail, dann das erzeugte PDF geprüft
+    sc.error, sc.scanned[:] = None, []
+    assert ctx.mail.run()["imported"] == 1
+    assert sc.scanned == [[invoice[:5]], [b"%PDF-"]]
