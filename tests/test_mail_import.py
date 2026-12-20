@@ -510,6 +510,49 @@ def test_invoice_detection():
     assert not looks_like_invoice("Nur heute 19,99 € statt 29,99 € – jetzt zugreifen")
 
 
+def test_invoice_detection_without_currency_sign():
+    from app.mail_pdf import looks_like_invoice
+    assert looks_like_invoice("Rechnung 480140 Rechnungsdatum: 17.09.2026 Gesamt 2.217,48")
+    assert looks_like_invoice("Gesamt 2.362,38 EUR Rechnung 480140")
+    assert not looks_like_invoice("Ihr Paket kommt am 17.09.2026, Sendungsnummer 123456")
+
+
+def forwarded_mail():
+    """Weiterleitung aus Apple Mail: text/plain, dann zwei HTML-Teile; die Rechnung steckt im zweiten."""
+    from email.mime.multipart import MIMEMultipart
+    from email.mime.text import MIMEText
+    m = MIMEMultipart("alternative")
+    m["From"] = "Rene <rene@example.com>"
+    m["Subject"] = "Fwd: Ihre Rechnung 480140 von Werksräder24 GmbH"
+    m["Date"] = "Sun, 20 Dec 2026 15:34:00 +0100"
+    m.attach(MIMEText("Anfang der weitergeleiteten Nachricht:\nBetreff: Ihre Rechnung 480140\nAGB: http://x.example/agb/", "plain"))
+    mixed = MIMEMultipart("mixed")
+    mixed.attach(MIMEText("<html><body><div>Anfang der weitergeleiteten Nachricht:</div>"
+                          "<div>Betreff: Ihre Rechnung 480140</div><div>AGB: http://x.example/agb/</div></body></html>", "html"))
+    mixed.attach(MIMEText("<html><head><style>td{font-size:9pt}</style></head><body><b>Rechnung 480140</b>"
+                          "<table><tr><td>Winterkompletträder</td><td>2.217,48</td></tr>"
+                          "<tr><td>Gesamt</td><td>2.362,38 EUR</td></tr></table></body></html>", "html"))
+    m.attach(mixed)
+    return m.as_bytes()
+
+
+def test_forwarded_invoice_in_second_html_part_is_imported(app, admin):
+    import io as _io
+
+    from pypdf import PdfReader
+    fake = FakeImap({b"1": forwarded_mail()})
+    ctx = app.state.ctx
+    ctx.mail = MailImporter(ctx, connect_fn=lambda cfg: fake)
+    me = next(u["id"] for u in admin.client.get("/api/users").json()["users"])
+    ctx.mail.save(owner_id=me, host="imap.example.com", username="x", password="y")
+    r = ctx.mail.run()
+    assert (r["imported"], r["skipped"]) == (1, 0), (r, first(admin)["skipped_log"])
+    d = admin.client.get("/api/docs").json()["documents"][0]
+    pdf = admin.client.get(f"/api/docs/{d['id']}/pages/1").content
+    text = PdfReader(_io.BytesIO(pdf)).pages[0].extract_text()
+    assert "Anfang der weitergeleiteten Nachricht" in text and "2.362,38 EUR" in text
+
+
 def test_mail_text_is_scanned_before_conversion(app, admin, monkeypatch):
     from app import mail_pdf, virusscan
     invoice = html_mail("Rechnung 77", "<p>Rechnung 77, Summe 9,90 €</p>")

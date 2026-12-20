@@ -28,6 +28,11 @@ INVOICE_WORDS = re.compile(
     r"rechnung|invoice|quittung|beleg|receipt|bestellung|bestellbest(ä|ae)tigung|auftragsbest(ä|ae)tigung|"
     r"zahlungsbest(ä|ae)tigung|kaufbest(ä|ae)tigung|order|ihr einkauf|gesamtbetrag|gesamtsumme|summe|zwischensumme|"
     r"total|mwst|ust\.?|umsatzsteuer|bezahlt", re.I)
+# Eindeutig Rechnung, auch wenn die Beträge ohne Währung in einer Tabelle stehen
+STRONG_INVOICE = re.compile(
+    r"rechnungs(nummer|nr|datum|betrag)|rechnung\s*(nr\.?|nummer|no\.?|#)?\s*:?\s*[a-z]{0,4}[-/]?\d{3,}|"
+    r"invoice\s*(no\.?|number|date|#)|zahlbetrag|gesamtbetrag|endbetrag|summe brutto", re.I)
+DECIMAL = re.compile(r"(?<![\d.,])\d{1,6}(?:[.,]\d{3})*[.,]\d{2}(?![\d.,]*\d)")
 
 
 def _decode(part: Message) -> str:
@@ -40,18 +45,44 @@ def _decode(part: Message) -> str:
     return data.decode("utf-8", "replace")
 
 
-def body(msg: Message) -> tuple[str, str] | None:
-    """(„html“ oder „text“, Inhalt) des Mailtexts; HTML bevorzugt. Anhänge zählen nicht."""
-    found: dict[str, str] = {}
+def _texts(msg: Message) -> dict[str, list[str]]:
+    """Alle Textteile des Mailtexts in ihrer Reihenfolge, getrennt nach HTML und Text. Anhänge zählen nicht."""
+    found: dict[str, list[str]] = {"html": [], "text": []}
     for part in msg.walk():
         if part.is_multipart() or (part.get_content_disposition() or "").lower() == "attachment":
             continue
         kind = {"text/html": "html", "text/plain": "text"}.get((part.get_content_type() or "").lower())
-        if kind and kind not in found:
-            found[kind] = _decode(part)
-    for kind in ("html", "text"):
-        if found.get(kind, "").strip():
-            return kind, found[kind]
+        if kind:
+            content = _decode(part)
+            if content.strip():
+                found[kind].append(content)
+    return found
+
+
+def _merge_html(parts: list[str]) -> str:
+    """Mehrere HTML-Teile zu einem Dokument zusammensetzen.
+
+    Weitergeleitete Mails (z. B. aus Apple Mail) bestehen oft aus mehreren HTML-Teilen: zuerst der
+    Weiterleitungs-Kopf, danach der eigentliche Inhalt, etwa eine Rechnung. Alle Teile gehören ins PDF.
+    """
+    if len(parts) == 1:
+        return parts[0]
+    styles, bodies = [], []
+    for part in parts:
+        styles += re.findall(r"(?is)<style\b.*?</style>", part)
+        m = re.search(r"(?is)<body[^>]*>(.*?)(?:</body>|$)", part)
+        inner = m.group(1) if m else re.sub(r"(?is)<head\b.*?</head>|</?html[^>]*>|<!doctype[^>]*>", "", part)
+        bodies.append(f"<div>{inner}</div>")
+    return f"<html><head>{''.join(styles)}</head><body>{''.join(bodies)}</body></html>"
+
+
+def body(msg: Message) -> tuple[str, str] | None:
+    """(„html“ oder „text“, Inhalt) des Mailtexts; HTML bevorzugt, mehrere Teile zusammengesetzt."""
+    found = _texts(msg)
+    if found["html"]:
+        return "html", _merge_html(found["html"])
+    if found["text"]:
+        return "text", "\n\n".join(found["text"])
     return None
 
 
@@ -63,8 +94,17 @@ def plain_text(kind: str, content: str) -> str:
     return " ".join(content.split())
 
 
+def detect_text(msg: Message) -> str:
+    """Text aller Textteile (HTML und reiner Text) für die Rechnungserkennung."""
+    found = _texts(msg)
+    return " ".join([plain_text("html", c) for c in found["html"]] + [plain_text("text", c) for c in found["text"]])
+
+
 def looks_like_invoice(text: str) -> bool:
-    return bool(AMOUNT.search(text) and INVOICE_WORDS.search(text))
+    """Betrag mit Währung plus Rechnungswort, oder eindeutiges Rechnungsmerkmal plus Betrag ohne Währung."""
+    if AMOUNT.search(text) and INVOICE_WORDS.search(text):
+        return True
+    return bool(STRONG_INVOICE.search(text) and DECIMAL.search(text))
 
 
 def _inline_parts(msg: Message) -> dict[str, tuple[bytes, str]]:

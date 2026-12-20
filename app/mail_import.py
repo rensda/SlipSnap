@@ -384,7 +384,7 @@ class MailImporter:
         if not files and body_pdf and not junk:
             # Rechnung im Mailtext: die Mail selbst als PDF übernehmen, wenn sie nach Rechnung aussieht
             found = mail_pdf.body(msg)
-            if found and mail_pdf.looks_like_invoice(mail_pdf.plain_text(*found)):
+            if found and mail_pdf.looks_like_invoice(mail_pdf.detect_text(msg)):
                 # Erst die ganze Mail (Text, HTML, eingebettete Bilder) auf Schadsoftware prüfen, dann umwandeln.
                 # Das fertige PDF wird danach wie jeder Anhang nochmals geprüft und entschärft.
                 from .virusscan import Infected, Unavailable
