@@ -381,10 +381,16 @@ class MailImporter:
         if skip_extras and files:
             files, extras = split_extras(files)
         from_body = False
-        if not files and body_pdf and not junk:
-            # Rechnung im Mailtext: die Mail selbst als PDF übernehmen, wenn sie nach Rechnung aussieht
+        if not files and body_pdf:
+            # Rechnung im Mailtext: die Mail selbst als PDF übernehmen, wenn sie nach Rechnung aussieht.
+            # Aus Spam/Junk nur mit eingeschaltetem Virenscan (wie PDF-Anhänge), Schlagwort „Spam“.
             found = mail_pdf.body(msg)
-            if found and mail_pdf.looks_like_invoice(mail_pdf.plain_text(*found)):
+            invoice = bool(found) and mail_pdf.looks_like_invoice(mail_pdf.detect_text(msg))
+            if invoice and junk and not self.ctx.virus.on("mail"):
+                note_skip(msg, "Spam-Ordner: wird nur mit eingeschaltetem Virenscan übernommen", folder)
+                conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
+                return
+            if invoice:
                 # Erst die ganze Mail (Text, HTML, eingebettete Bilder) auf Schadsoftware prüfen, dann umwandeln.
                 # Das fertige PDF wird danach wie jeder Anhang nochmals geprüft und entschärft.
                 from .virusscan import Infected, Unavailable
@@ -424,7 +430,7 @@ class MailImporter:
             note_skip(msg, same["message"], folder)
         elif not files:
             note_skip(msg, "Kein PDF- oder Bild-Anhang" + (
-                ", Mailtext sieht nicht nach Rechnung aus" if body_pdf and not junk and mail_pdf.body(msg) else ""), folder)
+                ", Mailtext sieht nicht nach Rechnung aus" if body_pdf and mail_pdf.body(msg) else ""), folder)
         else:
             removed: list[str] = []
             try:
