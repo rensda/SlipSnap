@@ -9,11 +9,16 @@ Bilder oder Schriften). Erlaubt sind nur Bilder, die in der Mail selbst stecken 
 """
 from __future__ import annotations
 
+import base64
 import html
+import json
 import logging
 import re
+import subprocess
+import sys
 from email.message import Message
 from email.utils import parseaddr, parsedate_to_datetime
+from pathlib import Path
 
 log = logging.getLogger("slipsnap.mail")
 
@@ -95,15 +100,66 @@ pre.slipsnap-text { white-space: pre-wrap; font-family: "DejaVu Sans", sans-seri
 """
 
 
+MAX_PAGES = 50  # längere Mailtexte sind keine Rechnung (und könnten den Server lahmlegen)
+RENDER_TIMEOUT = 90  # Sekunden
+RENDER_CPU = 60  # Sekunden CPU-Zeit für den Umwandlungsprozess
+RENDER_MEMORY = 2 * 1024 ** 3  # Adressraum des Umwandlungsprozesses
+MAX_IMAGE_PIXELS = 25_000_000  # Pillow bricht ab dem Doppelten ab (Bildbomben)
+
+
 def to_pdf(msg: Message, kind: str, content: str, text) -> bytes:
-    """Mail als PDF. text: Funktion zum Dekodieren von Kopfzeilen (mail_import._text)."""
+    """Mail als PDF. text: Funktion zum Dekodieren von Kopfzeilen (mail_import._text).
+
+    Das Umwandeln läuft in einem eigenen Prozess mit Zeit-, CPU- und Speichergrenze: eine Mail mit
+    Seitenflut oder Bildbomben kann so den Server nicht lahmlegen oder abstürzen lassen.
+    """
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "app.mail_pdf"], input=json.dumps(_job(msg, kind, content, text)).encode(),
+            capture_output=True, timeout=RENDER_TIMEOUT, cwd=str(Path(__file__).resolve().parent.parent), check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("Umwandeln dauerte zu lange") from exc
+    if proc.returncode != 0 or not proc.stdout.startswith(b"%PDF-"):
+        reason = proc.stderr.decode("utf-8", "replace").strip().splitlines()[-1:] or [f"Code {proc.returncode}"]
+        raise RuntimeError(f"Umwandeln fehlgeschlagen: {reason[0][:200]}")
+    return proc.stdout
+
+
+def _job(msg: Message, kind: str, content: str, text) -> dict:
+    """HTML samt eingebetteten Bildern für den Umwandlungsprozess."""
+    head = _header_html(msg, text)
+    if kind == "html":
+        doc = content[:MAX_HTML]
+        if re.search(r"(?i)<body[^>]*>", doc):
+            doc = re.sub(r"(?i)(<body[^>]*>)", lambda m: m.group(1) + head, doc, count=1)
+        else:
+            doc = head + doc
+    else:
+        doc = f'{head}<pre class="slipsnap-text">{html.escape(content[:MAX_HTML])}</pre>'
+    return {
+        "html": doc,
+        "inline": {cid: [base64.b64encode(data).decode(), mime] for cid, (data, mime) in _inline_parts(msg).items()},
+    }
+
+
+def _limit_self() -> None:
+    import resource
+
+    resource.setrlimit(resource.RLIMIT_CPU, (RENDER_CPU, RENDER_CPU))
+    resource.setrlimit(resource.RLIMIT_AS, (RENDER_MEMORY, RENDER_MEMORY))
+
+
+def _render(job: dict) -> bytes:
+    """Läuft im Umwandlungsprozess: lädt nichts aus dem Netz oder vom Dateisystem."""
+    from PIL import Image
     from weasyprint import CSS, HTML
     from weasyprint.urls import URLFetcher, URLFetcherResponse
 
-    inline = _inline_parts(msg)
+    Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+    inline = {cid: (base64.b64decode(data), mime) for cid, (data, mime) in job["inline"].items()}
 
     class MailOnly(URLFetcher):
-        """Lädt nichts aus dem Netz oder vom Dateisystem: nur Bilder aus der Mail (cid:) und data:."""
+        """Nur Bilder aus der Mail (cid:) und data:."""
 
         def __init__(self):
             super().__init__(allowed_protocols={"data", "cid"}, allow_redirects=False)
@@ -116,19 +172,18 @@ def to_pdf(msg: Message, kind: str, content: str, text) -> bytes:
                 return URLFetcherResponse(url, body=data, headers={"Content-Type": mime})
             return super().fetch(url, headers)
 
-    head = _header_html(msg, text)
-    if kind == "html":
-        doc = content[:MAX_HTML]
-        if re.search(r"(?i)<body[^>]*>", doc):
-            doc = re.sub(r"(?i)(<body[^>]*>)", lambda m: m.group(1) + head, doc, count=1)
-        else:
-            doc = head + doc
-    else:
-        doc = f'{head}<pre class="slipsnap-text">{html.escape(content[:MAX_HTML])}</pre>'
-    return HTML(string=doc, url_fetcher=MailOnly(), base_url="about:blank").write_pdf(
+    rendered = HTML(string=job["html"], url_fetcher=MailOnly(), base_url="about:blank").render(
         stylesheets=[CSS(string=HEAD_CSS)], presentational_hints=True)
+    if len(rendered.pages) > MAX_PAGES:
+        raise ValueError(f"Mailtext hat mehr als {MAX_PAGES} Seiten")
+    return rendered.write_pdf()
 
 
 def file_name(subject: str) -> str:
     name = re.sub(r"[^\w äöüÄÖÜß.,-]+", "", subject).strip()[:80]
     return f"{name or 'E-Mail'}.pdf"
+
+
+if __name__ == "__main__":  # Umwandlungsprozess (siehe to_pdf)
+    _limit_self()
+    sys.stdout.buffer.write(_render(json.loads(sys.stdin.buffer.read())))

@@ -70,3 +70,26 @@ def test_anonymous_sessions_are_short_lived_and_capped(monkeypatch):
     anon = [v for v in store._items.values() if v.user_id is None]
     assert len(anon) == 5
     assert store.get(logged_in.sid) is logged_in
+
+
+def test_adding_passkey_with_new_passphrase_logs_out_other_devices(app, admin):
+    other = _second_device(app, admin)
+    r = admin._register(admin.client.post("/api/passkeys/begin"), passphrase="ganz-neu-und-geheim-1")
+    assert r.status_code == 200
+    assert other.get("/api/docs").status_code == 401
+    assert admin.client.get("/api/docs").status_code == 200
+
+
+def test_unlock_rechecks_tries_for_waiting_requests(app):
+    from conftest import Person
+
+    from app.routes_auth import MAX_UNLOCK_TRIES
+    p = Person(app, prf=False)
+    assert p.setup(passphrase="sehr-geheim-123").status_code == 200
+    p.client.post("/api/logout")
+    assert p.login().json()["need_unlock"] is True
+    # Wie eine parallele Anfrage, die schon vor dem letzten Fehlversuch auf die Datenbank wartete:
+    # das Pending-Objekt ist noch da, der Zähler aber schon am Limit.
+    session = next(s for s in app.state.ctx.sessions._items.values() if s.pending.get("kind") == "unlock")
+    session.pending["tries"] = MAX_UNLOCK_TRIES
+    assert p.client.post("/api/unlock", json={"passphrase": "sehr-geheim-123"}).status_code == 401

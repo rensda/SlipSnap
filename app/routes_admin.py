@@ -122,6 +122,11 @@ def delete_user(user_id: int, c: AppContext = Depends(ctx), me: CurrentUser = De
     for doc_id in private:
         c.files.delete_document(doc_id)
     c.sessions.delete_user(user_id)
+    # Mail-Konten dieses Benutzers stilllegen: ein später angelegter Benutzer kann dieselbe ID bekommen
+    # und würde sonst die importierten Belege erhalten.
+    for acc in c.mail.accounts():
+        if str(acc.get("owner_id")) == str(user_id):
+            c.mail.update_account(acc["id"], owner_id=None, enabled=False)
     return {"ok": True, "deleted_private_documents": len(private)}
 
 
