@@ -60,6 +60,10 @@ docker login ghcr.io -u rensda
 # Passwort: GitHub-Token (classic) mit dem Recht "read:packages"
 ```
 
+## Belege nicht mitzählen
+
+Für Belege, die nur aufbewahrt werden (z. B. ausgelegtes Geld, das zurückkommt): Detailansicht → Schalter „In Summen und Statistiken mitzählen“ aus, oder in der Liste „Auswählen“ → „Mitzählen“ für mehrere auf einmal. Der Beleg bleibt gespeichert und durchsuchbar, sein Betrag fehlt aber in allen Summen, der Übersicht, den Trends und den häufigsten Produkten. Die Übersicht zeigt diese Belege gesammelt unter „Nicht mitgezählt“; im Filter heißt die Auswahl „Mitzählen“. Die Markierung liegt verschlüsselt bei den übrigen Angaben des Belegs.
+
 ## Export und Druck
 
 * **PDF pro Dokument:** Detailansicht → „Als PDF sichern“ oder „Drucken“. Fotos werden mit dem erkannten Text als durchsuchbares PDF ausgegeben, PDFs unverändert übernommen.

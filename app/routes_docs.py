@@ -191,10 +191,21 @@ def _merchants(docs: list[dict]) -> list[dict]:
     return sorted(out, key=lambda m: (-m["count"], -Decimal(m["total"]), m["name"].lower()))
 
 
-def _total(docs: list[dict]) -> str:
+def counted(doc: dict) -> bool:
+    """Zählt der Betrag in Summen und Statistiken? Rene markiert Belege, die er nur aufbewahrt
+    (z. B. ausgelegtes Geld, das er zurückbekommt) – sie bleiben Dokumente, aber ohne Ausgabe."""
+    return not doc["meta"].get("uncounted")
+
+
+def _eur_sum(docs: list[dict]) -> str:
     total = sum((Decimal(d["meta"]["amount"]) for d in docs
                  if d["meta"].get("amount") and (d["meta"].get("currency") or "EUR") == "EUR"), Decimal(0))
     return f"{total:.2f}"
+
+
+def _total(docs: list[dict]) -> str:
+    """Summe in EUR, ohne Belege, die nicht mitzählen."""
+    return _eur_sum([d for d in docs if counted(d)])
 
 
 class Filters:
@@ -209,7 +220,9 @@ class Filters:
         visibility: Literal["private", "shared"] | None = None,
         owner: int | None = None,
         merchant: str | None = Query(default=None, max_length=200),
+        counted: Literal["yes", "no"] | None = None,
     ):
+        self.counted = counted
         self.query = smart_search.parse(q)
         self.merchant = merchant_key(merchant)
         self.terms = self.query.terms
@@ -238,6 +251,8 @@ class Filters:
         if self.owner is not None and doc["owner"]["id"] != self.owner:
             return False
         if self.merchant and merchant_key(doc_merchant(doc["meta"])) != self.merchant:
+            return False
+        if self.counted and counted(doc) != (self.counted == "yes"):
             return False
         if self.terms and not _matches(doc, _text(row, dek), self.terms):
             return False
@@ -376,7 +391,8 @@ def export_zip(f: Filters = Depends(), c: AppContext = Depends(ctx), user: Curre
     used: set[str] = set()
     rows_csv = io.StringIO()
     w = _SafeCsv(csv.writer(rows_csv, delimiter=";"))
-    w.writerow(["Datei", "Datum", "Titel", "Händler", "Art", "Kategorie", "Betrag", "Währung", "Schlagwörter", "Sichtbarkeit", "Besitzer", "Notizen"])
+    w.writerow(["Datei", "Datum", "Titel", "Händler", "Art", "Kategorie", "Betrag", "Währung", "Schlagwörter", "Sichtbarkeit", "Besitzer", "Notizen",
+                "Mitgezählt"])
     with c.db.connect() as conn, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
         for row, dek, doc in _filtered(c, user, conn, f):
             name = _export_name(doc)
@@ -390,7 +406,8 @@ def export_zip(f: Filters = Depends(), c: AppContext = Depends(ctx), user: Curre
                          (doc.get("category") or {}).get("name") or "",
                          (m.get("amount") or "").replace(".", ","), m.get("currency") or "",
                          ", ".join(m.get("tags") or []), "nur für mich" if doc["visibility"] == "private" else "für alle",
-                         doc["owner"]["name"], (m.get("notes") or "").replace("\n", " ")])
+                         doc["owner"]["name"], (m.get("notes") or "").replace("\n", " "),
+                         "ja" if counted(doc) else "nein"])
         z.writestr("Übersicht.csv", "\ufeff" + rows_csv.getvalue())
     tmp.close()
     label = "-".join(str(x) for x in (f.year, f"{f.month:02d}" if f.month else None) if x) or "alle"
@@ -418,6 +435,7 @@ def overview(owner: int | None = None, merchant: str | None = Query(default=None
     merchants = _merchants(docs)
     if merchant_key(merchant):
         docs = [d for d in docs if merchant_key(doc_merchant(d["meta"])) == merchant_key(merchant)]
+    skipped = [d for d in docs if not counted(d)]
     years: dict[int, dict[int, list]] = {}
     by_cat: dict = {}
     by_type: dict = {}
@@ -445,6 +463,7 @@ def overview(owner: int | None = None, merchant: str | None = Query(default=None
         "types": [{"name": k, "count": len(v), "total": _total(v)} for k, v in sorted(by_type.items())],
         "tags": [{"name": k, "count": len(v)} for k, v in sorted(by_tag.items(), key=lambda kv: (-len(kv[1]), kv[0].lower()))],
         "summary": {"count": len(docs), "total": _total(docs)},
+        "uncounted": {"count": len(skipped), "total": _eur_sum(skipped)},
         "owners": owners,
         "owner": owner,
         "merchants": merchants,
@@ -493,7 +512,7 @@ def trends(year: int | None = Query(default=None, ge=1900, le=2200), owner: int 
         cats = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, color, sort FROM categories")}
     if owner is not None:
         docs = [d for d in docs if d["owner"]["id"] == owner]
-    docs = [d for d in docs if d["meta"].get("amount") and (d["meta"].get("currency") or "EUR") == "EUR"]
+    docs = [d for d in docs if counted(d) and d["meta"].get("amount") and (d["meta"].get("currency") or "EUR") == "EUR"]
     years = sorted({int(doc_day(d)[:4]) for d in docs}, reverse=True)
     year = year or (years[0] if years else date.today().year)
 
@@ -531,6 +550,8 @@ def _products(docs: list[dict], limit: int = 15) -> list[dict]:
     """Einzelposten der Kassenbons zusammengefasst: wie oft gekauft, wie viel ausgegeben."""
     agg: dict[str, dict] = {}
     for d in docs:
+        if not counted(d):
+            continue
         for it in d["meta"].get("items") or []:
             try:
                 price = Decimal(it["price"])
@@ -763,6 +784,7 @@ def _clean_meta(m: dict) -> dict:
         "currency": None,
         "category_id": None,
         "tags": [],
+        "uncounted": bool(m.get("uncounted")),
     }
     if m.get("category_id") not in (None, ""):
         try:
@@ -871,6 +893,7 @@ class UpdateDoc(BaseModel):
     tags: list[str] | None = Field(default=None, max_length=20)
     visibility: Literal["private", "shared"] | None = None
     origin: Literal["camera", "photo", "pdf", "share", "mail"] | None = None
+    uncounted: bool | None = None
 
 
 class BulkCategory(BaseModel):
@@ -903,6 +926,34 @@ def set_category(body: BulkCategory, c: AppContext = Depends(ctx), user: Current
             if fields:
                 audit.log(conn, user.id, "update", doc_id, row["visibility"], row["owner_id"], fields=fields)
                 changed += 1
+    return {"updated": changed}
+
+
+class BulkCounted(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=500)
+    uncounted: bool
+
+
+@router.post("/counted")
+def set_counted(body: BulkCounted, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
+    """Mehrere Dokumente auf einmal aus Summen und Statistiken nehmen (oder wieder mitzählen).
+    Gleiche Rechte wie beim Bearbeiten einzelner Dokumente; alles oder nichts."""
+    with c.db.transaction() as conn:
+        changed = 0
+        for doc_id in dict.fromkeys(body.ids):
+            row, dek = _load(c, user, conn, doc_id)
+            meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(doc_id, "meta")))
+            if bool(meta.get("uncounted")) == body.uncounted:
+                continue
+            before = dict(meta)
+            meta["uncounted"] = body.uncounted
+            conn.execute(
+                "UPDATE documents SET meta=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?",
+                (crypto.encrypt(dek, json.dumps(meta).encode(), _aad(doc_id, "meta")), doc_id),
+            )
+            audit.log(conn, user.id, "update", doc_id, row["visibility"], row["owner_id"],
+                      fields=audit.changed_fields(before, meta, ["uncounted"]))
+            changed += 1
     return {"updated": changed}
 
 
