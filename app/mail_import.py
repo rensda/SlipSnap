@@ -289,6 +289,7 @@ class MailImporter:
         account_id = cfg["id"]
         result = {"ok": True, "imported": 0, "skipped": 0, "error": None}
         skipped_log = list(cfg.get("skipped_log") or [])
+        cur: dict = {}  # UID und UIDVALIDITY der gerade bearbeiteten Nachricht (für „Neu einlesen“)
 
         def note_skip(msg, reason, folder, parts=None):
             sender = parseaddr(_text(msg.get("From"))) if msg is not None else ("", "")
@@ -297,40 +298,29 @@ class MailImporter:
                      "from": (sender[1] or sender[0])[:200],
                      "subject": _text(msg.get("Subject")).strip()[:200] if msg is not None else "",
                      "reason": reason,
-                     "parts": parts if parts is not None else (parts_summary(msg) if msg is not None else [])}
+                     "parts": parts if parts is not None else (parts_summary(msg) if msg is not None else []),
+                     **cur}
             same = ("folder", "from", "subject", "reason")  # wiederholte Versuche nur einmal anzeigen
             skipped_log[:] = [e for e in skipped_log if any(e.get(k) != entry[k] for k in same)]
             skipped_log.insert(0, entry)
 
         blocked = self.ctx.virus.blocker()  # Anhänge werden immer zuerst auf Viren geprüft
         if blocked:
-            # Ohne Virenscan wird nichts abgeholt: E-Mails bleiben ungelesen und kommen beim nächsten Abruf dran.
+            # Ohne Virenscan wird nichts abgeholt: die E-Mails kommen beim nächsten Abruf dran.
             result.update(ok=False, error=blocked)
             self.update_account(account_id, last_run=datetime.now().isoformat(timespec="seconds"),
                                 last_result={k: result[k] for k in ("ok", "imported", "skipped", "error")})
             return result
+        state = dict(cfg.get("uid_state") or {})
+        retry_entry = cfg.get("_retry")  # „Neu einlesen“ einer einzelnen Nachricht
         try:
             owner = self._owner(cfg.get("owner_id"))
             conn = self._connect(cfg)
             try:
-                folders = self.folders(conn, cfg)
-                missing = []
-                budget = MAX_PER_RUN
-                for folder in folders:
-                    typ, _ = conn.select(_quote(folder))
-                    if typ != "OK":
-                        missing.append(folder)
-                        continue
-                    typ, data = conn.uid("SEARCH", None, "UNSEEN")
-                    uids = (data[0] or b"").split()[:budget] if typ == "OK" else []
-                    budget -= len(uids)
-                    for uid in uids:
-                        self._one(conn, uid, folder, owner, result, note_skip, junk=folder in self._junk,
-                                  skip_extras=cfg.get("skip_extras", True), body_pdf=cfg.get("body_pdf", True))
-                    if budget <= 0:
-                        break
-                if missing:
-                    result.update(ok=False, error="Ordner nicht gefunden: " + ", ".join(missing))
+                if retry_entry:
+                    self._retry_one(conn, cfg, retry_entry, owner, result, note_skip, cur, skipped_log)
+                else:
+                    self._new_messages(conn, cfg, state, owner, result, note_skip, cur)
             finally:
                 try:
                     conn.logout()
@@ -341,8 +331,95 @@ class MailImporter:
             result.update(ok=False, error=_message(exc))
         self.update_account(account_id, last_run=datetime.now().isoformat(timespec="seconds"),
                             last_result={k: result[k] for k in ("ok", "imported", "skipped", "error")},
-                            skipped_log=skipped_log[:SKIP_LOG])
+                            skipped_log=skipped_log[:SKIP_LOG], uid_state=state)
         return result
+
+    def _new_messages(self, conn, cfg, state, owner, result, note_skip, cur) -> None:
+        """Neue Nachrichten aller Ordner verarbeiten, egal ob gelesen oder ungelesen.
+
+        SlipSnap merkt sich je Ordner die höchste verarbeitete UID (samt UIDVALIDITY) und Nachrichten, die
+        nochmals versucht werden sollen. Beim allerersten Abruf eines Ordners (oder wenn der Server die UIDs
+        neu vergeben hat) werden wie früher nur ungelesene Nachrichten geholt, damit nicht das ganze Postfach
+        auf einmal importiert wird."""
+        folders = self.folders(conn, cfg)
+        missing = []
+        budget = MAX_PER_RUN
+        for folder in folders:
+            typ, _ = conn.select(_quote(folder))
+            if typ != "OK":
+                missing.append(folder)
+                continue
+            validity = _uidvalidity(conn)
+            st = state.get(folder)
+            if not st or st.get("validity") != validity or "last" not in st:
+                typ, data = conn.uid("SEARCH", None, "UNSEEN")
+                todo = _uids(data) if typ == "OK" else []
+                typ, data = conn.uid("SEARCH", None, "ALL")
+                top = max(_uids(data) or [0]) if typ == "OK" else 0
+                st = {"validity": validity, "last": 0, "retry": []}
+                start_last = top
+            else:
+                typ, data = conn.uid("SEARCH", None, f"UID {int(st['last']) + 1}:*")
+                todo = [u for u in (_uids(data) if typ == "OK" else []) if u > int(st["last"])]
+                todo = sorted(set(todo) | {int(u) for u in st.get("retry") or []})
+                start_last = int(st["last"])
+            todo = sorted(todo)
+            run_now = todo[:budget]
+            budget -= len(run_now)
+            retry = []
+            for uid in run_now:
+                cur.clear()
+                cur.update(uid=uid, validity=validity)
+                outcome = self._one(conn, str(uid).encode(), folder, owner, result, note_skip,
+                                    junk=folder in self._junk, skip_extras=cfg.get("skip_extras", True),
+                                    body_pdf=cfg.get("body_pdf", True))
+                if outcome == "retry":
+                    retry.append(uid)
+            cur.clear()
+            # Was wegen der Höchstzahl je Abruf nicht dran kam: neuere über „last“, ältere über die Wiederholliste
+            left = [u for u in todo[len(run_now):] if u <= start_last]
+            state[folder] = {"validity": validity, "last": max([start_last] + run_now),
+                             "retry": (left + retry)[-500:]}
+            if budget <= 0:
+                break
+        if missing:
+            result.update(ok=False, error="Ordner nicht gefunden: " + ", ".join(missing))
+
+    def retry(self, account_id: str, index: int) -> dict:
+        """Eine Nachricht aus der Liste „Nicht übernommen“ neu einlesen (unabhängig von gelesen/ungelesen)."""
+        if not self._lock.acquire(blocking=False):
+            return {"ok": False, "imported": 0, "skipped": 0, "error": "Läuft bereits"}
+        try:
+            acc = self.account(account_id)
+            if not acc:
+                return {"ok": False, "imported": 0, "skipped": 0, "error": "Konto nicht gefunden"}
+            log_ = acc.get("skipped_log") or []
+            if not 0 <= index < len(log_):
+                return {"ok": False, "imported": 0, "skipped": 0, "error": "Eintrag nicht gefunden"}
+            return self._run({**acc, "_retry": log_[index]})
+        finally:
+            self._lock.release()
+
+    def _retry_one(self, conn, cfg, entry, owner, result, note_skip, cur, skipped_log) -> None:
+        folder = entry.get("folder") or "INBOX"
+        self.folders(conn, cfg)  # Spam/Junk-Ordner erkennen
+        typ, _ = conn.select(_quote(folder))
+        if typ != "OK":
+            result.update(ok=False, error=f"Ordner nicht gefunden: {folder}")
+            return
+        validity = _uidvalidity(conn)
+        uid = entry.get("uid") if entry.get("uid") and entry.get("validity") == validity else None
+        if uid is None:
+            uid = _find(conn, entry)
+        if uid is None:
+            result.update(ok=False, error="E-Mail nicht mehr im Postfach gefunden")
+            return
+        # alten Eintrag entfernen; bleibt die Nachricht abgelehnt, legt note_skip einen neuen an
+        skipped_log[:] = [e for e in skipped_log if e is not entry and e != entry]
+        cur.update(uid=int(uid), validity=validity)
+        self._one(conn, str(uid).encode(), folder, owner, result, note_skip, junk=folder in self._junk,
+                  skip_extras=cfg.get("skip_extras", True), body_pdf=cfg.get("body_pdf", True))
+        cur.clear()
 
     def folders(self, conn, cfg: dict) -> list[str]:
         """Eingestellte Ordner (durch Komma getrennt), auf Wunsch plus Spam/Junk-Ordner des Postfachs."""
@@ -356,8 +433,11 @@ class MailImporter:
         return out
 
     def _one(self, conn, uid, folder, owner, result, note_skip, junk: bool = False,
-             skip_extras: bool = True, body_pdf: bool = True) -> None:
+             skip_extras: bool = True, body_pdf: bool = True) -> str | None:
         """Eine Nachricht übernehmen oder mit Grund als „nicht übernommen“ vermerken.
+
+        Gibt „retry“ zurück, wenn die Nachricht beim nächsten Abruf nochmals versucht werden soll
+        (Virenscan nicht erreichbar, Abruf oder Speichern fehlgeschlagen).
 
         Aus Spam/Junk-Ordnern nur PDFs und nur mit eingeschaltetem Virenscan; sie bekommen das Schlagwort „Spam“."""
         from fastapi import HTTPException
@@ -374,7 +454,7 @@ class MailImporter:
         raw = next((p[1] for p in msg_data or [] if isinstance(p, tuple)), None)
         if typ != "OK" or raw is None:
             note_skip(None, "Nachricht konnte nicht abgerufen werden", folder)
-            return  # bleibt ungelesen, nächster Versuch beim nächsten Abruf
+            return "retry"  # nächster Versuch beim nächsten Abruf
         msg = email.message_from_bytes(raw)
         files = attachments(msg)
         extras: list[str] = []
@@ -402,7 +482,7 @@ class MailImporter:
                     return
                 except Unavailable as exc:
                     note_skip(msg, str(exc), folder)
-                    return  # ungelesen lassen, beim nächsten Abruf nochmals
+                    return "retry"  # beim nächsten Abruf nochmals
                 try:
                     pdf = mail_pdf.to_pdf(msg, *found, _text)
                 except Exception as exc:  # noqa: BLE001
@@ -438,7 +518,7 @@ class MailImporter:
             except HTTPException as exc:
                 note_skip(msg, str(exc.detail), folder)
                 if exc.status_code == 503:
-                    return  # Virenscan nicht erreichbar: ungelesen lassen, beim nächsten Abruf nochmals
+                    return "retry"  # Virenscan nicht erreichbar: beim nächsten Abruf nochmals
                 conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
                 return
             except Exception:  # noqa: BLE001 – unbrauchbarer Anhang: Nachricht überspringen
@@ -460,7 +540,7 @@ class MailImporter:
                 except Exception as exc:  # noqa: BLE001
                     log.warning("E-Mail-Import: Speichern fehlgeschlagen: %s", exc)
                     note_skip(msg, f"Speichern fehlgeschlagen: {str(exc)[:150]}", folder)
-                    return  # ungelesen lassen, damit es später nochmals versucht wird
+                    return "retry"  # später nochmals versuchen
                 result["imported"] += 1
         conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
 
@@ -528,6 +608,39 @@ def junk_folders(conn) -> list[str]:
         if b"\\junk" in flags.lower() or JUNK_NAMES.match(last):
             out.append(name_s)
     return out
+
+
+def _uids(data) -> list[int]:
+    raw = b" ".join(x for x in (data or []) if isinstance(x, bytes))
+    return [int(u) for u in raw.split() if u.isdigit()]
+
+
+def _uidvalidity(conn) -> str | None:
+    """UIDVALIDITY des gewählten Ordners (ändert sie sich, gelten gemerkte UIDs nicht mehr)."""
+    try:
+        typ, data = conn.response("UIDVALIDITY")
+        value = (data or [None])[-1]
+        return value.decode() if isinstance(value, bytes) else (str(value) if value is not None else None)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+FIND_LIMIT = 500  # so viele der neuesten Nachrichten werden beim Suchen nach einem alten Eintrag geprüft
+
+
+def _find(conn, entry: dict) -> int | None:
+    """UID einer Nachricht anhand von Absender und Betreff (für Einträge ohne gemerkte UID)."""
+    typ, data = conn.uid("SEARCH", None, "ALL")
+    uids = sorted(_uids(data) if typ == "OK" else [], reverse=True)[:FIND_LIMIT]
+    for uid in uids:
+        _, head = _size_and_header(conn, str(uid).encode())
+        if head is None:
+            continue
+        sender = parseaddr(_text(head.get("From")))
+        if (_text(head.get("Subject")).strip()[:200] == entry.get("subject", "")
+                and (sender[1] or sender[0])[:200] == entry.get("from", "")):
+            return uid
+    return None
 
 
 def _quote(folder: str) -> str:
