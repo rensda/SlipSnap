@@ -2,7 +2,8 @@
 
 Viele Shops schicken die Rechnung nicht als Anhang, sondern direkt im Mailtext. Sieht der Text nach einer
 Rechnung aus (Betrag plus ein Wort wie „Rechnung“, „Bestellung“, „Summe“), wird die Mail mit Kopfzeilen
-(Von, Datum, Betreff) als PDF gesetzt.
+(Von, Datum, Betreff) als PDF gesetzt. Bei Weiterleitungen kommt nur die Rechnung ins PDF, nie der
+Weiterleitungs-Kopf; die Kopfzeilen sind dann die der Originalnachricht.
 
 Sicherheit: Beim Umwandeln wird nichts aus dem Internet geladen (keine Tracking-Pixel, keine externen
 Bilder oder Schriften). Erlaubt sind nur Bilder, die in der Mail selbst stecken (cid:) und data:-Adressen.
@@ -59,12 +60,65 @@ def _texts(msg: Message) -> dict[str, list[str]]:
     return found
 
 
-def _merge_html(parts: list[str]) -> str:
-    """Mehrere HTML-Teile zu einem Dokument zusammensetzen.
+FORWARD_MARK = re.compile(
+    r"anfang der weitergeleiteten nachricht|begin forwarded message|"
+    r"-{2,}\s*(?:forwarded message|weitergeleitete nachricht|original message|urspr(?:ü|ue|&uuml;)ngliche nachricht)\s*-{2,}",
+    re.I)
+FORWARD_LABELS = (r"von|from|betreff|subject|datum|date|gesendet|sent|an|to|cc|kopie|antwort an|reply-to|"
+                  r"weitergeleitet|resent-from")
+# eine Kopfzeile der Weiterleitung („Von: …“) samt umgebender Tags, bis zum Zeilenende (<br>, </div>, </p>, \n)
+_FWD_LINE = re.compile(
+    r"(?:\s|&nbsp;|<[^>]*>)*(?:" + FORWARD_LABELS + r")\s*(?:&nbsp;|\s)*:"
+    r"(?:(?!<br\b|</div>|</p>|<div\b|<p\b|\n).)*(?:<br[^>]*>|</div>|</p>|\n)?", re.I | re.S)
+SUBJECT_PREFIX = re.compile(r"^\s*((fwd?|wg|aw|re|weiterleitung)\s*:\s*)+", re.I)
 
-    Weitergeleitete Mails (z. B. aus Apple Mail) bestehen oft aus mehreren HTML-Teilen: zuerst der
-    Weiterleitungs-Kopf, danach der eigentliche Inhalt, etwa eine Rechnung. Alle Teile gehören ins PDF.
-    """
+
+def strip_forward(content: str) -> tuple[str, str]:
+    """Weiterleitungs-Kopf entfernen („Anfang der weitergeleiteten Nachricht“ samt Von/Betreff/Datum/An und
+    allem davor). Gibt (Rest, entfernter Kopf) zurück; ohne Weiterleitung unverändert."""
+    mark = FORWARD_MARK.search(content)
+    if not mark:
+        return content, ""
+    pos = mark.end()
+    if content[pos:pos + 1] == ":":
+        pos += 1
+    lines = 0
+    while lines < 12:
+        m = _FWD_LINE.match(content, pos)
+        if not m or m.end() == pos:
+            break
+        pos, lines = m.end(), lines + 1
+    body_tag = re.search(r"(?i)<body[^>]*>", content[:mark.start()])
+    keep = content[:body_tag.end()] if body_tag else ""
+    if not body_tag:  # Styles im <head> behalten
+        keep = "".join(re.findall(r"(?is)<style\b.*?</style>", content[:mark.start()]))
+    return keep + content[pos:], content[mark.start():pos]
+
+
+def forwarded_headers(msg: Message) -> dict[str, str]:
+    """Von/Datum/Betreff der weitergeleiteten Originalnachricht, soweit im Weiterleitungs-Kopf lesbar."""
+    found = _texts(msg)
+    for kind in ("text", "html"):
+        for content in found[kind]:
+            _, head = strip_forward(content)
+            if not head:
+                continue
+            if kind == "html":
+                head = re.sub(r"(?i)<br[^>]*>|</div>|</p>", "\n", head)
+                head = html.unescape(re.sub(r"(?s)<[^>]+>", "", head))
+            out: dict[str, str] = {}
+            for line in head.splitlines():
+                m = re.match(r"\s*(von|from|datum|date|betreff|subject)\s*:\s*(.+)", line, re.I)
+                if m:
+                    key = {"von": "Von", "from": "Von", "datum": "Datum", "date": "Datum"}.get(m.group(1).lower(), "Betreff")
+                    out.setdefault(key, " ".join(m.group(2).split()))
+            if out:
+                return out
+    return {}
+
+
+def _merge_html(parts: list[str]) -> str:
+    """Mehrere HTML-Teile zu einem Dokument zusammensetzen (Styles bleiben erhalten)."""
     if len(parts) == 1:
         return parts[0]
     styles, bodies = [], []
@@ -76,13 +130,24 @@ def _merge_html(parts: list[str]) -> str:
     return f"<html><head>{''.join(styles)}</head><body>{''.join(bodies)}</body></html>"
 
 
+def _relevant(kind: str, parts: list[str]) -> list[str]:
+    """Weiterleitungs-Kopf weg; bei mehreren Teilen nur die, die selbst nach Rechnung aussehen.
+
+    Weitergeleitete Mails (z. B. aus der iPhone-Mail-App) bestehen oft aus mehreren Teilen: zuerst der
+    Weiterleitungs-Kopf, danach die eigentliche Rechnung. Ins PDF kommt nur der Rechnungsteil."""
+    parts = [strip_forward(p)[0] for p in parts]
+    parts = [p for p in parts if plain_text(kind, p)]
+    hits = [p for p in parts if looks_like_invoice(plain_text(kind, p))]
+    return hits or parts
+
+
 def body(msg: Message) -> tuple[str, str] | None:
-    """(„html“ oder „text“, Inhalt) des Mailtexts; HTML bevorzugt, mehrere Teile zusammengesetzt."""
+    """(„html“ oder „text“, Inhalt) des Mailtexts für das PDF; HTML bevorzugt."""
     found = _texts(msg)
-    if found["html"]:
-        return "html", _merge_html(found["html"])
-    if found["text"]:
-        return "text", "\n\n".join(found["text"])
+    if found["html"] and (parts := _relevant("html", found["html"])):
+        return "html", _merge_html(parts)
+    if found["text"] and (parts := _relevant("text", found["text"])):
+        return "text", "\n\n".join(parts)
     return None
 
 
@@ -117,13 +182,19 @@ def _inline_parts(msg: Message) -> dict[str, tuple[bytes, str]]:
 
 
 def _header_html(msg: Message, text) -> str:
-    sender = parseaddr(text(msg.get("From")))
-    who = f"{sender[0]} <{sender[1]}>" if sender[0] and sender[1] else sender[1] or sender[0]
-    try:
-        when = parsedate_to_datetime(msg.get("Date")).strftime("%d.%m.%Y %H:%M") if msg.get("Date") else ""
-    except (TypeError, ValueError):
-        when = ""
-    rows = [("Von", who), ("Datum", when), ("Betreff", text(msg.get("Subject")).strip())]
+    """Kopfzeilen fürs PDF; bei Weiterleitungen die der Originalnachricht, nicht die der Weiterleitung."""
+    fwd = forwarded_headers(msg)
+    if fwd:
+        rows = [("Von", fwd.get("Von", "")), ("Datum", fwd.get("Datum", "")),
+                ("Betreff", fwd.get("Betreff") or subject(text(msg.get("Subject"))))]
+    else:
+        sender = parseaddr(text(msg.get("From")))
+        who = f"{sender[0]} <{sender[1]}>" if sender[0] and sender[1] else sender[1] or sender[0]
+        try:
+            when = parsedate_to_datetime(msg.get("Date")).strftime("%d.%m.%Y %H:%M") if msg.get("Date") else ""
+        except (TypeError, ValueError):
+            when = ""
+        rows = [("Von", who), ("Datum", when), ("Betreff", subject(text(msg.get("Subject"))))]
     cells = "".join(f"<tr><th>{k}</th><td>{html.escape(v)}</td></tr>" for k, v in rows if v)
     return f'<table class="slipsnap-mailhead">{cells}</table>'
 
@@ -219,8 +290,13 @@ def _render(job: dict) -> bytes:
     return rendered.write_pdf()
 
 
-def file_name(subject: str) -> str:
-    name = re.sub(r"[^\w äöüÄÖÜß.,-]+", "", subject).strip()[:80]
+def subject(value: str) -> str:
+    """Betreff ohne „Fwd:“, „WG:“ usw."""
+    return SUBJECT_PREFIX.sub("", value or "").strip()
+
+
+def file_name(subj: str) -> str:
+    name = re.sub(r"[^\w äöüÄÖÜß.,-]+", "", subject(subj)).strip()[:80]
     return f"{name or 'E-Mail'}.pdf"
 
 
