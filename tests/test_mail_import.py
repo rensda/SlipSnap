@@ -726,3 +726,30 @@ def test_raw_mail_download_and_html_attachment_counts(app, admin):
     r = admin.client.get(f"/api/mail-import/accounts/{acc['id']}/raw", params={"index": 0, "at": acc["skipped_log"][0]["at"]})
     assert r.status_code == 200 and r.content == fake.msgs[b"3"] and r.headers["content-type"].startswith("message/rfc822")
     assert admin.client.get(f"/api/mail-import/accounts/{acc['id']}/raw", params={"index": 5}).status_code == 409
+
+
+def test_iphone_forward_single_html_and_wide_table():
+    """iPhone-Weiterleitung in einem HTML-Teil, Marker mit Zeilenumbruch; feste 900-px-Tabelle passt aufs PDF."""
+    import email
+    import io as _io
+
+    from pypdf import PdfReader
+
+    from app import mail_pdf
+    from app.mail_import import _text
+    body = ('<html><body dir="auto"><div dir="ltr">Von meinem iPhone gesendet</div><div dir="ltr"><br>'
+            '<blockquote type="cite">Anfang der\n weitergeleiteten&nbsp;Nachricht:<br><br></blockquote></div>'
+            '<blockquote type="cite"><div dir="ltr"><b>Von:</b> Apple &lt;no_reply@email.apple.com&gt;<br>'
+            '<b>Datum:</b> 12. Dezember 2026 um 10:00:00 MEZ<br><b>An:</b> rene@example.com<br>'
+            '<b>Betreff:</b> <b>Deine Rechnung von Apple</b><br></div></blockquote>'
+            '<table width="900" style="width:900px"><tr><td>Apple</td><td align="right">RECHNUNGSENDE</td></tr>'
+            '<tr><td>GESAMT</td><td align="right">9,99 €</td></tr></table></body></html>')
+    msg = email.message_from_bytes(html_mail("Wtr: Deine Rechnung von Apple", body))
+    pdf = mail_pdf.to_pdf(msg, *mail_pdf.body(msg), _text)
+    page = PdfReader(_io.BytesIO(pdf)).pages[0]
+    text = page.extract_text()
+    assert "RECHNUNGSENDE" in text and "9,99 €" in text
+    assert "weitergeleiteten" not in text and "iPhone" not in text and "rene@example.com" not in text
+    assert "no_reply@email.apple.com" in text and "Deine Rechnung von Apple" in text
+    assert float(page.mediabox.width) > 600  # breiter als A4 (595 pt), damit nichts abgeschnitten ist
+    assert mail_pdf.file_name("Wtr: Deine Rechnung von Apple") == "Deine Rechnung von Apple.pdf"

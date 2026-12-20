@@ -65,9 +65,17 @@ def _texts(msg: Message) -> dict[str, list[str]]:
     return found
 
 
+_GAP = r"(?:\s|&nbsp;|&#160;|&#xa0;|<[^>]*>)+"  # Leerraum oder Tags zwischen Wörtern (Zeilenumbruch im HTML)
+
+
+def _words(*words: str) -> str:
+    return _GAP.join(words)
+
+
 FORWARD_MARK = re.compile(
-    r"anfang der weitergeleiteten nachricht|begin forwarded message|"
-    r"-{2,}\s*(?:forwarded message|weitergeleitete nachricht|original message|urspr(?:ü|ue|&uuml;)ngliche nachricht)\s*-{2,}",
+    _words("anfang", "der", "weitergeleiteten", "nachricht") + "|" + _words("begin", "forwarded", "message") + "|"
+    r"-{2,}(?:\s|&nbsp;)*(?:" + _words("forwarded", "message") + "|" + _words("weitergeleitete", "nachricht") + "|"
+    + _words("original", "message") + "|" + _words(r"urspr(?:ü|ue|&uuml;)ngliche", "nachricht") + r")(?:\s|&nbsp;)*-{2,}",
     re.I)
 FORWARD_LABELS = (r"von|from|betreff|subject|datum|date|gesendet|sent|an|to|cc|kopie|antwort an|reply-to|"
                   r"weitergeleitet|resent-from")
@@ -75,7 +83,7 @@ FORWARD_LABELS = (r"von|from|betreff|subject|datum|date|gesendet|sent|an|to|cc|k
 _FWD_LINE = re.compile(
     r"(?:\s|&nbsp;|<[^>]*>)*(?:" + FORWARD_LABELS + r")\s*(?:&nbsp;|\s)*:"
     r"(?:(?!<br\b|</div>|</p>|<div\b|<p\b|\n).)*(?:<br[^>]*>|</div>|</p>|\n)?", re.I | re.S)
-SUBJECT_PREFIX = re.compile(r"^\s*((fwd?|wg|aw|re|weiterleitung)\s*:\s*)+", re.I)
+SUBJECT_PREFIX = re.compile(r"^\s*((fwd?|wg|wtr|aw|re|weiterleitung|tr)\s*:\s*)+", re.I)
 
 
 def strip_forward(content: str) -> tuple[str, str]:
@@ -265,6 +273,25 @@ def _limit_self() -> None:
     resource.setrlimit(resource.RLIMIT_AS, (RENDER_MEMORY, RENDER_MEMORY))
 
 
+MARGIN_PX = 12 / 25.4 * 96  # Seitenrand links/rechts (12 mm) in CSS-Pixeln
+MAX_SCALE = 2.5  # breiter wird die Seite nicht
+
+
+def _right_edge(box) -> float:
+    """Rechter Rand des am weitesten rechts liegenden Elements (CSS-Pixel)."""
+    edge = 0.0
+    stack = [box]
+    while stack:
+        b = stack.pop()
+        if hasattr(b, "margin_width") and getattr(b, "position_x", None) is not None:
+            try:
+                edge = max(edge, b.position_x + b.border_width() + b.margin_left)
+            except (TypeError, AttributeError):
+                pass
+        stack.extend(getattr(b, "children", None) or [])
+    return edge
+
+
 def _render(job: dict) -> bytes:
     """Läuft im Umwandlungsprozess: lädt nichts aus dem Netz oder vom Dateisystem."""
     from PIL import Image
@@ -288,8 +315,19 @@ def _render(job: dict) -> bytes:
                 return URLFetcherResponse(url, body=data, headers={"Content-Type": mime})
             return super().fetch(url, headers)
 
-    rendered = HTML(string=job["html"], url_fetcher=MailOnly(), base_url="about:blank").render(
-        stylesheets=[CSS(string=HEAD_CSS)], presentational_hints=True)
+    def render(extra: str = ""):
+        sheets = [CSS(string=HEAD_CSS)] + ([CSS(string=extra)] if extra else [])
+        return HTML(string=job["html"], url_fetcher=MailOnly(), base_url="about:blank").render(
+            stylesheets=sheets, presentational_hints=True)
+
+    rendered = render()
+    # Mails mit fester Breite (z. B. Tabellen mit 700 px) ragen über A4 hinaus und würden rechts abgeschnitten:
+    # dann mit breiterer Seite (gleiches Seitenverhältnis) neu setzen, damit alles drauf ist.
+    width = max((_right_edge(pg._page_box) for pg in rendered.pages[:MAX_PAGES]), default=0)
+    page_w = rendered.pages[0].width if rendered.pages else 0
+    if page_w and width > page_w - MARGIN_PX + 1:
+        scale = min((width + MARGIN_PX) / page_w * 1.02, MAX_SCALE)
+        rendered = render(f"@page {{ size: {210 * scale:.1f}mm {297 * scale:.1f}mm; }}")
     if len(rendered.pages) > MAX_PAGES:
         raise ValueError(f"Mailtext hat mehr als {MAX_PAGES} Seiten")
     return rendered.write_pdf()
