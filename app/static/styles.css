@@ -427,3 +427,4 @@ body.selecting .tabbar { visibility: hidden; }
   body.selecting .tabbar { visibility: visible; }
 }
 .btn-link { align-self: flex-start; background: none; border: 0; padding: 6px 0 2px; color: var(--accent); font: inherit; font-size: 15px; cursor: pointer; }
+.row-links { display: flex; gap: 20px; flex-wrap: wrap; }

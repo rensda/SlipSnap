@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 from .context import AppContext
@@ -110,6 +110,26 @@ def retry_message(account_id: str, body: RetryBody, c: AppContext = Depends(ctx)
     if body.index >= len(entries) or (body.at and entries[body.index].get("at") != body.at):
         raise HTTPException(409, "Liste hat sich geändert, bitte neu laden")
     return c.mail.retry(account_id, body.index)
+
+
+@router.get("/accounts/{account_id}/raw")
+def raw_message(account_id: str, index: int = Query(ge=0, lt=1000), at: str = Query(default="", max_length=40),
+                c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+    """Original einer nicht übernommenen E-Mail als .eml (zur Fehlersuche)."""
+    entries = _get(c, account_id).get("skipped_log") or []
+    if index >= len(entries) or (at and entries[index].get("at") != at):
+        raise HTTPException(409, "Liste hat sich geändert, bitte neu laden")
+    try:
+        data = c.mail.raw(account_id, index)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        from .mail_import import _message
+        raise HTTPException(502, _message(exc)) from exc
+    return Response(data, media_type="message/rfc822",
+                    headers={"Content-Disposition": 'attachment; filename="mail.eml"', "Cache-Control": "no-store"})
 
 
 @router.post("/run")
