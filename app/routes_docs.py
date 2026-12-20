@@ -12,7 +12,7 @@ import secrets
 import tempfile
 import zipfile
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -749,6 +749,8 @@ def store_document(c: AppContext, owner_id: int, visibility: str, wrap_key: byte
     return doc_id, dek
 
 
+MAX_AMOUNT_DIGITS = 9  # Beträge ab 1.000.000.000 sind Tippfehler oder Angriffe
+
 def _clean_meta(m: dict) -> dict:
     out = {
         "title": (m.get("title") or "").strip()[:200],
@@ -778,7 +780,10 @@ def _clean_meta(m: dict) -> dict:
             amount = Decimal(str(m["amount"]).replace(",", ".").replace(" ", ""))
         except InvalidOperation as exc:
             raise HTTPException(400, "Ungültiger Betrag") from exc
-        out["amount"] = f"{amount:.2f}"
+        # Exponenten wie 9E+999999999 würden beim Formatieren Gigabytes belegen, NaN bricht Sortierungen
+        if not amount.is_finite() or (amount and amount.adjusted() >= MAX_AMOUNT_DIGITS):
+            raise HTTPException(400, "Ungültiger Betrag")
+        out["amount"] = f"{amount.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP):.2f}"
         out["currency"] = (m.get("currency") or "EUR")[:3].upper()
     if m.get("doc_date"):
         try:
