@@ -192,7 +192,8 @@ def test_more_folders_and_junk(app, admin):
     fake = FolderImap({
         "INBOX": {b"1": message("Newsletter")},
         "Rechnungen": {b"1": message("Strom", parts=[(pdf, "application", "pdf", "strom.pdf", False)])},
-        "Junk": {b"7": message("ASFINAG Rechnung", parts=[(pdf_bytes("gray"), "application", "octet-stream", "RE.pdf", False)])},
+        "Junk": {b"7": message("ASFINAG Rechnung", parts=[(pdf_bytes("gray"), "application", "octet-stream", "RE.pdf", False)]),
+                 b"5": html_mail("Deine Rechnung von Apple", "<p>Rechnung Nr. 99, Gesamt 9,99 €</p>")},
         "Gesendet": {b"1": message("Antwort", parts=[(pdf, "application", "pdf", "x.pdf", False)])},
     })
     ctx = app.state.ctx
@@ -203,12 +204,13 @@ def test_more_folders_and_junk(app, admin):
         "folder": "INBOX, Rechnungen, Gibtsnicht", "include_junk": True})
     assert r.status_code == 200 and r.json()["include_junk"] is True
     r = admin.client.post("/api/mail-import/run").json()
-    assert r["imported"] == 1 and r["skipped"] == 2
+    assert r["imported"] == 1 and r["skipped"] == 3
     assert r["ok"] is False and r["error"] == "x: Ordner nicht gefunden: Gibtsnicht"
     log = first(admin)["skipped_log"]
     reasons = {e["subject"]: (e["folder"], e["reason"]) for e in log}
     assert reasons["Newsletter"] == ("INBOX", "Kein PDF- oder Bild-Anhang, Mailtext sieht nicht nach Rechnung aus")
     assert reasons["ASFINAG Rechnung"] == ("Junk", "Spam-Ordner: wird nur mit eingeschaltetem Virenscan übernommen")
+    assert reasons["Deine Rechnung von Apple"] == ("Junk", "Spam-Ordner: wird nur mit eingeschaltetem Virenscan übernommen")
 
     # Mit Virenscan: PDF aus dem Spam-Ordner wird übernommen und als „Spam“ markiert, Bilder nicht
     class Scanner:
@@ -223,12 +225,15 @@ def test_more_folders_and_junk(app, admin):
     fake.folders["Junk"][b"8"] = message("ASFINAG Rechnung 2", parts=[(pdf_bytes("yellow"), "application", "pdf", "RE.pdf", False)])
     # dieselbe Datei wie „Strom“: wird nicht nochmals angelegt
     fake.folders["Junk"][b"10"] = message("Strom nochmal", parts=[(pdf, "application", "pdf", "strom.pdf", False)])
+    fake.folders["Junk"][b"11"] = html_mail("Deine Rechnung von Apple 2", "<p>Rechnung Nr. 100, Gesamt 19,99 €</p>")
     fake.folders["Junk"][b"9"] = message("Foto", parts=[(jpeg_bytes() * 40, "image", "jpeg", "x.jpg", False)])
     r = admin.client.post("/api/mail-import/run").json()
-    assert r["imported"] == 1 and r["skipped"] == 2
+    assert r["imported"] == 2 and r["skipped"] == 2
     docs = {d["meta"]["notes"]: d["meta"]["tags"] for d in admin.client.get("/api/docs").json()["documents"]}
     assert docs["Per E-Mail von rechnung@shop.example: ASFINAG Rechnung 2"] == ["E-Mail", "Spam"]
     assert docs["Per E-Mail von rechnung@shop.example: Strom"] == ["E-Mail"]
+    apple = next(k for k in docs if "Deine Rechnung von Apple 2" in k)
+    assert docs[apple] == ["E-Mail", "Spam"] and "Aus dem Mailtext als PDF erstellt" in apple
     log = first(admin)["skipped_log"]
     reasons = {e["subject"]: e["reason"] for e in log}
     assert reasons["Foto"] == "Spam-Ordner: nur PDF-Anhänge werden übernommen"
@@ -508,6 +513,78 @@ def test_invoice_detection():
     assert looks_like_invoice("Order confirmation Total EUR 1.234,50")
     assert not looks_like_invoice("Rechnung folgt in Kürze")
     assert not looks_like_invoice("Nur heute 19,99 € statt 29,99 € – jetzt zugreifen")
+
+
+def test_invoice_detection_without_currency_sign():
+    from app.mail_pdf import looks_like_invoice
+    assert looks_like_invoice("Rechnung 480140 Rechnungsdatum: 17.09.2026 Gesamt 2.217,48")
+    assert looks_like_invoice("Gesamt 2.362,38 EUR Rechnung 480140")
+    assert not looks_like_invoice("Ihr Paket kommt am 17.09.2026, Sendungsnummer 123456")
+
+
+FWD_HEAD_HTML = ('<div>Anfang der weitergeleiteten Nachricht:</div><br><blockquote type="cite">'
+                 '<div><span><b>Von: </b></span><span>WerksRaeder24 &lt;<a href="mailto:info@shop.example">'
+                 'info@shop.example</a>&gt;</span></div>'
+                 '<div><span><b>Betreff: </b></span><span><b>Ihre Rechnung 480140 von Werksräder24 GmbH</b></span></div>'
+                 '<div><span><b>Datum: </b></span><span>17. September 2026 um 10:12:00 MESZ</span></div>'
+                 '<div><span><b>An: </b></span><span>rene@example.com</span></div><br>')
+
+
+def forwarded_mail():
+    """Weiterleitung aus der iPhone-Mail-App: text/plain, dann zwei HTML-Teile; die Rechnung steckt im zweiten."""
+    from email.mime.multipart import MIMEMultipart
+    from email.mime.text import MIMEText
+    m = MIMEMultipart("alternative")
+    m["From"] = "Rene <rene@example.com>"
+    m["Subject"] = "Fwd: Ihre Rechnung 480140 von Werksräder24 GmbH"
+    m["Date"] = "Sun, 20 Dec 2026 15:34:00 +0100"
+    m.attach(MIMEText("Anfang der weitergeleiteten Nachricht:\n\nVon: WerksRaeder24 <info@shop.example>\n"
+                      "Betreff: Ihre Rechnung 480140 von Werksräder24 GmbH\nDatum: 17. September 2026 um 10:12:00 MESZ\n"
+                      "An: rene@example.com\n\nGeschäftsführung: X\nAGB: http://x.example/agb/", "plain"))
+    mixed = MIMEMultipart("mixed")
+    mixed.attach(MIMEText(f"<html><body>{FWD_HEAD_HTML}<div>Geschäftsführung: X</div>"
+                          "<div>AGB: http://x.example/agb/</div></blockquote></body></html>", "html"))
+    mixed.attach(MIMEText("<html><head><style>td{font-size:9pt}</style></head><body><b>Rechnung 480140</b>"
+                          "<table><tr><td>Winterkompletträder</td><td>2.217,48</td></tr>"
+                          "<tr><td>Gesamt</td><td>2.362,38 EUR</td></tr></table></body></html>", "html"))
+    m.attach(mixed)
+    return m.as_bytes()
+
+
+def imported_pdf_text(app, admin, raw):
+    import io as _io
+
+    from pypdf import PdfReader
+    fake = FakeImap({b"1": raw})
+    ctx = app.state.ctx
+    ctx.mail = MailImporter(ctx, connect_fn=lambda cfg: fake)
+    me = next(u["id"] for u in admin.client.get("/api/users").json()["users"])
+    ctx.mail.save(owner_id=me, host="imap.example.com", username="x", password="y")
+    r = ctx.mail.run()
+    assert (r["imported"], r["skipped"]) == (1, 0), (r, first(admin)["skipped_log"])
+    d = admin.client.get("/api/docs").json()["documents"][0]
+    full = admin.client.get(f"/api/docs/{d['id']}").json()
+    pdf = admin.client.get(f"/api/docs/{d['id']}/pages/1").content
+    return full, "\n".join(pg.extract_text() for pg in PdfReader(_io.BytesIO(pdf)).pages)
+
+
+def test_forwarded_invoice_in_second_html_part_is_imported(app, admin):
+    full, text = imported_pdf_text(app, admin, forwarded_mail())
+    assert "2.362,38 EUR" in text and "Rechnung 480140" in text
+    # nur die Rechnung, nie der Weiterleitungs-Kopf
+    assert "weitergeleiteten" not in text and "AGB" not in text and "rene@example.com" not in text
+    assert "info@shop.example" in text and "17. September 2026" in text  # Kopfzeilen der Originalnachricht
+    assert full["meta"]["original_names"] == ["Ihre Rechnung 480140 von Werksräder24 GmbH.pdf"]
+
+
+def test_forwarded_invoice_in_one_html_part_drops_forward_head(app, admin):
+    raw = html_mail("WG: Ihre Rechnung 77", "<html><body><div>Bitte ablegen</div>"
+                    "<div>---------- Forwarded message ---------<br>From: <b>Shop</b> &lt;info@shop.example&gt;<br>"
+                    "Date: Mon, 14 Dec 2026<br>Subject: Ihre Rechnung 77<br>To: &lt;rene@example.com&gt;<br></div><br>"
+                    "<p>Rechnung 77</p><p>Gesamtbetrag 19,90 €</p></body></html>")
+    _, text = imported_pdf_text(app, admin, raw)
+    assert "Gesamtbetrag 19,90 €" in text and "Shop <info@shop.example>" in text
+    assert "Forwarded" not in text and "Bitte ablegen" not in text and "rene@example.com" not in text
 
 
 def test_mail_text_is_scanned_before_conversion(app, admin, monkeypatch):
