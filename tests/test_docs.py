@@ -276,3 +276,22 @@ def test_upload_processing_limited_and_off_event_loop():
     assert running["max"] == routes_docs.UPLOAD_SLOTS == 2
     assert loop_threads == {False}
     assert ticks > 10  # die Ereignisschleife lief während der Verarbeitung weiter
+
+
+def test_amount_rejects_exponent_nan_and_huge_values(admin):
+    doc = admin.upload("shared").json()
+    for bad in ("9E+999999999", "NaN", "Infinity", "-inf", "1e9", "1000000000"):
+        r = admin.client.patch(f"/api/docs/{doc['id']}", json={"amount": bad})
+        assert r.status_code == 400, bad
+    r = admin.client.patch(f"/api/docs/{doc['id']}", json={"amount": "12,345"})
+    assert r.status_code == 200 and r.json()["meta"]["amount"] == "12.35"
+
+
+def test_delete_user_disables_their_mail_accounts(app, family):
+    admin, anna = family
+    anna_id = anna.upload("shared").json()["owner"]["id"]
+    mail = app.state.ctx.mail
+    mail.save(owner_id=anna_id, host="imap.example.com", username="x", password="y", enabled=True)
+    assert admin.client.delete(f"/api/users/{anna_id}").status_code == 200
+    acc = mail.config()
+    assert acc["owner_id"] is None and acc["enabled"] is False

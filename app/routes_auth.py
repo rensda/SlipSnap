@@ -232,6 +232,8 @@ def register_finish(body: RegisterFinish, response: Response, c: AppContext = De
 
     if mode != "add":
         _login(c, response, session, user_id, user_key)
+    elif passphrase is not None:
+        c.sessions.delete_user(user_id, keep=session.sid)  # Passphrase geändert: andere Geräte abmelden
     return {"ok": True, "recovery_code": recovery_code}
 
 
@@ -307,6 +309,9 @@ def unlock(body: Unlock, response: Response, c: AppContext = Depends(ctx), sessi
         raise HTTPException(400, "Bitte zuerst mit dem Passkey anmelden")
     user_id = pending["user_id"]
     with c.db.transaction() as conn:
+        # Parallele Anfragen warten hier aufeinander: Zähler erst jetzt prüfen, sonst mehr Versuche als erlaubt
+        if session.peek_pending("unlock") is not pending or pending["tries"] >= MAX_UNLOCK_TRIES:
+            raise HTTPException(401, "Zu viele Fehlversuche, bitte neu anmelden")
         if body.passphrase:
             user_key = keys.unwrap(conn, user_id, "passphrase", body.passphrase)
         elif body.recovery_code:

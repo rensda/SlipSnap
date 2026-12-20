@@ -483,8 +483,23 @@ def test_mail_pdf_loads_nothing_from_outside(monkeypatch):
     msg = email.message_from_bytes(html_mail("Rechnung", '<link rel="stylesheet" href="https://x.example/a.css">'
                                              '<img src="https://x.example/p.gif"><img src="file:///etc/passwd">Summe 5,00 €'))
     kind, content = mail_pdf.body(msg)
-    assert mail_pdf.to_pdf(msg, kind, content, _text)[:5] == b"%PDF-"
+    # im selben Prozess umwandeln, damit der Fallen-Opener greift (to_pdf nutzt einen eigenen Prozess)
+    assert mail_pdf._render(mail_pdf._job(msg, kind, content, _text))[:5] == b"%PDF-"
     assert calls == []
+    assert mail_pdf.to_pdf(msg, kind, content, _text)[:5] == b"%PDF-"
+
+
+def test_mail_pdf_page_flood_is_rejected():
+    import email
+
+    import pytest
+
+    from app import mail_pdf
+    from app.mail_import import _text
+    flood = '<p style="break-after:page">x</p>' * (mail_pdf.MAX_PAGES + 5)
+    msg = email.message_from_bytes(html_mail("Rechnung", f"Summe 5,00 € {flood}"))
+    with pytest.raises(RuntimeError, match="Seiten"):
+        mail_pdf.to_pdf(msg, *mail_pdf.body(msg), _text)
 
 
 def test_invoice_detection():
