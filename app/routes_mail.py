@@ -97,6 +97,21 @@ def run_account(account_id: str, c: AppContext = Depends(ctx), _: CurrentUser = 
     return c.mail.run(account_id)
 
 
+class RetryBody(BaseModel):
+    index: int = Field(ge=0, lt=1000)
+    at: str = Field(default="", max_length=40)  # Zeitpunkt des Eintrags: schützt vor Verwechslung
+
+
+@router.post("/accounts/{account_id}/retry")
+def retry_message(account_id: str, body: RetryBody, c: AppContext = Depends(ctx),
+                  _: CurrentUser = Depends(admin_user)):
+    """Eine nicht übernommene E-Mail neu einlesen, egal ob sie im Postfach gelesen oder ungelesen ist."""
+    entries = _get(c, account_id).get("skipped_log") or []
+    if body.index >= len(entries) or (body.at and entries[body.index].get("at") != body.at):
+        raise HTTPException(409, "Liste hat sich geändert, bitte neu laden")
+    return c.mail.retry(account_id, body.index)
+
+
 @router.post("/run")
 def run_all(c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
     return c.mail.run_all()
