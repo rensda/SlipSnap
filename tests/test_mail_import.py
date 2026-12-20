@@ -26,6 +26,22 @@ def message(subject="Ihre Rechnung", parts=()):
     return m.as_bytes()
 
 
+def imap_search(uids, seen, args):
+    """UID SEARCH wie ein echter Server: UNSEEN, ALL oder „UID n:*“ (liefert bei leerem Bereich die höchste UID)."""
+    nums = sorted(int(u) for u in uids)
+    crit = args[-1]
+    if crit == "UNSEEN":
+        out = [n for n in nums if str(n).encode() not in seen]
+    elif crit == "ALL":
+        out = nums
+    elif crit.startswith("UID "):
+        lo = int(crit[4:].split(":")[0])
+        out = [n for n in nums if n >= lo] or nums[-1:]
+    else:
+        raise AssertionError(crit)
+    return "OK", [" ".join(map(str, out)).encode()]
+
+
 class FakeImap:
     def __init__(self, msgs):
         self.msgs = dict(msgs)  # uid -> bytes
@@ -37,13 +53,16 @@ class FakeImap:
 
     def uid(self, cmd, *args):
         if cmd == "SEARCH":
-            return "OK", [b" ".join(u for u in self.msgs if u not in self.seen)]
+            return imap_search(self.msgs, self.seen, args)
         if cmd == "FETCH":
             return "OK", [(b"1 (BODY[] {n}", self.msgs[args[0]]), b")"]
         if cmd == "STORE":
             self.seen.add(args[0])
             return "OK", [b""]
         raise AssertionError(cmd)
+
+    def response(self, code):
+        return code, [b"42"]
 
     def logout(self):
         self.logged_out = True
@@ -175,7 +194,7 @@ class FolderImap:
     def uid(self, cmd, *args):
         msgs = self.folders[self.current]
         if cmd == "SEARCH":
-            return "OK", [b" ".join(u for u in msgs if (self.current, u) not in self.seen)]
+            return imap_search(msgs, {u for f, u in self.seen if f == self.current}, args)
         if cmd == "FETCH":
             return "OK", [(b"1 (BODY[] {n}", msgs[args[0]]), b")"]
         if cmd == "STORE":
@@ -617,11 +636,64 @@ def test_mail_text_is_scanned_before_conversion(app, admin, monkeypatch):
     sc.error = virusscan.Infected("Eicar-Test-Signature")
     assert ctx.mail.run()["imported"] == 0 and converted == [] and fake.seen == {b"1"}
     assert first(admin)["skipped_log"][0]["reason"] == "Schadsoftware gefunden: Eicar-Test-Signature – nicht gespeichert"
-    # Dienst weg: ungelesen lassen
-    fake.seen.clear()
+    # Dienst weg: beim nächsten Abruf nochmals versuchen
+    fake.msgs[b"2"] = invoice
     sc.error = virusscan.Unavailable("Virenscan nicht erreichbar (clamav:3310)")
-    assert ctx.mail.run()["imported"] == 0 and converted == [] and fake.seen == set()
+    assert ctx.mail.run()["imported"] == 0 and converted == [] and b"2" not in fake.seen
     # sauber: erst die Mail, dann das erzeugte PDF geprüft
     sc.error, sc.scanned[:] = None, []
     assert ctx.mail.run()["imported"] == 1
     assert sc.scanned == [[invoice[:5]], [b"%PDF-"]]
+
+
+def test_read_mail_is_imported_and_processed_only_once(app, admin):
+    """Neue Mails werden übernommen, auch wenn sie im Postfach schon gelesen sind; jede nur einmal."""
+    fake = FakeImap({b"1": message("Alt", parts=[(pdf_bytes("red"), "application", "pdf", "a.pdf", False)])})
+    fake.seen.add(b"1")  # vor dem ersten Abruf schon gelesen: gehört zum Altbestand, wird nicht geholt
+    ctx = app.state.ctx
+    ctx.mail = MailImporter(ctx, connect_fn=lambda cfg: fake)
+    me = next(u["id"] for u in admin.client.get("/api/users").json()["users"])
+    ctx.mail.save(owner_id=me, host="imap.example.com", username="x", password="y")
+    assert ctx.mail.run()["imported"] == 0
+    fake.msgs[b"2"] = message("Neu", parts=[(pdf_bytes("green"), "application", "pdf", "b.pdf", False)])
+    fake.seen.add(b"2")  # z. B. am Handy schon geöffnet
+    assert ctx.mail.run()["imported"] == 1
+    fake.seen.clear()  # auf ungelesen stellen ändert nichts: schon verarbeitet
+    assert ctx.mail.run()["imported"] == 0
+    assert ctx.mail.config()["uid_state"]["INBOX"]["last"] == 2
+
+
+def test_retry_skipped_mail_from_list(app, admin):
+    fake = FakeImap({b"1": forwarded_mail()})
+    ctx = app.state.ctx
+    ctx.mail = MailImporter(ctx, connect_fn=lambda cfg: fake)
+    me = next(u["id"] for u in admin.client.get("/api/users").json()["users"])
+    ctx.mail.save(owner_id=me, host="imap.example.com", username="x", password="y", body_pdf=False)
+    assert ctx.mail.run()["imported"] == 0
+    acc = first(admin)
+    entry = acc["skipped_log"][0]
+    assert entry["uid"] == 1 and entry["validity"] == "42"
+    ctx.mail.save(body_pdf=True)
+    url = f"/api/mail-import/accounts/{acc['id']}/retry"
+    assert admin.client.post(url, json={"index": 0, "at": "falsch"}).status_code == 409
+    r = admin.client.post(url, json={"index": 0, "at": entry["at"]}).json()
+    assert r["ok"] and r["imported"] == 1, r
+    assert first(admin)["skipped_log"] == []
+    assert len(admin.client.get("/api/docs").json()["documents"]) == 1
+
+
+def test_retry_old_entry_without_uid_finds_mail_by_subject(app, admin):
+    """Einträge von früher (ohne gemerkte UID) werden über Absender und Betreff im Ordner gesucht."""
+    fake = FakeImap({b"7": forwarded_mail(), b"8": message("Anderes")})
+    fake.seen.update({b"7", b"8"})
+    ctx = app.state.ctx
+    ctx.mail = MailImporter(ctx, connect_fn=lambda cfg: fake)
+    me = next(u["id"] for u in admin.client.get("/api/users").json()["users"])
+    ctx.mail.save(owner_id=me, host="imap.example.com", username="x", password="y", skipped_log=[{
+        "at": "2026-12-20T15:35:00", "folder": "INBOX", "from": "rene@example.com",
+        "subject": "Fwd: Ihre Rechnung 100200 von Werksräder24 GmbH",
+        "reason": "Kein PDF- oder Bild-Anhang, Mailtext sieht nicht nach Rechnung aus", "parts": []}])
+    r = admin.client.post(f"/api/mail-import/accounts/{first(admin)['id']}/retry",
+                          json={"index": 0, "at": "2026-12-20T15:35:00"}).json()
+    assert r["ok"] and r["imported"] == 1, r
+    assert first(admin)["skipped_log"] == []
