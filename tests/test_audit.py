@@ -52,3 +52,20 @@ def test_audit_system_purge(app, family):
     trash.purge(app.state.ctx, now=datetime.now(timezone.utc) + timedelta(days=31))
     e = admin.client.get("/api/audit").json()["entries"][0]
     assert e["action"] == "purge" and e["system"] is True and e["detail"] == {"auto": True}
+
+
+def test_audit_owner_not_shown_as_new_user_after_delete(app, family):
+    """Ein nach dem Löschen angelegter Benutzer bekommt nicht die ID des gelöschten –
+    alte Protokolleinträge erscheinen nicht unter seinem Namen."""
+    admin, anna = family
+    anna.upload("private")
+    anna_id = next(u["id"] for u in admin.client.get("/api/users").json()["users"] if u["username"] == "anna")
+    assert admin.client.delete(f"/api/users/{anna_id}").status_code == 200
+    r = admin.client.post("/api/users", json={"username": "ben", "display_name": "Ben"})
+    assert r.status_code == 200, r.text
+    ben_id = next(u["id"] for u in admin.client.get("/api/users").json()["users"] if u["username"] == "ben")
+    assert ben_id != anna_id
+    entries = admin.client.get("/api/audit").json()["entries"]
+    create = next(e for e in entries if e["action"] == "create")
+    assert create["user"] == "Anna" and create["owner"] != "Ben"
+    assert all(e["owner"] != "Ben" for e in entries)

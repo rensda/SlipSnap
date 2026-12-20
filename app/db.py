@@ -92,7 +92,19 @@ class Database:
         applied = []
         for version, sql in pending:
             with self.connect() as conn:
-                conn.executescript(f"BEGIN;\n{sql}\nINSERT INTO schema_version(version) VALUES ({version});\nCOMMIT;")
+                # Fremdschlüssel aus, damit Tabellen umgebaut werden können (DROP TABLE würde sonst
+                # ON DELETE CASCADE auslösen). Vor dem COMMIT wird die Integrität geprüft.
+                conn.execute("PRAGMA foreign_keys = OFF")
+                try:
+                    conn.executescript(f"BEGIN;\n{sql}\nINSERT INTO schema_version(version) VALUES ({version});")
+                    broken = conn.execute("PRAGMA foreign_key_check").fetchall()
+                    if broken:
+                        raise RuntimeError(f"Migration {version}: Fremdschlüssel verletzt ({len(broken)} Zeilen)")
+                    conn.execute("COMMIT")
+                except BaseException:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                    raise
             applied.append(version)
         return applied
 
