@@ -289,7 +289,7 @@ function showRecoveryCode(code) {
 
 // ---------------------------------------------------------------- Zustand und Routing
 const state = { user: null, setupRequired: false, version: "", docs: null, summary: null, filter: "all", query: "", capture: [],
-  filters: { year: "", month: "", category: "", doc_type: "", tag: "", owner: "", merchant: "" }, ovOwner: "", ovMerchant: "", owners: {}, categories: null, types: null };
+  filters: { year: "", month: "", category: "", doc_type: "", tag: "", owner: "", merchant: "", counted: "" }, ovOwner: "", ovMerchant: "", owners: {}, categories: null, types: null };
 
 async function loadCategories(force = false) {
   if (!state.categories || force) state.categories = (await api("/api/categories")).categories;
@@ -626,10 +626,10 @@ function drawList() {
     ${d.is_owner ? `<div class="sw-bg sw-l"><button data-act="vis" class="${d.visibility === "private" ? "bg-indigo" : "bg-gray"}">${icon(d.visibility === "private" ? "people" : "lock")}<span>${d.visibility === "private" ? "Für alle" : "Nur für mich"}</span></button></div>` : ""}
     <div class="sw-bg sw-r"><button data-act="share" class="bg-blue">${icon("share")}<span>Teilen</span></button>${d.is_owner || state.user.is_admin ? `<button data-act="del" class="bg-red">${icon("trash")}<span>Löschen</span></button>` : ""}</div>
     <a class="cell doc-cell indent${sel ? " picking" : ""}${sel && sel.has(d.id) ? " picked" : ""}" href="#/dokument/${d.id}"${sel ? ` role="checkbox" aria-checked="${sel.has(d.id)}"` : ""}>${sel ? `<span class="pick">${icon("check")}</span>` : ""}${leadWithOrigin(d)}
-      <div class="grow"><div class="row-between"><span class="title ellipsis">${esc(docTitle(d))}</span><span class="amount">${fmtAmount(d.meta.amount, d.meta.currency)}</span></div>
+      <div class="grow"><div class="row-between"><span class="title ellipsis">${esc(docTitle(d))}</span><span class="amount${d.meta.uncounted ? " uncounted" : ""}">${fmtAmount(d.meta.amount, d.meta.currency)}</span></div>
       <div class="meta">${d.visibility === "private" ? icon("lock") : icon("people")}<span>${esc(fmtDate(docDate(d)))}</span>
       ${d.category ? `${dot(d.category.color)}<span class="ellipsis">${esc(d.category.name)}</span>` : ""}
-      ${d.category ? "" : `<span class="pill">${esc(d.meta.doc_type)}</span>`}${d.ocr_status === "pending" ? '<span class="pill working">Text wird erkannt…</span>' : ""}${d.same_file ? '<span class="pill warn">Doppelt</span>' : ""}${d.is_owner ? "" : `<span>· ${esc(d.owner.name)}</span>`}</div></div>
+      ${d.category ? "" : `<span class="pill">${esc(d.meta.doc_type)}</span>`}${d.ocr_status === "pending" ? '<span class="pill working">Text wird erkannt…</span>' : ""}${d.same_file ? '<span class="pill warn">Doppelt</span>' : ""}${d.meta.uncounted ? '<span class="pill">Nicht mitgezählt</span>' : ""}${d.is_owner ? "" : `<span>· ${esc(d.owner.name)}</span>`}</div></div>
       ${sel ? "" : icon("chev", "chev")}</a></div>`).join("")}</div>`).join("");
   paintDots(list);
   paintMono(list);
@@ -672,8 +672,10 @@ function drawSelBar() {
   document.body.classList.toggle("selecting", true);
   const n = state.sel.size;
   bar.innerHTML = `<span class="count">${n ? `${n} ausgewählt` : "Dokumente antippen"}</span>
-    <button class="btn" id="selcat" ${n ? "" : "disabled"}>Kategorie zuweisen</button>`;
+    <button class="btn secondary" id="selcnt" ${n ? "" : "disabled"}>Mitzählen</button>
+    <button class="btn" id="selcat" ${n ? "" : "disabled"}>Kategorie</button>`;
   $("#selcat", bar).onclick = bulkCategorySheet;
+  $("#selcnt", bar).onclick = bulkCountedSheet;
 }
 
 async function bulkCategorySheet() {
@@ -692,6 +694,27 @@ async function bulkCategorySheet() {
       const cat = cats.find((c) => c.id === cid);
       close(); haptic();
       toast(cat ? `${ids.length} ${ids.length === 1 ? "Dokument" : "Dokumente"} → ${cat.name}` : "Kategorie entfernt");
+      state.sel = null; drawSelBar();
+      await loadDocs();
+    })));
+  });
+}
+
+// Mehrere Belege aus Summen und Statistiken nehmen (z. B. ausgelegtes Geld) oder wieder mitzählen
+function bulkCountedSheet() {
+  const ids = [...(state.sel || [])];
+  if (!ids.length) return;
+  const n = `${ids.length} ${ids.length === 1 ? "Dokument" : "Dokumente"}`;
+  openSheet(`${sheetNav(n, "Abbrechen")}<main>
+    <div class="section-title">In Summen und Statistiken</div><div class="group">
+    <button class="cell" data-u="1"><span class="grow left">Nicht mitzählen</span></button>
+    <button class="cell" data-u="0"><span class="grow left">Wieder mitzählen</span></button></div>
+    <div class="section-foot">Für Belege, die du nur aufbewahrst, z. B. ausgelegtes Geld, das du zurückbekommst. Die Dokumente bleiben gespeichert und durchsuchbar.</div></main>`, (el, close) => {
+    $$("[data-u]", el).forEach((b) => (b.onclick = () => busy(b, async () => {
+      const uncounted = b.dataset.u === "1";
+      await api("/api/docs/counted", { method: "POST", json: { ids, uncounted } });
+      close(); haptic();
+      toast(`${n} ${uncounted ? "nicht mitgezählt" : "wieder mitgezählt"}`);
       state.sel = null; drawSelBar();
       await loadDocs();
     })));
@@ -745,6 +768,7 @@ function drawChips() {
   if (f.tag) chips.push(["tag", `#${f.tag}`]);
   if (f.owner) chips.push(["owner", state.owners[f.owner] || "Person"]);
   if (f.merchant) chips.push(["merchant", f.merchant]);
+  if (f.counted) chips.push(["counted", f.counted === "no" ? "Nicht mitgezählt" : "Nur mitgezählte"]);
   const cur = docParams().toString();
   const favs = state.favs || [];
   const isFav = favs.some((x) => x.params === cur);
@@ -783,6 +807,7 @@ async function filterSheet() {
       <div class="cell"><label for="ft">Art</label><select id="ft"><option value="">Alle</option>${types.map((t) => `<option ${t === f.doc_type ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></div>
       <div class="cell"><label for="fg">Schlagwort</label><select id="fg"><option value="">Alle</option>${ov.tags.map((t) => `<option ${t.name === f.tag ? "selected" : ""}>${esc(t.name)}</option>`).join("")}</select></div>
       <div class="cell"><label for="fh">Händler</label><select id="fh"><option value="">Alle</option>${(ov.merchants || []).map((m) => `<option ${m.name.toLowerCase() === (f.merchant || "").toLowerCase() ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</select></div>
+      <div class="cell"><label for="fn">Mitzählen</label><select id="fn"><option value="">Alle</option><option value="yes" ${f.counted === "yes" ? "selected" : ""}>Nur mitgezählte</option><option value="no" ${f.counted === "no" ? "selected" : ""}>Nur nicht mitgezählte</option></select></div>
       ${ov.owners.length > 1 ? `<div class="cell"><label for="fo">Person</label><select id="fo"><option value="">Alle</option>${ov.owners.map((o) => `<option value="${o.id}" ${String(o.id) === String(f.owner) ? "selected" : ""}>${esc(o.name)}</option>`).join("")}</select></div>` : ""}
     </div>
     ${(state.favs || []).length ? `<div class="section-title">Favoriten</div><div class="group">${state.favs.map((x) => `
@@ -794,10 +819,10 @@ async function filterSheet() {
       b.closest(".cell").remove(); drawChips();
     })));
     $("#ok", el).onclick = () => {
-      Object.assign(f, { year: $("#fy", el).value, month: $("#fm", el).value, category: $("#fc", el).value, doc_type: $("#ft", el).value, tag: $("#fg", el).value, merchant: $("#fh", el).value, owner: $("#fo", el) ? $("#fo", el).value : "" });
+      Object.assign(f, { year: $("#fy", el).value, month: $("#fm", el).value, category: $("#fc", el).value, doc_type: $("#ft", el).value, tag: $("#fg", el).value, merchant: $("#fh", el).value, counted: $("#fn", el).value, owner: $("#fo", el) ? $("#fo", el).value : "" });
       close(); drawChips(); loadDocs();
     };
-    $("#reset", el).onclick = () => { Object.assign(f, { year: "", month: "", category: "", doc_type: "", tag: "", owner: "", merchant: "" }); close(); drawChips(); loadDocs(); };
+    $("#reset", el).onclick = () => { Object.assign(f, { year: "", month: "", category: "", doc_type: "", tag: "", owner: "", merchant: "", counted: "" }); close(); drawChips(); loadDocs(); };
   });
 }
 
@@ -822,7 +847,7 @@ async function viewOverview() {
     });
   }
   const other = ov.owners.find((o) => String(o.id) === String(state.ovOwner) && !o.is_me);
-  const go = (filters) => { Object.assign(state.filters, { year: "", month: "", category: "", doc_type: "", tag: "", owner: state.ovOwner, merchant: state.ovMerchant }, filters); state.query = ""; location.hash = "#/"; };
+  const go = (filters) => { Object.assign(state.filters, { year: "", month: "", category: "", doc_type: "", tag: "", owner: state.ovOwner, merchant: state.ovMerchant, counted: "" }, filters); state.query = ""; location.hash = "#/"; };
   const cell = (attrs, left, count, total) => `<button class="cell" ${attrs}>${left}<span class="value">${count}${Number(total) ? ` · ${fmtAmount(total, "EUR")}` : ""}</span>${icon("chev", "chev")}</button>`;
   const TOP = 8;
   const mcell = (m, i) => `<button class="cell${i >= TOP ? " more-m hidden" : ""}" data-h="${esc(m.name)}"><span class="grow ellipsis">${esc(m.name)}</span><span class="value">${m.count}${Number(m.total) ? ` · ${fmtAmount(m.total, "EUR")}` : ""}</span>${icon("chev", "chev")}</button>`;
@@ -835,6 +860,8 @@ async function viewOverview() {
   $("#ov").innerHTML = state.ovMerchant && !ov.summary.count ? merchantBar : !ov.summary.count ? `<div class="empty">${icon("chart", "big")}<h2>Noch nichts da</h2><p>Sobald Dokumente erfasst sind, siehst du hier Jahre, Monate und Kategorien.</p></div>` : `
     ${merchantBar}
     <div class="stats"><div><b>${ov.summary.count}</b><span>Dokumente</span></div><div><b>${fmtAmount(ov.summary.total, "EUR") || "–"}</b><span>Summe</span></div></div>
+    ${ov.uncounted && ov.uncounted.count ? `<div class="group"><button class="cell" id="uncnt"><span class="grow">Nicht mitgezählt</span><span class="value">${ov.uncounted.count}${Number(ov.uncounted.total) ? ` · ${fmtAmount(ov.uncounted.total, "EUR")}` : ""}</span>${icon("chev", "chev")}</button></div>
+      <div class="section-foot">Aufbewahrte Belege, z. B. ausgelegtes Geld. Ihre Beträge fehlen in allen Summen, Trends und Produkten.</div>` : ""}
     ${other ? `<div class="section-foot">Nur Dokumente, die ${esc(other.name)} für alle freigegeben hat. Private Dokumente anderer sind nicht sichtbar.</div>` : ""}
     ${!state.ovOwner && ov.owners.length > 1 ? `<div class="section-title">Pro Person</div><div class="group">
       ${ov.owners.map((o) => cell(`data-o="${o.id}"`, `<span class="grow">${esc(o.name)}${o.is_me ? ' <span class="sub">(ich)</span>' : ""}</span>`, o.count, o.total)).join("")}</div>` : ""}
@@ -858,6 +885,8 @@ async function viewOverview() {
   $$("[data-c]").forEach((b) => (b.onclick = () => go({ category: b.dataset.c })));
   $$("[data-t]").forEach((b) => (b.onclick = () => go({ doc_type: b.dataset.t })));
   $$("[data-g]").forEach((b) => (b.onclick = () => go({ tag: b.dataset.g })));
+  const unc = $("#uncnt");
+  if (unc) unc.onclick = () => go({ counted: "no" });
   $$("[data-p]").forEach((b) => (b.onclick = () => { go({}); state.query = b.dataset.p; }));
   $$("#ov [data-o]").forEach((b) => (b.onclick = () => { state.ovOwner = b.dataset.o; viewOverview(); }));
   $$("#ov [data-h]").forEach((b) => (b.onclick = () => { state.ovMerchant = b.dataset.h; scrollTo(0, 0); viewOverview(); }));
@@ -1001,7 +1030,7 @@ async function viewTrash() {
   render(`<div class="navbar"><div class="row"><a class="navbtn" href="#/einstellungen">${icon("back")} Einstellungen</a><div class="title-inline">Papierkorb</div></div></div><main>
     ${docs.length ? `<div class="section-title"></div><div class="group">${docs.map((d) => `
       <button class="cell doc-cell indent" data-id="${d.id}">${thumbHtml(d)}
-        <div class="grow"><div class="row-between"><span class="title ellipsis">${esc(docTitle(d))}</span><span class="amount">${fmtAmount(d.meta.amount, d.meta.currency)}</span></div>
+        <div class="grow"><div class="row-between"><span class="title ellipsis">${esc(docTitle(d))}</span><span class="amount${d.meta.uncounted ? " uncounted" : ""}">${fmtAmount(d.meta.amount, d.meta.currency)}</span></div>
         <div class="meta">${d.visibility === "private" ? icon("lock") : icon("people")}<span class="ellipsis">${daysLeft(d) === 1 ? "noch 1 Tag" : `noch ${daysLeft(d)} Tage`}${d.deleted_by ? ` · gelöscht von ${esc(d.deleted_by)}` : ""}</span></div></div></button>`).join("")}</div>`
       : `<div class="empty">${icon("trash")}<div>Der Papierkorb ist leer.</div></div>`}
     <div class="section-foot">Gelöschte Dokumente werden nach ${keep_days} Tagen endgültig entfernt. Du siehst deine eigenen${state.user.is_admin ? " und als Admin alle Dokumente „für alle“" : ""}.</div></main>`);
@@ -1108,6 +1137,7 @@ async function viewDoc(id) {
       <div class="cell"><label for="mer">Händler</label><input id="mer" value="${esc(d.meta.merchant ?? d.meta.title ?? "")}" placeholder="z. B. BILLA"></div>${sugg.merchant || ""}
       <div class="cell"><label for="dt">Datum</label><input id="dt" type="date" value="${esc(d.meta.doc_date || "")}"></div>${sugg.doc_date || ""}
       <div class="cell"><label for="am">Betrag</label><input id="am" inputmode="decimal" placeholder="0,00" value="${esc(d.meta.amount ? String(d.meta.amount).replace(".", ",") : "")}"><span class="value">€</span></div>${sugg.amount || ""}
+      <div class="cell"><span class="grow">In Summen und Statistiken mitzählen</span><label class="switch"><input type="checkbox" id="cnt" ${d.meta.uncounted ? "" : "checked"}><span></span></label></div>
       <div class="cell"><label for="ty">Art</label><select id="ty">${typeOptions(types, d.meta.doc_type)}</select></div>${sugg.doc_type || ""}
       <div class="cell"><label for="ca">Kategorie</label><select id="ca">${categoryOptions(d.meta.category_id)}</select></div>
       <div class="cell"><label for="or">Herkunft</label><select id="or">${originOptions(d.origin)}</select></div>
@@ -1134,7 +1164,7 @@ async function viewDoc(id) {
   });
   $("#save").onclick = (e) => busy(e.currentTarget, async () => {
     const body = { title: $("#t").value, merchant: $("#mer").value, doc_type: $("#ty").value, doc_date: $("#dt").value || null, notes: $("#n").value, amount: $("#am").value.trim() || null,
-      category_id: $("#ca").value ? Number($("#ca").value) : null, tags: $("#tg").value.split(",").map((t) => t.trim()).filter(Boolean) };
+      category_id: $("#ca").value ? Number($("#ca").value) : null, tags: $("#tg").value.split(",").map((t) => t.trim()).filter(Boolean), uncounted: !$("#cnt").checked };
     if (d.is_owner) body.visibility = vis;
     if ($("#or").value && $("#or").value !== d.origin) body.origin = $("#or").value;
     await api(`/api/docs/${id}`, { method: "PATCH", json: body });

@@ -6,7 +6,8 @@ from datetime import datetime, timedelta, timezone
 
 KEEP_DAYS = 365
 FIELDS = {"title": "Titel", "merchant": "Händler", "doc_type": "Art", "doc_date": "Datum", "amount": "Betrag", "currency": "Währung",
-          "notes": "Notiz", "category_id": "Kategorie", "tags": "Tags"}
+          "notes": "Notiz", "category_id": "Kategorie", "tags": "Tags",
+          "uncounted": "Mitzählen"}
 
 
 def log(conn, user_id: int | None, action: str, doc_id: str | None = None, visibility: str | None = None,
