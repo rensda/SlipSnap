@@ -1526,7 +1526,8 @@ async function viewMailImport(id) {
       <details class="cell stack"><summary><div class="grow"><div class="ellipsis">${esc(s.subject || "(ohne Betreff)")}</div>
         <div class="sub ellipsis">${esc(s.from || "unbekannt")} · ${esc(fmtDate(s.at))}${s.folder ? ` · ${esc(s.folder)}` : ""}</div></div></summary>
         <div class="sub">${esc(s.reason)}</div>${(s.parts || []).length ? `<div class="sub">Inhalt: ${esc(s.parts.join(", "))}</div>` : ""}
-        <button class="btn-link retry" data-i="${i}" data-at="${esc(s.at || "")}">Neu einlesen</button></details>`).join("")}</div>
+        <div class="row-links"><button class="btn-link retry" data-i="${i}" data-at="${esc(s.at || "")}">Neu einlesen</button>
+        <button class="btn-link raw" data-i="${i}" data-at="${esc(s.at || "")}">Original sichern (.eml)</button></div></details>`).join("")}</div>
       <div class="section-foot">Jede neue E-Mail wird einmal geprüft, egal ob gelesen oder ungelesen. „Neu einlesen“ prüft eine E-Mail nochmals, z. B. nach einem Update.</div>` : ""}
     ${isNew ? "" : `<div class="section-title"></div><div class="group"><button class="cell destructive" id="del">Postfach entfernen</button></div>
       <div class="section-foot">Bereits übernommene Dokumente bleiben erhalten.</div>`}</main>`);
@@ -1552,6 +1553,10 @@ async function viewMailImport(id) {
   document.querySelectorAll("button.retry").forEach((b) => { b.onclick = (e) => busy(e.currentTarget, async () => {
     const r = await api(`/api/mail-import/accounts/${encodeURIComponent(id)}/retry`, { method: "POST", json: { index: Number(b.dataset.i), at: b.dataset.at } });
     toast(!r.ok ? r.error : r.imported ? "Übernommen" : "Wieder nicht übernommen, Grund siehe Liste"); state.docs = null; viewMailImport(id);
+  }); });
+  document.querySelectorAll("button.raw").forEach((b) => { b.onclick = (e) => busy(e.currentTarget, async () => {
+    const f = await fetchFile(`/api/mail-import/accounts/${encodeURIComponent(id)}/raw?index=${Number(b.dataset.i)}&at=${encodeURIComponent(b.dataset.at)}`);
+    offerFile(new File([f], "mail.eml", { type: "message/rfc822" }), false, true);
   }); });
   const del = $("#del");
   if (del) del.onclick = () => openSheet(`<main><p></p><div class="group"><div class="cell sub">Das Postfach wird nicht mehr abgerufen. Übernommene Dokumente bleiben.</div>
