@@ -50,9 +50,14 @@ def _texts(msg: Message) -> dict[str, list[str]]:
     """Alle Textteile des Mailtexts in ihrer Reihenfolge, getrennt nach HTML und Text. Anhänge zählen nicht."""
     found: dict[str, list[str]] = {"html": [], "text": []}
     for part in msg.walk():
-        if part.is_multipart() or (part.get_content_disposition() or "").lower() == "attachment":
+        if part.is_multipart():
             continue
         kind = {"text/html": "html", "text/plain": "text"}.get((part.get_content_type() or "").lower())
+        if (part.get_content_disposition() or "").lower() == "attachment":
+            # HTML-Anhang ohne Namen oder als .html (z. B. Rechnung als HTML-Datei) gehört zum Mailtext
+            name = (part.get_filename() or "").lower()
+            if kind != "html" or (name and not name.endswith((".htm", ".html"))):
+                continue
         if kind:
             content = _decode(part)
             if content.strip():

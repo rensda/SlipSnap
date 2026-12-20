@@ -400,6 +400,41 @@ class MailImporter:
         finally:
             self._lock.release()
 
+    def raw(self, account_id: str, index: int) -> bytes:
+        """Original-E-Mail (.eml) eines Eintrags in „Nicht übernommen“, zur Fehlersuche."""
+        if not self._lock.acquire(blocking=False):
+            raise RuntimeError("Abruf läuft gerade, bitte gleich nochmals versuchen")
+        try:
+            acc = self.account(account_id)
+            entries = (acc or {}).get("skipped_log") or []
+            if not 0 <= index < len(entries):
+                raise LookupError("Eintrag nicht gefunden")
+            entry = entries[index]
+            conn = self._connect(acc)
+            try:
+                folder = entry.get("folder") or "INBOX"
+                typ, _ = conn.select(_quote(folder))
+                if typ != "OK":
+                    raise LookupError(f"Ordner nicht gefunden: {folder}")
+                validity = _uidvalidity(conn)
+                uid = entry.get("uid") if entry.get("uid") and entry.get("validity") == validity else _find(conn, entry)
+                if uid is None:
+                    raise LookupError("E-Mail nicht mehr im Postfach gefunden")
+                typ, data = conn.uid("FETCH", str(uid).encode(), "(BODY.PEEK[])")
+                raw = next((x[1] for x in data or [] if isinstance(x, tuple)), None)
+                if typ != "OK" or raw is None:
+                    raise LookupError("E-Mail konnte nicht abgerufen werden")
+                if len(raw) > MAX_MESSAGE:
+                    raise LookupError("E-Mail zu groß")
+                return raw
+            finally:
+                try:
+                    conn.logout()
+                except Exception:  # noqa: BLE001
+                    pass
+        finally:
+            self._lock.release()
+
     def _retry_one(self, conn, cfg, entry, owner, result, note_skip, cur, skipped_log) -> None:
         folder = entry.get("folder") or "INBOX"
         self.folders(conn, cfg)  # Spam/Junk-Ordner erkennen
