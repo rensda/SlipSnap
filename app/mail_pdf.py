@@ -31,9 +31,9 @@ INVOICE_WORDS = re.compile(
     r"total|mwst|ust\.?|umsatzsteuer|bezahlt", re.I)
 # Eindeutig Rechnung, auch wenn die Beträge ohne Währung in einer Tabelle stehen
 STRONG_INVOICE = re.compile(
-    r"rechnungs(nummer|nr|datum|betrag)|rechnung\s*(nr\.?|nummer|no\.?|#)?\s*:?\s*[a-z]{0,4}[-/]?\d{3,}|"
+    r"rechnungs(nummer|nr|datum|betrag)|rechnung\s*(?:(?:nr\.?|nummer|no\.?|#)\s*)?(?::\s*)?[a-z]{0,4}[-/]?\d{3,}|"
     r"invoice\s*(no\.?|number|date|#)|zahlbetrag|gesamtbetrag|endbetrag|summe brutto", re.I)
-DECIMAL = re.compile(r"(?<![\d.,])\d{1,6}(?:[.,]\d{3})*[.,]\d{2}(?![\d.,]*\d)")
+DECIMAL = re.compile(r"(?<![\d.,])\d{1,6}(?:[.,]\d{3})*[.,]\d{2}(?![.,]*\d)")
 
 
 def _decode(part: Message) -> str:
@@ -65,7 +65,44 @@ def _texts(msg: Message) -> dict[str, list[str]]:
     return found
 
 
-_GAP = r"(?:\s|&nbsp;|&#160;|&#xa0;|<[^>]*>)+"  # Leerraum oder Tags zwischen Wörtern (Zeilenumbruch im HTML)
+_GAP = r"(?:\s|&nbsp;|&#160;|&#xa0;|<[^<>]*>)+"  # Leerraum oder Tags zwischen Wörtern (Zeilenumbruch im HTML)
+
+
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _lower(content: str) -> str:
+    """Nur ASCII klein schreiben: Positionen bleiben gleich (anders als str.lower bei manchen Zeichen)."""
+    return content.translate(_ASCII_LOWER)
+
+
+def _blocks(content: str, tag: str) -> list[tuple[int, int]]:
+    """Positionen aller <tag …>…</tag>-Blöcke, in linearer Zeit.
+
+    Ersetzt Regex wie <style\\b.*?</style>, die bei vielen nicht geschlossenen Tags quadratisch laufen
+    (eine präparierte Mail legte so den Server lahm)."""
+    low, start, close, out, i = _lower(content), "<" + tag, "</" + tag + ">", [], 0
+    while (a := low.find(start, i)) >= 0:
+        nxt = low[a + len(start):a + len(start) + 1]
+        if nxt.isalnum() or nxt == "_":  # kein Wortende (z. B. <header>)
+            i = a + 1
+            continue
+        b = low.find(close, a)
+        if b < 0:
+            break
+        out.append((a, b + len(close)))
+        i = b + len(close)
+    return out
+
+
+def _drop_blocks(content: str, tags: tuple[str, ...]) -> str:
+    for tag in tags:
+        parts, last = [], 0
+        for a, b in _blocks(content, tag):
+            parts += [content[last:a], " "]
+            last = b
+        content = "".join(parts) + content[last:]
+    return content
 
 
 def _words(*words: str) -> str:
@@ -74,14 +111,14 @@ def _words(*words: str) -> str:
 
 FORWARD_MARK = re.compile(
     _words("anfang", "der", "weitergeleiteten", "nachricht") + "|" + _words("begin", "forwarded", "message") + "|"
-    r"-{2,}(?:\s|&nbsp;)*(?:" + _words("forwarded", "message") + "|" + _words("weitergeleitete", "nachricht") + "|"
+    r"(?<!-)-{2,}(?:\s|&nbsp;)*(?:" + _words("forwarded", "message") + "|" + _words("weitergeleitete", "nachricht") + "|"
     + _words("original", "message") + "|" + _words(r"urspr(?:ü|ue|&uuml;)ngliche", "nachricht") + r")(?:\s|&nbsp;)*-{2,}",
     re.I)
 FORWARD_LABELS = (r"von|from|betreff|subject|datum|date|gesendet|sent|an|to|cc|kopie|antwort an|reply-to|"
                   r"weitergeleitet|resent-from")
 # eine Kopfzeile der Weiterleitung („Von: …“) samt umgebender Tags, bis zum Zeilenende (<br>, </div>, </p>, \n)
 _FWD_LINE = re.compile(
-    r"(?:\s|&nbsp;|<[^>]*>)*(?:" + FORWARD_LABELS + r")\s*(?:&nbsp;|\s)*:"
+    r"(?:\s|&nbsp;|<[^<>]*>)*(?:" + FORWARD_LABELS + r")(?:&nbsp;|\s)*:"
     r"(?:(?!<br\b|</div>|</p>|<div\b|<p\b|\n).)*(?:<br[^>]*>|</div>|</p>|\n)?", re.I | re.S)
 SUBJECT_PREFIX = re.compile(r"^\s*((fwd?|wg|wtr|aw|re|weiterleitung|tr)\s*:\s*)+", re.I)
 
@@ -101,10 +138,11 @@ def strip_forward(content: str) -> tuple[str, str]:
         if not m or m.end() == pos:
             break
         pos, lines = m.end(), lines + 1
-    body_tag = re.search(r"(?i)<body[^>]*>", content[:mark.start()])
+    body_tag = re.search(r"(?i)<body[^<>]*>", content[:mark.start()])
     keep = content[:body_tag.end()] if body_tag else ""
     if not body_tag:  # Styles im <head> behalten
-        keep = "".join(re.findall(r"(?is)<style\b.*?</style>", content[:mark.start()]))
+        head = content[:mark.start()]
+        keep = "".join(head[a:b] for a, b in _blocks(head, "style"))
     return keep + content[pos:], content[mark.start():pos]
 
 
@@ -117,8 +155,8 @@ def forwarded_headers(msg: Message) -> dict[str, str]:
             if not head:
                 continue
             if kind == "html":
-                head = re.sub(r"(?i)<br[^>]*>|</div>|</p>", "\n", head)
-                head = html.unescape(re.sub(r"(?s)<[^>]+>", "", head))
+                head = re.sub(r"(?i)<br[^<>]*>|</div>|</p>", "\n", head)
+                head = html.unescape(re.sub(r"<[^<>]+>", "", head))
             out: dict[str, str] = {}
             for line in head.splitlines():
                 m = re.match(r"\s*(von|from|datum|date|betreff|subject)\s*:\s*(.+)", line, re.I)
@@ -136,9 +174,13 @@ def _merge_html(parts: list[str]) -> str:
         return parts[0]
     styles, bodies = [], []
     for part in parts:
-        styles += re.findall(r"(?is)<style\b.*?</style>", part)
-        m = re.search(r"(?is)<body[^>]*>(.*?)(?:</body>|$)", part)
-        inner = m.group(1) if m else re.sub(r"(?is)<head\b.*?</head>|</?html[^>]*>|<!doctype[^>]*>", "", part)
+        styles += [part[a:b] for a, b in _blocks(part, "style")]
+        m = re.search(r"(?i)<body[^<>]*>", part)
+        if m:
+            end = _lower(part).find("</body>", m.end())
+            inner = part[m.end():end if end >= 0 else len(part)]
+        else:
+            inner = re.sub(r"(?i)</?html[^<>]*>|<!doctype[^<>]*>", "", _drop_blocks(part, ("head",)))
         bodies.append(f"<div>{inner}</div>")
     return f"<html><head>{''.join(styles)}</head><body>{''.join(bodies)}</body></html>"
 
@@ -166,8 +208,8 @@ def body(msg: Message) -> tuple[str, str] | None:
 
 def plain_text(kind: str, content: str) -> str:
     if kind == "html":
-        content = re.sub(r"(?is)<(script|style|head)\b.*?</\1>", " ", content)
-        content = re.sub(r"(?s)<[^>]+>", " ", content)
+        content = _drop_blocks(content, ("script", "style", "head"))
+        content = re.sub(r"<[^<>]+>", " ", content)
         content = html.unescape(content)
     return " ".join(content.split())
 
@@ -254,8 +296,8 @@ def _job(msg: Message, kind: str, content: str, text) -> dict:
     head = _header_html(msg, text)
     if kind == "html":
         doc = content[:MAX_HTML]
-        if re.search(r"(?i)<body[^>]*>", doc):
-            doc = re.sub(r"(?i)(<body[^>]*>)", lambda m: m.group(1) + head, doc, count=1)
+        if re.search(r"(?i)<body[^<>]*>", doc):
+            doc = re.sub(r"(?i)(<body[^<>]*>)", lambda m: m.group(1) + head, doc, count=1)
         else:
             doc = head + doc
     else:
