@@ -2,8 +2,10 @@
 import io
 from email.message import EmailMessage
 
+import pytest
 from PIL import Image
 
+from app import mail_pdf
 from app.mail_import import MailImporter, attachments
 
 from conftest import jpeg_bytes
@@ -373,6 +375,11 @@ def test_oversized_message_is_skipped_with_reason(app, admin):
     e = first(admin)["skipped_log"][0]
     assert e["subject"] == "Riesig" and e["from"] == "rechnung@shop.example"
     assert e["reason"].startswith("Nachricht zu groß") and "höchstens 50 MB" in e["reason"]
+    # auch „Original sichern (.eml)“ lädt die übergroße Nachricht nicht in den Speicher
+    acc = first(admin)
+    r = admin.client.get(f"/api/mail-import/accounts/{acc['id']}/raw", params={"index": 0, "at": e["at"]})
+    assert r.status_code == 404 and "zu groß" in r.json()["detail"]
+    assert fetched == [b"2"]
 
 
 def text_pdf(*lines: str) -> bytes:
@@ -753,3 +760,29 @@ def test_iphone_forward_single_html_and_wide_table():
     assert "no_reply@email.apple.com" in text and "Deine Rechnung von Apple" in text
     assert float(page.mediabox.width) > 600  # breiter als A4 (595 pt), damit nichts abgeschnitten ist
     assert mail_pdf.file_name("Wtr: Deine Rechnung von Apple") == "Deine Rechnung von Apple.pdf"
+
+
+@pytest.mark.parametrize("content", [
+    "Begin forwarded message:\nVon" + " " * 100_000 + "x",
+    "-" * 100_000,
+    "anfang<" * 15_000,
+    "<body" * 20_000,
+    "</style>" + "<style" * 20_000,
+    "<head" * 20_000,
+    "<" * 100_000,
+    "Begin forwarded message:\nVon: " + "<br" * 30_000,
+    "1" + ",000" * 25_000 + ",00",
+    "rechnung" + " " * 100_000,
+])
+def test_mail_text_analysis_is_linear(content):
+    """Präparierte Mailtexte dürfen die Auswertung (läuft im Serverprozess) nicht lahmlegen."""
+    import time
+    for subtype in ("html", "plain"):
+        m = EmailMessage()
+        m["From"], m["Subject"] = "a@b.c", "x"
+        m.set_content(content, subtype=subtype)
+        t = time.monotonic()
+        mail_pdf.body(m)
+        mail_pdf.looks_like_invoice(mail_pdf.detect_text(m))
+        mail_pdf.forwarded_headers(m)
+        assert time.monotonic() - t < 2

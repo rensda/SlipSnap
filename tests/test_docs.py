@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 
 def test_private_document_only_visible_to_owner(family, settings):
     admin, anna = family
@@ -295,3 +297,45 @@ def test_delete_user_disables_their_mail_accounts(app, family):
     assert admin.client.delete(f"/api/users/{anna_id}").status_code == 200
     acc = mail.config()
     assert acc["owner_id"] is None and acc["enabled"] is False
+
+
+def test_upload_total_limit_counts_chunked_body(admin, monkeypatch):
+    """Ohne Content-Length (chunked) zählt der Server beim Lesen und bricht früh ab."""
+    import starlette.formparsers as fp
+    from app.routes_docs import MAX_PAGES
+    written = {"n": 0}
+
+    class Counting(fp.SpooledTemporaryFile):
+        def write(self, b):
+            written["n"] += len(b)
+            return super().write(b)
+    monkeypatch.setattr(fp, "SpooledTemporaryFile", Counting)
+    cap = MAX_PAGES * 5 * 1024 * 1024 + 1024 * 1024
+    chunk = b"\0" * (1024 * 1024)
+
+    def body():
+        yield (b"--XyZ\r\nContent-Disposition: form-data; name=\"visibility\"\r\n\r\nprivate\r\n"
+               b"--XyZ\r\nContent-Disposition: form-data; name=\"files\"; filename=\"a.jpg\"\r\n"
+               b"Content-Type: image/jpeg\r\n\r\n")
+        for _ in range(cap // len(chunk) + 50):
+            yield chunk
+        yield b"\r\n--XyZ--\r\n"
+    r = admin.client.post("/api/docs", content=body(), headers={"Content-Type": "multipart/form-data; boundary=XyZ"})
+    assert r.status_code == 413
+    assert written["n"] <= cap
+
+
+def test_export_zip_removes_temp_file_on_error(admin, monkeypatch):
+    """Bricht der Export ab, bleibt keine ZIP mit entschlüsselten Belegen im Temp-Verzeichnis."""
+    import tempfile
+    admin.upload("private", title="A")
+    tmpdir = Path(tempfile.mkdtemp())
+    monkeypatch.setattr(tempfile, "tempdir", str(tmpdir))
+    store = admin.client.app.state.ctx.files
+
+    def broken(*a, **k):
+        raise FileNotFoundError("weg")
+    monkeypatch.setattr(store, "read_page", broken)
+    with pytest.raises(FileNotFoundError):
+        admin.client.get("/api/docs/export.zip")
+    assert not list(tmpdir.glob("slipsnap-export-*"))
