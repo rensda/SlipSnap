@@ -1455,8 +1455,8 @@ function viewSettings() {
     <div class="footer-note">SlipSnap ${esc(state.version)}</div></main>`);
   $("#rc").onclick = () => openSheet(`<main><p></p><div class="group"><div class="cell sub">Der bisherige Wiederherstellungsschlüssel wird ungültig.</div>
       <button class="cell action" id="go">Neuen Schlüssel erzeugen</button></div><p></p><div class="group"><button class="cell action" data-close>Abbrechen</button></div></main>`,
-    (el, close) => { $("#go", el).onclick = async () => { try { const r = await api("/api/recovery-code", { method: "POST" }); close(); await showRecoveryCode(r.recovery_code); } catch (e) { toast(e.message); } }; });
-  $("#pp").onclick = async () => { const p = await askPassphrase(); if (p) { try { await api("/api/passphrase", { method: "POST", json: { passphrase: p } }); toast("Passphrase gespeichert"); } catch (e) { toast(e.message); } } };
+    (el, close) => { $("#go", el).onclick = async () => { try { const r = await api("/api/recovery-code", { method: "POST" }); close(); await showRecoveryCode(r.recovery_code); tokenRevoked(r); } catch (e) { toast(e.message); } }; });
+  $("#pp").onclick = async () => { const p = await askPassphrase(); if (p) { try { const r = await api("/api/passphrase", { method: "POST", json: { passphrase: p } }); toast("Passphrase gespeichert"); tokenRevoked(r); } catch (e) { toast(e.message); } } };
   $("#lo").onclick = async () => { await api("/api/logout", { method: "POST" }); state.user = null; state.docs = null; state.favs = null; location.hash = "#/"; route(); };
 }
 
@@ -1745,6 +1745,11 @@ async function viewShareSetup(token = null) {
   };
 }
 
+// Upload-Schlüssel wurde aus Sicherheitsgründen widerrufen: Kurzbefehl muss neu eingerichtet werden
+function tokenRevoked(r) {
+  if (r && r.upload_token_revoked) toast("Upload-Schlüssel für den Kurzbefehl wurde ungültig – bitte unter „Teilen vom iPhone“ neu einrichten");
+}
+
 async function viewPasskeys() {
   setTabs("settings");
   const data = await api("/api/passkeys");
@@ -1758,7 +1763,7 @@ async function viewPasskeys() {
     await registerPasskey(() => api("/api/passkeys/begin", { method: "POST" }));
     toast("Passkey hinzugefügt"); viewPasskeys();
   });
-  $$("[data-del]").forEach((b) => (b.onclick = () => busy(b, async () => { await api(`/api/passkeys/${b.dataset.del}`, { method: "DELETE" }); viewPasskeys(); })));
+  $$("[data-del]").forEach((b) => (b.onclick = () => busy(b, async () => { const r = await api(`/api/passkeys/${b.dataset.del}`, { method: "DELETE" }); tokenRevoked(r); viewPasskeys(); })));
 }
 
 async function viewUsers() {
