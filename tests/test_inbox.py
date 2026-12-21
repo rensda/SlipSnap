@@ -67,3 +67,45 @@ def test_share_fallback_redirects(admin):
     assert r.status_code == 303 and r.headers["location"] == "/#/erfassen"
     m = admin.client.get("/manifest.webmanifest").json()
     assert m["share_target"]["action"] == "/share"
+
+
+def _token_works(app, token):
+    return _send(new_client(app), token).status_code == 200
+
+
+def test_upload_token_revoked_on_credential_changes(app, family):
+    """Gestohlenes Handy: Passkey löschen bzw. Passphrase/Wiederherstellungsschlüssel ändern sperrt auch den Kurzbefehl."""
+    admin, anna = family
+    pks = lambda: admin.client.get("/api/passkeys").json()["passkeys"]  # noqa: E731
+    assert admin._register(admin.client.post("/api/passkeys/begin")).status_code == 200
+    changes = [
+        lambda: admin.client.post("/api/passphrase", json={"passphrase": "neue-passphrase-123"}),
+        lambda: admin.client.post("/api/recovery-code"),
+        lambda: admin.client.delete(f"/api/passkeys/{pks()[-1]['id']}"),
+        lambda: admin._register(admin.client.post("/api/passkeys/begin"), passphrase="ganz-neu-und-geheim-1"),
+    ]
+    for change in changes:
+        token = admin.client.post("/api/upload-token").json()["token"]
+        assert _token_works(app, token)
+        assert change().status_code == 200
+        assert not _token_works(app, token)
+        assert admin.client.get("/api/upload-token").json()["exists"] is False
+    # Admin entfernt Annas Passkey: auch ihr Upload-Schlüssel ist weg
+    token = anna.client.post("/api/upload-token").json()["token"]
+    assert anna._register(anna.client.post("/api/passkeys/begin")).status_code == 200
+    anna_id = next(u["id"] for u in admin.client.get("/api/users").json()["users"] if u["username"] == "anna")
+    pk = admin.client.get(f"/api/users/{anna_id}/passkeys").json()["passkeys"][0]
+    assert admin.client.delete(f"/api/users/{anna_id}/passkeys/{pk['id']}").status_code == 200
+    assert not _token_works(app, token)
+
+
+def test_inbox_duplicate_reveals_nothing(app, admin):
+    """Mit dem Upload-Schlüssel erfährt man nicht, welcher private Beleg die Datei schon enthält."""
+    token = admin.client.post("/api/upload-token").json()["token"]
+    img = jpeg_bytes((9, 8, 7), unique=True)
+    assert admin.client.post("/api/docs", data={"visibility": "private", "title": "Arztbefund"},
+                             files=[("files", ("a.jpg", img, "image/jpeg"))]).status_code == 200
+    r = new_client(app).post("/api/inbox?visibility=private", headers={"Authorization": f"Bearer {token}"},
+                             files=[("files", ("x.jpg", img, "image/jpeg"))])
+    assert r.status_code == 409
+    assert r.json()["detail"] == {"message": "Diese Datei ist schon gespeichert"}

@@ -711,7 +711,9 @@ async def inbox(request: Request, visibility: Literal["private", "shared"] = "sh
 
 
 def _inbox_store(c: AppContext, user_id: int, user_key: bytes, raw: list, visibility: str) -> str:
-    reject_same_file(c, raw, user_id, user_key)
+    # Wer nur den Upload-Schlüssel hat (z. B. gestohlenes Handy), erfährt nichts über vorhandene Belege
+    if find_same_file(c, raw, user_id, user_key):
+        raise HTTPException(409, {"message": "Diese Datei ist schon gespeichert"})
     removed: list[str] = []
     pages = prepare_pages(raw, c, removed, source="share")
     meta = _clean_meta({"tags": [], "notes": security_note(removed)})

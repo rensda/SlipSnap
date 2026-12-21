@@ -11,7 +11,7 @@ from webauthn.helpers import base64url_to_bytes, bytes_to_base64url
 from . import audit
 from .context import AppContext
 from .deps import CurrentUser, admin_user, ctx
-from .routes_auth import hash_token
+from .routes_auth import hash_token, revoke_upload_token
 
 router = APIRouter(prefix="/api/users")
 INVITE_DAYS = 7
@@ -169,6 +169,7 @@ def user_passkey_delete(user_id: int, cred_id: str, c: AppContext = Depends(ctx)
         if user_id == me.id and count <= 1:
             raise HTTPException(400, "Deinen letzten Passkey kannst du nicht entfernen")
         conn.execute("DELETE FROM credentials WHERE id=? AND user_id=?", (raw, user_id))
+        revoke_upload_token(conn, user_id)
         left = count - 1
     # angemeldete Geräte des Benutzers abmelden (beim eigenen Konto alle außer diesem)
     c.sessions.delete_user(user_id, keep=me.session.sid if user_id == me.id else None)
