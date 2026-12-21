@@ -95,7 +95,7 @@ def attachments(msg: Message) -> list[tuple[bytes, str, str]]:
 # Erkannt am Dateinamen oder an der Überschrift auf Seite 1 eines PDFs.
 INVOICE_NAME = re.compile(r"rechnung|invoice|beleg|quittung|receipt|gutschrift|bestell|order|faktura|lieferschein", re.I)
 EXTRA_NAME = re.compile(
-    r"(?<![a-zäöü])agbs?(?![a-zäöü])|gesch(ä|ae)ftsbedingungen|\w*bedingungen|terms|conditions|"
+    r"(?<![a-zäöü])agbs?(?![a-zäöü])|gesch(ä|ae)ftsbedingungen|bedingungen|terms|conditions|"
     r"widerruf|r(ü|ue)cktritt|datenschutz|privacy|dsgvo|gdpr|impressum|cancellation|withdrawal|"
     r"preisblatt|preisliste|produktinformation|leistungsbeschreibung", re.I)
 EXTRA_HEADING = re.compile(
@@ -420,6 +420,9 @@ class MailImporter:
                 uid = entry.get("uid") if entry.get("uid") and entry.get("validity") == validity else _find(conn, entry)
                 if uid is None:
                     raise LookupError("E-Mail nicht mehr im Postfach gefunden")
+                size, _ = _size_and_header(conn, str(uid).encode())
+                if size is not None and size > MAX_MESSAGE:  # nicht erst ganz in den Speicher laden
+                    raise LookupError("E-Mail zu groß")
                 typ, data = conn.uid("FETCH", str(uid).encode(), "(BODY.PEEK[])")
                 raw = next((x[1] for x in data or [] if isinstance(x, tuple)), None)
                 if typ != "OK" or raw is None:

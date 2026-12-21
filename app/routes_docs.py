@@ -20,7 +20,8 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
-from starlette.datastructures import UploadFile as StarletteUploadFile
+from starlette.datastructures import FormData, UploadFile as StarletteUploadFile
+from starlette.formparsers import MultiPartException, MultiPartParser
 
 from . import crypto, export, extract, ocr, rksv
 from . import audit, pdfsafe, smart_search, virusscan
@@ -393,22 +394,28 @@ def export_zip(f: Filters = Depends(), c: AppContext = Depends(ctx), user: Curre
     w = _SafeCsv(csv.writer(rows_csv, delimiter=";"))
     w.writerow(["Datei", "Datum", "Titel", "Händler", "Art", "Kategorie", "Betrag", "Währung", "Schlagwörter", "Sichtbarkeit", "Besitzer", "Notizen",
                 "Mitgezählt"])
-    with c.db.connect() as conn, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
-        for row, dek, doc in _filtered(c, user, conn, f):
-            name = _export_name(doc)
-            fn, n = f"{name}.pdf", 2
-            while fn.lower() in used:
-                fn, n = f"{name} ({n}).pdf", n + 1
-            used.add(fn.lower())
-            z.writestr(fn, _doc_pdf(c, conn, row, dek, doc))
-            m = doc["meta"]
-            w.writerow([fn, doc_day(doc), m.get("title") or "", doc_merchant(m), m.get("doc_type") or "",
-                         (doc.get("category") or {}).get("name") or "",
-                         (m.get("amount") or "").replace(".", ","), m.get("currency") or "",
-                         ", ".join(m.get("tags") or []), "nur für mich" if doc["visibility"] == "private" else "für alle",
-                         doc["owner"]["name"], (m.get("notes") or "").replace("\n", " "),
-                         "ja" if counted(doc) else "nein"])
-        z.writestr("Übersicht.csv", "\ufeff" + rows_csv.getvalue())
+    try:
+        with c.db.connect() as conn, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+            for row, dek, doc in _filtered(c, user, conn, f):
+                name = _export_name(doc)
+                fn, n = f"{name}.pdf", 2
+                while fn.lower() in used:
+                    fn, n = f"{name} ({n}).pdf", n + 1
+                used.add(fn.lower())
+                z.writestr(fn, _doc_pdf(c, conn, row, dek, doc))
+                m = doc["meta"]
+                w.writerow([fn, doc_day(doc), m.get("title") or "", doc_merchant(m), m.get("doc_type") or "",
+                             (doc.get("category") or {}).get("name") or "",
+                             (m.get("amount") or "").replace(".", ","), m.get("currency") or "",
+                             ", ".join(m.get("tags") or []), "nur für mich" if doc["visibility"] == "private" else "für alle",
+                             doc["owner"]["name"], (m.get("notes") or "").replace("\n", " "),
+                             "ja" if counted(doc) else "nein"])
+            z.writestr("Übersicht.csv", "\ufeff" + rows_csv.getvalue())
+    except BaseException:
+        # halb geschriebene ZIP enthält entschlüsselte Belege: nicht liegen lassen
+        tmp.close()
+        os.unlink(tmp.name)
+        raise
     tmp.close()
     label = "-".join(str(x) for x in (f.year, f"{f.month:02d}" if f.month else None) if x) or "alle"
     return FileResponse(tmp.name, media_type="application/zip", filename=f"SlipSnap-{label}.zip",
@@ -594,6 +601,15 @@ async def _in_upload_slot(fn, *args, **kwargs):
         return await run_in_threadpool(fn, *args, **kwargs)
 
 
+async def _limited_body(stream, cap: int, exc: HTTPException):
+    n = 0
+    async for chunk in stream:
+        n += len(chunk)
+        if n > cap:
+            raise exc
+        yield chunk
+
+
 async def _read_upload_form(request: Request, c: AppContext):
     """Liest das Formular mit Grenzen für Dateizahl, Feldgröße und Gesamtgröße.
 
@@ -604,9 +620,19 @@ async def _read_upload_form(request: Request, c: AppContext):
         length = int(request.headers.get("content-length", "0"))
     except ValueError as exc:
         raise HTTPException(400, "Ungültige Anfrage") from exc
-    if length > MAX_PAGES * limit + 1024 * 1024:
+    cap = MAX_PAGES * limit + 1024 * 1024
+    if length > cap:
         raise too_big
-    form = await request.form(max_files=MAX_PAGES, max_fields=20, max_part_size=FORM_FIELD_LIMIT)
+    form = FormData()
+    if request.headers.get("content-type", "").lower().startswith("multipart/form-data"):
+        # Gesamtgröße beim Lesen zählen: ohne (oder mit falscher) Content-Length, z. B. chunked,
+        # würde sonst jede Datei vollständig zwischengespeichert, bevor ein Limit greift.
+        try:
+            form = await MultiPartParser(request.headers, _limited_body(request.stream(), cap, too_big),
+                                         max_files=MAX_PAGES, max_fields=20,
+                                         max_part_size=FORM_FIELD_LIMIT).parse()
+        except MultiPartException as exc:
+            raise HTTPException(400, exc.message) from exc
     fields: dict[str, str] = {}
     raw = []
     try:
