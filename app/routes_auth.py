@@ -233,6 +233,8 @@ def register_finish(body: RegisterFinish, response: Response, c: AppContext = De
     if mode != "add":
         _login(c, response, session, user_id, user_key)
     elif passphrase is not None:
+        with c.db.transaction() as conn:
+            revoke_upload_token(conn, user_id)
         c.sessions.delete_user(user_id, keep=session.sid)  # Passphrase geändert: andere Geräte abmelden
     return {"ok": True, "recovery_code": recovery_code}
 
@@ -393,9 +395,10 @@ def passkey_delete(cred_id: str, c: AppContext = Depends(ctx), user: CurrentUser
             raise HTTPException(400, "Der letzte Passkey kann nicht gelöscht werden")
         if not conn.execute("DELETE FROM credentials WHERE id=? AND user_id=?", (raw, user.id)).rowcount:
             raise HTTPException(404, "Nicht gefunden")
+        revoked = revoke_upload_token(conn, user.id)
     # z. B. gestohlenes Handy: dessen Sitzung darf nicht weiterlaufen
     c.sessions.delete_user(user.id, keep=user.session.sid)
-    return {"ok": True}
+    return {"ok": True, "upload_token_revoked": revoked}
 
 
 # --- Upload-Schlüssel (Teilen vom iPhone per Kurzbefehl) ---------------------
@@ -423,6 +426,13 @@ def upload_token_delete(c: AppContext = Depends(ctx), user: CurrentUser = Depend
     return {"ok": True}
 
 
+def revoke_upload_token(conn, user_id: int) -> bool:
+    """Upload-Schlüssel ungültig machen (z. B. gestohlenes Handy: Passkey gelöscht, Passphrase geändert).
+
+    Der Kurzbefehl muss danach mit einem neuen Schlüssel eingerichtet werden."""
+    return conn.execute("DELETE FROM key_wraps WHERE user_id=? AND kind='upload'", (user_id,)).rowcount > 0
+
+
 def user_from_upload_token(c: AppContext, token: str) -> tuple[int, bytes] | None:
     parts = token.split("_", 2)
     if len(parts) != 3 or parts[0] != "ss1" or not parts[1].isdigit() or len(token) > 200:
@@ -443,8 +453,9 @@ class Passphrase(BaseModel):
 def set_passphrase(body: Passphrase, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     with c.db.transaction() as conn:
         keys.add_wrap(conn, user.id, user.key, "passphrase", body.passphrase)
+        revoked = revoke_upload_token(conn, user.id)
     c.sessions.delete_user(user.id, keep=user.session.sid)  # andere Geräte abmelden
-    return {"ok": True}
+    return {"ok": True, "upload_token_revoked": revoked}
 
 
 @router.post("/recovery-code")
@@ -452,5 +463,6 @@ def renew_recovery_code(c: AppContext = Depends(ctx), user: CurrentUser = Depend
     code = crypto.new_recovery_code()
     with c.db.transaction() as conn:
         keys.add_wrap(conn, user.id, user.key, "recovery", code)
+        revoked = revoke_upload_token(conn, user.id)
     c.sessions.delete_user(user.id, keep=user.session.sid)  # andere Geräte abmelden
-    return {"recovery_code": code}
+    return {"recovery_code": code, "upload_token_revoked": revoked}
