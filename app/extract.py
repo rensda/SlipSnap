@@ -39,7 +39,7 @@ WEB_DOMAIN = re.compile(r"(?:www\.|@|https?://)(?:[a-z0-9äöü-]+\.)*?([a-z0-9�
 
 TOTAL_WORDS = re.compile(
     r"(zu\s*(?:be)?zahlen|gesamtbetrag|rechnungsbetrag|endbetrag|gesamtsumme|summe|gesamt|total|betrag|zahlbetrag|"
-    r"\bbar\b|(?<!chip)(?<!speise)(?<!straßen)karte\b|brutto)",
+    r"\bbar\b|(?<!chip)(?<!speise)(?<!straßen)karte\b|brutto|celkem|összesen|ukupno|skupaj|\bsuma\b)",
     re.I,
 )
 # Was tatsächlich zu zahlen ist, schlägt jede Zwischen- und Gesamtsumme (Schlussrechnung nach Anzahlung)
@@ -53,7 +53,7 @@ PAYMENT_WORDS = re.compile(r"(bankomat|kreditkarte|maestro|visa|mastercard|debit
 AMOUNT = re.compile(r"(?<![\d.,])(\d{1,3}(?:[.\s]\d{3}){1,3}|\d{1,3}(?:[,'’]\d{3}){1,3}(?=\.)|\d+)[,.](\d{2})"
                     r"(?![.,]?\d|\s*%)")  # nicht in Datumsangaben wie 14.11.2026, kein Steuersatz wie 20,00 %
 DATE_NUM = re.compile(r"(?<!\d)(\d{1,2})[./-](\d{1,2})[./-](\d{4}|\d{2})(?!\d)")
-DATE_ISO = re.compile(r"(?<!\d)(20\d{2})-(\d{2})-(\d{2})(?!\d)")
+DATE_ISO = re.compile(r"(?<!\d)(20\d{2})[-.](\d{2})[-.](\d{2})(?!\d)")  # auch ungarisch „2026.08.21.“
 DATE_TEXT = re.compile(r"(?<!\d)(\d{1,2})\.?\s+([A-Za-zäÄöÖüÜ]{3,9})\.?\s+(\d{4})", re.I)
 
 
@@ -74,7 +74,17 @@ SPACED_AMOUNT = re.compile(r"(?<=\d) +([,.]) +(?=\d{2}(?!\d))")
 DASH_CENTS = re.compile(r"(?<=\d)[,.](?:-{1,2}|–|—)(?![\d-])")
 
 
+# Fremdwährungen von Reisebelegen: Kürzel direkt vor oder nach einer Zahl, nur groß geschrieben („30 Sek“ ist keine Währung)
+CURRENCIES = {code: re.compile(rf"(?<![A-Za-z])(?:{names})[\s:.]*[-−]?\d|\d\s*(?:{names})(?![A-Za-z])") for code, names in {
+    "CHF": "CHF|SFr", "CZK": "CZK|K[čc]", "HUF": "HUF|Ft", "USD": r"USD|\$", "GBP": "GBP|£", "PLN": "PLN|z[łl]",
+    "DKK": "DKK", "SEK": "SEK", "NOK": "NOK", "TRY": "TRY|₺", "RON": "RON", "RSD": "RSD", "BAM": "BAM"}.items()}
+EURO = re.compile(r"€|(?<![a-z])euro?(?![a-z])", re.I)
+# „1 777 Ft“, „692 Kč“: Beträge ohne Nachkommastellen
+WHOLE_FOREIGN = re.compile(r"(?<![\d.,])(\d{1,3}(?:[ .]\d{3}){1,3}|\d+)(?=\s?(?:Ft|HUF|K[čc]|CZK)(?![A-Za-z]))")
+
+
 def tidy_numbers(text: str) -> str:
+    text = WHOLE_FOREIGN.sub(r"\1,00", text)
     return DASH_CENTS.sub(",00", SPACED_AMOUNT.sub(r"\1", text))
 
 
@@ -146,10 +156,32 @@ def find_amount(text: str) -> Decimal | None:
         tips = [a for l in lines if re.search(r"\b(trinkgeld|tip)\b", l, re.I) for a in _amounts(l)]
         candidates += [(4, a + t) for _, a in candidates for t in tips if t and a + t in paid]
         best = max(w for w, _ in candidates)
-        amount = max(a for w, a in candidates if w == best)
+        totals = [a for w, a in candidates if w == best]
+        # „Total CHF 68.93 / Total EUR 73.40“: der mit Karte bezahlte Betrag gilt
+        amount = max([a for a in totals if a in paid] or totals)
         return amount if amount in paid else _without_skonto(lines, amount, [a for w, a in candidates if w > 1])
-    # Rückfall: größter Betrag mit EUR/€ im Text
-    return max((a for line in lines if re.search(r"€|eur", line, re.I) for a in _amounts(line)), default=None)
+    # Rückfall: größter Betrag mit EUR/€ bzw. einer Fremdwährung im Text
+    return max((a for line in lines if re.search(r"€|eur", line, re.I) or _foreign(line) for a in _amounts(line)), default=None)
+
+
+def _foreign(text: str) -> str | None:
+    """Die am häufigsten genannte Fremdwährung."""
+    counts = {code: len(pat.findall(text)) for code, pat in CURRENCIES.items()}
+    best = max(counts, key=counts.get)
+    return best if counts[best] else None
+
+
+def find_currency(text: str, amount: Decimal) -> str:
+    """Währung aus der Zeile mit dem Betrag, Summenzeilen zuerst. Steht dort keine, gilt EUR, außer der Beleg
+    nennt nirgends Euro, aber eine andere Währung."""
+    text = tidy_numbers(text)
+    lines = [l for l in text.splitlines() if amount in _amounts(l)]
+    for line in sorted(lines, key=lambda l: not TOTAL_WORDS.search(l)):
+        if EURO.search(line):
+            return "EUR"
+        if code := _foreign(line):
+            return code
+    return "EUR" if EURO.search(text) else _foreign(text) or "EUR"
 
 
 def _without_skonto(lines: list[str], amount: Decimal, totals: list[Decimal]) -> Decimal:
@@ -182,8 +214,10 @@ def find_date(text: str) -> date | None:
     for m in DATE_ISO.finditer(text):
         if dt := _valid(int(m[1]), int(m[2]), int(m[3])):
             found.append((m.start(), dt))
+    us = CURRENCIES["USD"].search(text) and not EURO.search(text)  # „09/14/2026“ ist Monat/Tag/Jahr
     for m in DATE_NUM.finditer(text):
-        if dt := _valid(int(m[3]), int(m[2]), int(m[1])):
+        day, month = (m[2], m[1]) if us and "/" in m[0] else (m[1], m[2])
+        if dt := _valid(int(m[3]), int(month), int(day)):
             found.append((m.start(), dt))
     for m in DATE_TEXT.finditer(text):
         month = MONTHS.get(m[2].lower().rstrip("."))
@@ -409,7 +443,7 @@ def guess_type(text: str) -> str | None:
         return "Vertrag"
     if re.search(r"\bgarantie(schein|karte|zertifikat|urkunde)?\b|gewährleistung\b", t):
         return "Garantie"
-    if re.search(r"\b(summe|zu zahlen|totale?|kassa|bon|bar|rückgeld|mwst)\b", t) or is_receipt(text):
+    if re.search(r"\b(summe|zu zahlen|totale?|kassa|bon|bar|rückgeld|mwst|celkem|összesen|ukupno|skupaj|suma)\b", t) or is_receipt(text):
         return "Kassenbon"
     return None
 
@@ -540,7 +574,7 @@ def extract(text: str, people: tuple[str, ...] = ()) -> dict:
         "merchant": find_merchant(text, people),
         "date": dt.isoformat() if dt else None,
         "amount": f"{amount:.2f}" if amount is not None else None,
-        "currency": "EUR" if amount is not None else None,
+        "currency": find_currency(text, amount) if amount is not None else None,
         "doc_type": doc_type,
         "items": items,
     }

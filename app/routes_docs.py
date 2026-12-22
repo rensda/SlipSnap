@@ -553,11 +553,17 @@ def trends(year: int | None = Query(default=None, ge=1900, le=2200), owner: int 
     }
 
 
+def _items_currency(meta: dict) -> str:
+    """Währung der Einzelposten: die des Belegs, auch wenn als Betrag der umgerechnete Euro-Betrag eingetragen wurde."""
+    ex = meta.get("extracted") or {}
+    return (ex.get("currency") if ex.get("amount") != meta.get("amount") else None) or meta.get("currency") or "EUR"
+
+
 def _products(docs: list[dict], limit: int = 15) -> list[dict]:
     """Einzelposten der Kassenbons zusammengefasst: wie oft gekauft, wie viel ausgegeben."""
     agg: dict[str, dict] = {}
     for d in docs:
-        if not counted(d):
+        if not counted(d) or _items_currency(d["meta"]) != "EUR":
             continue
         for it in d["meta"].get("items") or []:
             try:
@@ -798,6 +804,16 @@ def store_document(c: AppContext, owner_id: int, visibility: str, wrap_key: byte
     return doc_id, dek
 
 
+def _plain_number(s: str) -> str:
+    """Eingegebener Betrag, auch wie ihn die App anzeigt: „1.234,56 €“, „1.500“, „−49,90“ → „1234.56“, „1500“, „-49.90“."""
+    s = re.sub(r"\s|€|EUR", "", s).replace("−", "-")
+    if re.fullmatch(r"-?[1-9]\d{0,2}(\.\d{3})+(,\d+)?", s):
+        s = s.replace(".", "")
+    elif re.fullmatch(r"-?[1-9]\d{0,2}(,\d{3})+\.\d+", s):
+        s = s.replace(",", "")
+    return s.replace(",", ".")
+
+
 MAX_AMOUNT_DIGITS = 9  # Beträge ab 1.000.000.000 sind Tippfehler oder Angriffe
 
 def _clean_meta(m: dict) -> dict:
@@ -827,7 +843,7 @@ def _clean_meta(m: dict) -> dict:
             out["tags"].append(t)
     if m.get("amount") not in (None, ""):
         try:
-            amount = Decimal(str(m["amount"]).replace(",", ".").replace(" ", ""))
+            amount = Decimal(_plain_number(str(m["amount"])))
         except InvalidOperation as exc:
             raise HTTPException(400, "Ungültiger Betrag") from exc
         # Exponenten wie 9E+999999999 würden beim Formatieren Gigabytes belegen, NaN bricht Sortierungen
@@ -917,6 +933,7 @@ class UpdateDoc(BaseModel):
     doc_date: str | None = None
     notes: str | None = Field(default=None, max_length=5000)
     amount: str | None = Field(default=None, max_length=20)
+    currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
     category_id: int | None = None
     tags: list[str] | None = Field(default=None, max_length=20)
     visibility: Literal["private", "shared"] | None = None

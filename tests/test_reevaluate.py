@@ -46,3 +46,21 @@ def test_ai_values_stay(reread):
         "ai": {"provider": "x", "model": "y", "fields": ["merchant", "date", "amount", "currency", "doc_type", "items"]}})
     assert (m["title"], m["doc_date"], m["amount"], m["doc_type"], m["items"]) == (
         "BIPA Filiale 12", "2026-12-11", "3.89", "Rechnung", items)
+
+
+def test_currency_is_reevaluated_unless_changed(reread):
+    text = "Restaurant Muster\nTotal CHF 78.00\nMastercard CHF 78.00\n"
+    old = {"merchant": "Restaurant Muster", "date": None, "amount": "78.00", "currency": "EUR", "doc_type": None}
+    m = reread(text, {"amount": "78.00", "currency": "EUR", "extracted": old})
+    assert (m["amount"], m["currency"]) == ("78.00", "CHF")
+    # nur die Währung selbst korrigiert (z. B. umgerechnet abgebucht): bleibt
+    m = reread(text, {"amount": "78.00", "currency": "USD", "extracted": old})
+    assert (m["amount"], m["currency"]) == ("78.00", "USD")
+    m = reread(text, {"amount": "81.20", "currency": "EUR", "extracted": old})
+    assert (m["amount"], m["currency"]) == ("81.20", "EUR")
+
+
+def test_deleted_values_stay_deleted(reread):
+    old = {"merchant": "BIPA", "date": "2026-12-12", "amount": "3.99", "currency": "EUR", "doc_type": "Kassenbon"}
+    m = reread(BON, {"title": "", "merchant": "", "doc_date": None, "amount": None, "currency": None, "extracted": old})
+    assert (m["title"], m["merchant"], m["doc_date"], m["amount"], m["currency"]) == ("", "", None, None, None)
