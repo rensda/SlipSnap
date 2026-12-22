@@ -6,7 +6,8 @@ import threading
 
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import ArrayObject, DictionaryObject, NameObject, NumberObject, TextStringObject
+from pypdf.generic import (ArrayObject, DictionaryObject, IndirectObject, NameObject, NumberObject,
+                           TextStringObject)
 
 from app import pdfsafe, virusscan
 
@@ -230,3 +231,27 @@ def test_invoice_with_associated_file_is_sanitized():
     clean, found = pdfsafe.sanitize(out.getvalue())
     assert found == ["Eingebettete Datei"]
     assert pdfsafe.inspect(clean) == set() and b"CrossIndustryInvoice" not in clean
+
+
+def test_sanitizing_visits_each_object_once(monkeypatch):
+    """Jede Seite erreicht über /Parent und /Kids das ganze Dokument: der Aufwand darf trotzdem nur linear wachsen."""
+    pages = 400
+    w = PdfWriter()
+    for _ in range(pages):
+        w.add_blank_page(200, 200)
+    w.root_object[NameObject("/OpenAction")] = ArrayObject([w.pages[0].indirect_reference, NameObject("/Fit")])
+    buf = io.BytesIO()
+    w.write(buf)
+
+    lookups = 0
+    get_object = IndirectObject.get_object
+
+    def counting(self):
+        nonlocal lookups
+        lookups += 1
+        return get_object(self)
+
+    monkeypatch.setattr(IndirectObject, "get_object", counting)
+    clean, found = pdfsafe.sanitize(buf.getvalue())
+    assert found == ["Automatische Aktion"] and b"/OpenAction" not in clean
+    assert lookups < 50 * pages

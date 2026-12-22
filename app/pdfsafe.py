@@ -59,10 +59,11 @@ def _labels(obj, seen) -> set[str]:
     return out
 
 
-def _walk(root, fix: bool) -> set[str]:
-    """Findet aktive Inhalte; mit fix=True werden sie dabei entfernt."""
+def _walk(root, fix: bool, seen: set | None = None) -> set[str]:
+    """Findet aktive Inhalte; mit fix=True werden sie dabei entfernt. In ``seen`` stehen die Nummern der
+    schon besuchten Objekte (für mehrere Aufrufe über dasselbe PDF gemeinsam nutzbar)."""
     found: set[str] = set()
-    seen: set[int] = set()
+    seen = set() if seen is None else seen
     stack = [root]
     nodes = 0
     while stack:
@@ -145,10 +146,11 @@ def sanitize(data: bytes) -> tuple[bytes, list[str]]:
     if not found:
         return data, []
     writer = PdfWriter(clone_from=reader)
-    _walk(writer.root_object, fix=True)
-    for obj in list(writer._objects):  # auch nicht mehr verknüpfte Objekte bereinigen
+    seen: set = set()  # gemeinsam: von jeder Seite führt /Parent wieder zum ganzen Dokument
+    _walk(writer.root_object, fix=True, seen=seen)
+    for number, obj in enumerate(list(writer._objects), 1):  # auch nicht mehr verknüpfte Objekte bereinigen
         if obj is not None:
-            _walk(obj, fix=True)
+            _walk(IndirectObject(number, 0, writer), fix=True, seen=seen)
     writer.compress_identical_objects(remove_duplicates=False, remove_unreferenced=True)
     # Namensbaum ohne JavaScript/Dateien zurücklassen
     names = _deref(writer.root_object.get("/Names"))
