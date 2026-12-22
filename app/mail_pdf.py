@@ -334,6 +334,34 @@ def _right_edge(box) -> float:
     return edge
 
 
+LONG_RUN = re.compile(r"(\S{61,})")  # Zeichenfolge ohne Leerraum, länger als jedes Wort: Adresse, Trennlinie
+
+
+def _wrap_long_runs(root) -> None:
+    """Lange sichtbare Adressen dürfen überall umbrechen, sonst wird die Seite bis zu 2,5-mal so breit und die
+    Schrift unleserlich klein. Normale Wörter bleiben auch in schmalen Tabellenspalten ganz."""
+    from xml.etree.ElementTree import Element
+
+    def split(text: str | None) -> tuple[str, list]:
+        before, *rest = LONG_RUN.split(text or "")
+        new = []
+        for run, after in zip(rest[::2], rest[1::2]):
+            new.append(Element("slipsnap-long", style="overflow-wrap: anywhere; white-space: normal"))
+            new[-1].text, new[-1].tail = run, after
+        return before, new
+
+    for el in list(root.iter()):
+        # nicht in Kommentaren, eingebettetem SVG und unsichtbarem Inhalt
+        if not isinstance(el.tag, str) or "}" in el.tag or el.tag in ("style", "script", "title", "textarea"):
+            continue
+        children = list(el)
+        for i in range(len(children) - 1, -1, -1):  # von hinten, damit die Positionen stimmen
+            children[i].tail, new = split(children[i].tail)
+            el[i + 1:i + 1] = new
+        el.text, new = split(el.text)
+        el[0:0] = new
+
+
 def _render(job: dict) -> bytes:
     """Läuft im Umwandlungsprozess: lädt nichts aus dem Netz oder vom Dateisystem."""
     from PIL import Image
@@ -359,8 +387,9 @@ def _render(job: dict) -> bytes:
 
     def render(extra: str = ""):
         sheets = [CSS(string=HEAD_CSS)] + ([CSS(string=extra)] if extra else [])
-        return HTML(string=job["html"], url_fetcher=MailOnly(), base_url="about:blank").render(
-            stylesheets=sheets, presentational_hints=True)
+        doc = HTML(string=job["html"], url_fetcher=MailOnly(), base_url="about:blank")
+        _wrap_long_runs(doc.etree_element)
+        return doc.render(stylesheets=sheets, presentational_hints=True)
 
     rendered = render()
     # Mails mit fester Breite (z. B. Tabellen mit 700 px) ragen über A4 hinaus und würden rechts abgeschnitten:

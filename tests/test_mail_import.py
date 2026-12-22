@@ -786,3 +786,24 @@ def test_mail_text_analysis_is_linear(content):
         mail_pdf.looks_like_invoice(mail_pdf.detect_text(m))
         mail_pdf.forwarded_headers(m)
         assert time.monotonic() - t < 2
+def test_long_address_does_not_shrink_the_pdf():
+    import email
+
+    from pypdf import PdfReader
+
+    from app.mail_import import _text
+    link = "https://t.shop.example/c/" + "aZ3xK9qLmP" * 25
+    text_mail = EmailMessage()
+    text_mail["From"], text_mail["Subject"] = "a@shop.example", "Bestellung"
+    text_mail.set_content(f"Summe 49,90 EUR\nBestellung verfolgen: {link}\nDanke")
+    table = lambda cell: html_mail("Bestellung", '<table width="600" border="1"><tr><td>Kundenservice</td><td><a href="x">Rechnungsübersicht</a></td>'
+                                   f'<td>{cell} Bitte bewahren Sie diese Rechnung für Ihre Unterlagen auf, Garantie nur mit Rechnung.</td><td>49,90 €</td></tr></table>')
+    for raw in (text_mail.as_bytes(), table(f"<a href='{link}'>{link}</a>"), table(link), table(f"<b>{link}</b>"),
+                table(f"<span style='white-space:nowrap'>{link}</span>"), table("Danke")):
+        msg = email.message_from_bytes(raw)
+        page = PdfReader(io.BytesIO(mail_pdf.to_pdf(msg, *mail_pdf.body(msg), _text))).pages[0]
+        assert float(page.mediabox.width) == pytest.approx(595.3, abs=1)  # A4, nicht verkleinert
+        words = page.extract_text().split()
+        assert "49,90" in words
+        if b"<table" in raw:  # kurze Wörter in schmalen Spalten bleiben ganz
+            assert {"Kundenservice", "Rechnungsübersicht", "Unterlagen"} <= set(words), words
