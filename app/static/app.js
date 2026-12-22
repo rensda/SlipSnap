@@ -309,6 +309,14 @@ function paintDots(root = document) { $$(".dot[data-color]", root).forEach((d) =
 async function refreshStatus() {
   const s = await api("/api/status", { allow401: true });
   state.user = s.user; state.setupRequired = s.setup_required; state.version = s.version;
+  if (s.user) state.memoryOf ??= s.user.id; // wem ungesicherte Fotos, Suche und Filter im Speicher gehören
+}
+
+// Nach der Anmeldung. War in diesem Tab vorher jemand anderes angemeldet (Sitzung abgelaufen, Einladung),
+// lädt die App neu und verwirft damit dessen Speicher; derselbe Benutzer behält seine ungesicherten Fotos.
+function enterApp() {
+  if (state.user && state.user.id !== state.memoryOf) return location.replace("/");
+  location.hash = "#/"; route();
 }
 
 function setTabs(active) {
@@ -366,7 +374,7 @@ function viewLogin() {
     <div class="auth-actions stack-gap"><button class="btn" id="login">${icon("key")} Mit Passkey anmelden</button>
     <a class="linkbtn" href="#/wiederherstellen">Neues Gerät? Mit Wiederherstellungsschlüssel anmelden</a></div>`);
   $("#login").onclick = (e) => busy(e.currentTarget, async () => {
-    if (await loginPasskey()) { await refreshStatus(); location.hash = "#/"; route(); }
+    if (await loginPasskey()) { await refreshStatus(); enterApp(); }
   });
 }
 
@@ -398,7 +406,7 @@ async function viewInvite(token) {
   $("#go").onclick = (e) => busy(e.currentTarget, async () => {
     const res = await registerPasskey(() => api("/api/invite/begin", { method: "POST", json: { token } }));
     await showRecoveryCode(res.recovery_code);
-    await refreshStatus(); location.hash = "#/";
+    await refreshStatus(); enterApp();
   });
 }
 
@@ -416,7 +424,7 @@ function viewRecover() {
     toast("Angemeldet");
     try { await registerPasskey(() => api("/api/passkeys/begin", { method: "POST" })); toast("Neuer Passkey gespeichert"); }
     catch (err) { toast("Passkey nicht erstellt: " + err.message); }
-    location.hash = "#/";
+    enterApp();
   });
 }
 
@@ -1457,7 +1465,7 @@ function viewSettings() {
       <button class="cell action" id="go">Neuen Schlüssel erzeugen</button></div><p></p><div class="group"><button class="cell action" data-close>Abbrechen</button></div></main>`,
     (el, close) => { $("#go", el).onclick = async () => { try { const r = await api("/api/recovery-code", { method: "POST" }); close(); await showRecoveryCode(r.recovery_code); tokenRevoked(r); } catch (e) { toast(e.message); } }; });
   $("#pp").onclick = async () => { const p = await askPassphrase(); if (p) { try { const r = await api("/api/passphrase", { method: "POST", json: { passphrase: p } }); toast("Passphrase gespeichert"); tokenRevoked(r); } catch (e) { toast(e.message); } } };
-  $("#lo").onclick = async () => { await api("/api/logout", { method: "POST" }); state.user = null; state.docs = null; state.favs = null; location.hash = "#/"; route(); };
+  $("#lo").onclick = async () => { await api("/api/logout", { method: "POST" }); location.replace("/"); }; // neu laden: verwirft Fotos, Suche und Filter im Speicher
 }
 
 // ---------------------------------------------------------------- E-Mail-Import (Admin)

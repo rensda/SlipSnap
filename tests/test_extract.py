@@ -1,3 +1,8 @@
+import json
+import time
+
+import pytest
+
 from app import extract
 
 BILLA = """BILLA AG
@@ -291,3 +296,62 @@ Vorwerk Home & Co. KmG | Verenastr. 39 | Postfach 685 | CH-8832 Wollerau | EU276
     # Benutzername ganz oben (ohne Überschrift) wird übersprungen
     assert find_merchant("Max Beispiel\nMuster Handel GmbH\nWien", ("Max Beispiel",)) == "Muster Handel GmbH"
     assert find_merchant("Max Beispiel\nMuster Handel GmbH\nWien", ("Max",)) == "Muster Handel GmbH"
+
+
+def cpu_seconds(fn, *args) -> float:
+    start = time.thread_time()
+    fn(*args)
+    return time.thread_time() - start
+
+
+@pytest.mark.parametrize("text", [
+    "111 " * 10000, "www." * 10000, "a b " * 10000 + "ab", "a" + "|" * 40000 + "a", "1.1.26 " * 6000,
+    "Summe 1,00\n" + "a " * 20000,  # Kassenbon: Suche nach Einzelposten
+    "Summe 1,00\n" + ("a " * 249 + "\n") * 5000,  # viele Zeilen statt einer langen
+], ids=["Beträge", "Domain", "Buchstaben", "Rahmen", "Datum", "Posten", "Zeilen"])
+def test_overlong_text_is_evaluated_quickly(text):
+    """pdftotext liefert beliebig lange Zeilen, und ein einzelner Regex-Treffer hält den ganzen Server an."""
+    assert cpu_seconds(extract.extract, text) < 1
+
+
+def test_overlong_readings_are_compared_quickly():
+    from app import ocr
+
+    assert cpu_seconds(ocr._amount_count, "111\n" * 12000) < 1
+    assert cpu_seconds(ocr._vote_date, ["1.1.26 " * 6000] * 2) < 1
+    assert cpu_seconds(ocr._complete, "Brot", "Summe 5,00\n" + "1.1.26 " * 6000) < 1
+
+
+def test_overlong_text_keeps_amount_at_the_edge_and_last_page():
+    # breite Tabelle: mit Leerzeichen aufgefüllt, der Betrag steht ganz rechts
+    assert extract.extract("Rechnung\nGesamtbetrag" + " " * 3000 + "120,00")["amount"] == "120.00"
+    page = "Leistung laut Vertrag 12,00\n" * 20000
+    found = extract.extract("Tischlerei Huber GmbH\nRechnung\n" + page + "Gesamtbetrag 120,00 am 01.12.2026")
+    assert (found["merchant"], found["amount"], found["date"]) == ("Tischlerei Huber GmbH", "120.00", "2026-12-01")
+
+
+def test_item_quantity_is_always_a_usable_number():
+    text = f"BILLA\nBrot 2,00\nMilch\n{'9' * 400} x 1,00 5,00\nKäse\n0 x 1,00 3,00\nSUMME 10,00"
+    items = extract.find_items(text)
+    json.dumps(items, allow_nan=False)
+    assert items[0]["name"] == "Brot" and all(0 < i["qty"] < 100000 for i in items)
+    # schon gespeicherte Belege
+    old = [{"name": "Milch", "qty": float(q), "price": "5.00"} for q in ("inf", "nan", "1e9", "2")]
+    assert [i["qty"] for i in extract.clean_items(old)] == [1, 1, 1, 2]
+
+
+def test_impossible_amount_is_not_recognized():
+    assert extract.find_amount("Summe 12345678901234,00") is None
+    assert extract.find_amount("Summe 1.000.000.000,00") is None
+    assert extract.find_amount("Summe 999.999.999,99") == extract.Decimal("999999999.99")
+    found = extract.extract("Kassabon Musterfirma GmbH\nSumme 12345678901234,00 EUR")
+    assert found["amount"] is None and found["currency"] is None
+
+
+def test_padding_does_not_push_out_the_middle_pages():
+    """Breite Tabelle über viele Seiten: zuerst fallen die Auffüll-Leerzeichen weg, nicht die Seiten in der Mitte."""
+    page = ("Position" + " " * 100 + "1\n") * 1000
+    text = f"Tischlerei Huber GmbH\n{page}Rechnungsbetrag 120,00 EUR vom 01.12.2026\n{page}"
+    assert len(text) > extract.MAX_TEXT
+    found = extract.extract(text)
+    assert (found["amount"], found["date"]) == ("120.00", "2026-12-01")

@@ -14,6 +14,8 @@ from decimal import Decimal, InvalidOperation
 
 from PIL import Image, ImageOps
 
+from .extract import MAX_AMOUNT
+
 log = logging.getLogger("slipsnap.rksv")
 
 # Reihenfolge der Betragsfelder laut RKSV
@@ -38,6 +40,8 @@ def parse(text: str) -> dict | None:
     try:
         values = [Decimal(a.replace(",", ".")) for a in amounts]
     except InvalidOperation:
+        return None
+    if sum(map(abs, values)) >= MAX_AMOUNT:
         return None
     return {
         "cash_register": parts[2][:100],

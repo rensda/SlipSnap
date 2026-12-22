@@ -13,7 +13,7 @@ import warnings
 
 from PIL import Image, ImageOps
 
-from . import crypto, tidy
+from . import crypto, limits, tidy
 
 log = logging.getLogger("slipsnap.storage")
 
@@ -117,8 +117,8 @@ def _decode_heif(data: bytes) -> Image.Image:
         dst = Path(tmp) / "out.png"
         src.write_bytes(data)
         try:
-            res = subprocess.run(["heif-convert", "--quiet", str(src), str(dst)],
-                                 capture_output=True, timeout=HEIF_TIMEOUT)
+            # Speichergrenze: die Leinwand abgeleiteter Bilder (iovl, grid) steht nicht in „ispe“
+            res = limits.run(["heif-convert", "--quiet", str(src), str(dst)], timeout=HEIF_TIMEOUT)
         except subprocess.TimeoutExpired as exc:
             raise UnsupportedFile("HEIC-Bild konnte nicht gelesen werden") from exc
         # Bei mehreren Bildern in einer Datei nummeriert heif-convert (out-1.png …)

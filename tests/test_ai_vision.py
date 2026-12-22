@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import threading
 from datetime import date
 
 import httpx
@@ -247,6 +248,51 @@ def test_private_not_sent_unless_enabled(app, admin, fake_ocr):
     rec = setup_ai(app, lambda m, u, b: reply(GOOD), include_private=True)
     m = upload(app, admin, "private")["meta"]
     assert len(rec.calls) == 1 and m["merchant"] == "BILLA AG"
+
+
+@pytest.mark.parametrize("change", ["private", "delete"])
+def test_change_during_ocr_is_not_sent(app, admin, fake_ocr, monkeypatch, change):
+    """Während der Texterkennung auf „nur für mich“ gestellt oder gelöscht: nichts geht an den Anbieter."""
+    started, changed = threading.Event(), threading.Event()
+
+    def slow(contents):
+        started.set()
+        assert changed.wait(30)
+        return "BlLLA\nSUMME 28,45"
+
+    monkeypatch.setattr(ocr, "recognize", slow)
+    rec = setup_ai(app, lambda m, u, b: reply(GOOD))
+    url = f"/api/docs/{admin.upload('shared').json()['id']}"
+    assert started.wait(30)
+    r = admin.client.delete(url) if change == "delete" else admin.client.patch(url, json={"visibility": "private"})
+    changed.set()
+    assert r.status_code == 200, r.text
+    app.state.ctx.ocr.wait(120)
+    assert rec.calls == []
+
+
+def test_change_during_a_request_stops_the_next_one(app, admin, fake_ocr):
+    """Hängt der erste Anbieter, darf der zweite einen inzwischen privaten Beleg nicht mehr bekommen."""
+    def first_fails(model, url, body):
+        r = admin.client.patch(doc_url, json={"visibility": "private"})
+        assert r.status_code == 200, r.text
+        return httpx.Response(503)
+
+    rec = setup_ai(app, first_fails, enabled=False)
+    doc_url = f"/api/docs/{admin.upload('shared').json()['id']}"
+    app.state.ctx.ocr.wait(120)
+    cfg = config()
+    next(p for p in cfg["providers"] if p["id"] == "mistral")["models"] = ["eins", "zwei"]
+    app.state.ctx.settings_store.set(ai_vision.SETTINGS_KEY, cfg)
+    assert admin.client.post(f"{doc_url}/ocr").status_code == 200
+    app.state.ctx.ocr.wait(120)
+    assert len(rec.calls) == 1
+
+
+def test_lone_surrogates_from_ai_are_cleaned(app, admin, fake_ocr):
+    setup_ai(app, lambda m, u, b: reply({**GOOD, "merchant": "Foo \ud800 GmbH", "text": "Foo \ud800"}))
+    d = upload(app, admin)
+    assert d["ocr_status"] == "done" and d["meta"]["merchant"] == "Foo ? GmbH" and d["text"].endswith("Foo ?")
 
 
 def test_disabled_sends_nothing(app, admin, fake_ocr):

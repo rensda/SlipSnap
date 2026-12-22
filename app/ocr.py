@@ -11,8 +11,11 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageFilter, ImageOps
 
+from . import limits
+
 LANGS = "deu+eng"
 TIMEOUT = 180
+MAX_PDF_TEXT = 4 * 1024 ** 2  # Bytes; mehr Text hat kein echtes Dokument, dann zählt nur das Seitenbild
 MIN_PDF_TEXT = 40  # Zeichen; darunter gilt ein PDF als gescannt
 MAX_PDF_PAGES = 30
 
@@ -50,17 +53,14 @@ def _flatten(img: Image.Image) -> Image.Image:
 
 
 def _tesseract(path: Path, psm: str) -> str:
-    out = subprocess.run(
-        ["tesseract", str(path), "stdout", "-l", LANGS, "--psm", psm],
-        capture_output=True, timeout=TIMEOUT, check=True,
-    )
+    out = limits.run(["tesseract", str(path), "stdout", "-l", LANGS, "--psm", psm], timeout=TIMEOUT, check=True)
     return out.stdout.decode("utf-8", "replace")
 
 
 def _amount_count(text: str) -> int:
-    from .extract import AMOUNT
+    from .extract import AMOUNT, bounded
 
-    return len(AMOUNT.findall(text))
+    return len(AMOUNT.findall(bounded(text)))
 
 
 def _score(text: str) -> tuple[int, int]:
@@ -78,11 +78,11 @@ def _vote_date(readings: list[str]) -> str:
     Lesart wird bei Bedarf durch die der Mehrheit ersetzt."""
     from collections import Counter
 
-    from .extract import find_date
+    from .extract import bounded, find_date
 
     def date_line(text: str):
         for line in text.splitlines():
-            if d := find_date(line):
+            if d := find_date(bounded(line)):
                 return line, d
         return None, None
 
@@ -103,24 +103,26 @@ def _complete(text: str, other: str) -> str:
     """Felder, die nur die andere Lesart erkannt hat, aus ihr ergänzen: deren Zeile wird
     angehängt (Händler vorangestellt). Bei schwierigen Fotos liest oft jede Lesart einen
     anderen Teil richtig („Bon 10-12-2026“ hier, „Gesamt 84,20“ dort)."""
-    from .extract import extract, find_amount, find_date, find_merchant
+    from .extract import bounded, extract, find_amount, find_date, find_merchant
 
     have, alt = extract(text), extract(other)
     lines = [l for l in other.splitlines() if l.strip()]
     head, tail = [], []
     if not have["merchant"] and alt["merchant"]:
-        head = [l for l in lines[:8] if find_merchant(l) == alt["merchant"]][:1]
+        head = [l for l in lines[:8] if find_merchant(bounded(l)) == alt["merchant"]][:1]
     if not have["date"] and alt["date"]:
-        tail += [l for l in lines if (d := find_date(l)) and d.isoformat() == alt["date"]][:1]
+        tail += [l for l in lines if (d := find_date(bounded(l))) and d.isoformat() == alt["date"]][:1]
     if not have["amount"] and alt["amount"]:
         for i in range(len(lines)):
-            pair = "\n".join(lines[i:i + 2])
+            pair = bounded("\n".join(lines[i:i + 2]))
             if (a := find_amount(pair)) is not None and f"{a:.2f}" == alt["amount"]:
                 tail += lines[i:i + 2]
                 break
     return "\n".join(head + [text.rstrip()] + tail) if head or tail else text
 
 
+RAPID_MAX_SIDE = 2000  # größere Bilder verkleinert RapidOCR selbst auf diese Länge
+RAPID_MAX_RATIO = 8  # schmalere Bilder füllt RapidOCR selbst nur auf, wenn sie quer liegen
 RAPID_MIN_SCORE = 0.8  # unsichere Boxen verwerfen (v. a. stilisierte Logos wie „Jkb“ über dem Händlernamen)
 _rapid_engine = None
 _rapid_lock = threading.Lock()
@@ -141,6 +143,24 @@ def _rapid():
         return _rapid_engine or None
 
 
+def _rapid_input(img: Image.Image) -> tuple[np.ndarray, float]:
+    """(BGR-Bild für die Engine, Faktor für die Boxen zurück auf das Original).
+
+    Die Engine vergrößert die kurze Seite auf 736 Punkte. Bei sehr schmalen Streifen würde die lange Seite dabei
+    riesig (ein Bild mit 1 × 3000 Punkten belegt viele GB), deshalb werden sie auf 1:4 weiß aufgefüllt – nur
+    rechts bzw. unten, damit die Koordinaten der Boxen stimmen."""
+    img, scale = img.convert("RGB"), 1.0
+    if max(img.size) > RAPID_MAX_RATIO * min(img.size):
+        if max(img.size) > RAPID_MAX_SIDE:
+            scale = max(img.size) / RAPID_MAX_SIDE
+            img.thumbnail((RAPID_MAX_SIDE, RAPID_MAX_SIDE))
+        side = max(img.size) // 4
+        padded = Image.new("RGB", (max(img.width, side), max(img.height, side)), "white")
+        padded.paste(img, (0, 0))
+        img = padded
+    return np.asarray(img)[:, :, ::-1].copy(), scale
+
+
 def rapid_text(img: Image.Image) -> str | None:
     engine = _rapid()
     if engine is None:
@@ -149,7 +169,7 @@ def rapid_text(img: Image.Image) -> str | None:
 
     with _rapid_lock:  # die Engine ist nicht für parallele Aufrufe gedacht
         # Schalter immer explizit: die Engine merkt sich sonst die Werte des letzten Aufrufs (text_boxes)
-        r = engine(np.asarray(img.convert("RGB"))[:, :, ::-1].copy(), use_det=True, use_cls=True, use_rec=True)  # BGR
+        r = engine(_rapid_input(img)[0], use_det=True, use_cls=True, use_rec=True)
     if r.boxes is None:
         return ""
     return "\n".join(group_lines(r.boxes.tolist(), list(r.txts)))
@@ -161,12 +181,13 @@ def text_boxes(img: Image.Image) -> list[tuple[int, int, int, int]] | None:
     engine = _rapid()
     if engine is None:
         return None
+    bgr, scale = _rapid_input(img)
     with _rapid_lock:
-        r = engine(np.asarray(img.convert("RGB"))[:, :, ::-1].copy(), use_cls=False, use_rec=False)
+        r = engine(bgr, use_cls=False, use_rec=False)
     if r.boxes is None:
         return []
     return [(int(min(p[0] for p in b)), int(min(p[1] for p in b)), int(max(p[0] for p in b)), int(max(p[1] for p in b)))
-            for b in r.boxes.tolist()]
+            for b in (r.boxes * scale).tolist()]
 
 
 ORIENT_WORK = 1280  # Analysegröße (längste Seite) für die Lage-Erkennung
@@ -189,7 +210,7 @@ def _vertical_boxes(boxes) -> tuple[int, int]:
 def _read_score(engine, img: Image.Image) -> int:
     """Zahl der sicher gelesenen Zeichen ohne Lagekorrektur der Zeilen: kopfstehender Text
     wird dann kaum sicher gelesen (unsichere Boxen verwirft die Engine, RAPID_MIN_SCORE)."""
-    r = engine(np.asarray(img.convert("RGB"))[:, :, ::-1].copy(), use_det=True, use_cls=False, use_rec=True)
+    r = engine(_rapid_input(img)[0], use_det=True, use_cls=False, use_rec=True)
     return sum(len(t.strip()) for t in (r.txts or ())) if r.boxes is not None else 0
 
 
@@ -206,7 +227,7 @@ def orientation(img: Image.Image) -> int:
     small = img.convert("RGB")
     small.thumbnail((ORIENT_WORK, ORIENT_WORK))
     with _rapid_lock:
-        r = engine(np.asarray(small)[:, :, ::-1].copy(), use_cls=False, use_rec=False)
+        r = engine(_rapid_input(small)[0], use_cls=False, use_rec=False)
         boxes = r.boxes.tolist() if r.boxes is not None else []
         n, v = _vertical_boxes(boxes)
         if n < 5:
@@ -272,9 +293,9 @@ def _inverted_logo(img: Image.Image, tmp: Path, text: str, also_plain: bool = Fa
     Fehlt oben eine bekannte Kette, wird der obere Teil invertiert noch einmal gelesen
     (bei PDFs mit eingebettetem Text auch normal, weil das Logo dort nur ein Bild ist).
     Übernommen wird nur ein bekannter Händlername, sonst nichts."""
-    from .extract import known_merchant
+    from .extract import bounded, known_merchant
 
-    head = [l for l in text.splitlines() if l.strip()][:4]
+    head = [l for l in bounded(text).splitlines() if l.strip()][:4]
     if known_merchant(head):
         return None
     top = img.crop((0, 0, img.width, max(1, int(img.height * 0.3))))
@@ -299,16 +320,17 @@ def pdf_text(data: bytes) -> str:
         pdf.write_bytes(data)
         text = ""
         if shutil.which("pdftotext"):
-            res = subprocess.run(["pdftotext", "-layout", "-l", str(MAX_PDF_PAGES), str(pdf), "-"],
-                                 capture_output=True, timeout=TIMEOUT)
-            text = res.stdout.decode("utf-8", "replace") if res.returncode == 0 else ""
+            out = Path(tmp) / "text.txt"  # nicht über stdout: das liefe ohne Grenze in den Speicher des Servers
+            res = limits.run(["pdftotext", "-layout", "-l", str(MAX_PDF_PAGES), str(pdf), str(out)], timeout=TIMEOUT,
+                             file=MAX_PDF_TEXT)
+            text = out.read_text("utf-8", "replace") if res.returncode == 0 else ""
         if len(text.strip()) >= MIN_PDF_TEXT:
             logo = _pdf_logo(pdf, Path(tmp), text)
             return f"{logo}\n{text}" if logo else text
         if not shutil.which("pdftoppm"):
             return text
-        subprocess.run(["pdftoppm", "-r", "300", "-scale-to", "3600", "-gray", "-png", "-l", str(MAX_PDF_PAGES), str(pdf), str(Path(tmp) / "p")],
-                       capture_output=True, timeout=TIMEOUT * 2, check=True)
+        limits.run(["pdftoppm", "-r", "300", "-scale-to", "3600", "-gray", "-png", "-l", str(MAX_PDF_PAGES), str(pdf), str(Path(tmp) / "p")],
+                   timeout=TIMEOUT * 2, check=True)
         parts = [ocr_image(p.read_bytes()) for p in sorted(Path(tmp).glob("p-*.png"))]
         return "\n\f\n".join(parts)
 
@@ -317,8 +339,11 @@ def _pdf_logo(pdf: Path, tmp: Path, text: str) -> str | None:
     """Händlerlogo oben auf Seite 1 eines Text-PDFs lesen (nur bekannte Ketten)."""
     if not shutil.which("pdftoppm") or not available():
         return None
-    res = subprocess.run(["pdftoppm", "-r", "300", "-scale-to", "2400", "-gray", "-png", "-f", "1", "-l", "1",
-                          "-singlefile", str(pdf), str(tmp / "logo")], capture_output=True, timeout=TIMEOUT)
+    try:
+        res = limits.run(["pdftoppm", "-r", "300", "-scale-to", "2400", "-gray", "-png", "-f", "1", "-l", "1",
+                          "-singlefile", str(pdf), str(tmp / "logo")], timeout=TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return None
     out = tmp / "logo.png"
     if res.returncode != 0 or not out.exists():
         return None
@@ -332,8 +357,11 @@ def pdf_thumbnail(data: bytes, size=(480, 480)) -> bytes | None:
     with tempfile.TemporaryDirectory() as tmp:
         pdf = Path(tmp) / "doc.pdf"
         pdf.write_bytes(data)
-        res = subprocess.run(["pdftoppm", "-r", "60", "-scale-to", "600", "-png", "-f", "1", "-l", "1", "-singlefile", str(pdf), str(Path(tmp) / "t")],
-                             capture_output=True, timeout=60)
+        try:
+            res = limits.run(["pdftoppm", "-r", "60", "-scale-to", "600", "-png", "-f", "1", "-l", "1", "-singlefile", str(pdf), str(Path(tmp) / "t")],
+                             timeout=60)
+        except subprocess.TimeoutExpired:
+            return None
         out = Path(tmp) / "t.png"
         if res.returncode != 0 or not out.exists():
             return None
@@ -360,9 +388,11 @@ def render_pdf_page(data: bytes, page: int, long_side: int = 1800) -> bytes | No
     with tempfile.TemporaryDirectory() as tmp:
         pdf = Path(tmp) / "doc.pdf"
         pdf.write_bytes(data)
-        res = subprocess.run(["pdftoppm", "-r", "150", "-scale-to", str(long_side), "-jpeg", "-jpegopt", "quality=85",
-                              "-f", str(page), "-l", str(page), "-singlefile", str(pdf), str(Path(tmp) / "r")],
-                             capture_output=True, timeout=60)
+        try:
+            res = limits.run(["pdftoppm", "-r", "150", "-scale-to", str(long_side), "-jpeg", "-jpegopt", "quality=85",
+                              "-f", str(page), "-l", str(page), "-singlefile", str(pdf), str(Path(tmp) / "r")], timeout=60)
+        except subprocess.TimeoutExpired:
+            return None
         out = Path(tmp) / "r.jpg"
         if res.returncode != 0 or not out.exists():
             return None

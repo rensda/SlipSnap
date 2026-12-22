@@ -11,13 +11,21 @@ import imaplib
 import logging
 import re
 import ssl
+import subprocess
+import tempfile
 import threading
+import time
 from datetime import datetime
 from email.header import decode_header, make_header
 from email.message import Message
+from email.parser import BytesHeaderParser
+from email.policy import Compat32
 from email.utils import parseaddr
+from pathlib import Path
 
-from . import mail_pdf
+import sqlcipher3
+
+from . import limits, mail_pdf, textsafe
 
 log = logging.getLogger("slipsnap.mail")
 
@@ -29,6 +37,8 @@ MIN_IMAGE = 30 * 1024  # kleinere Bilder sind meist Logos/Signaturen
 MAX_PER_RUN = 50
 MAX_MESSAGE = 50 * 1024 * 1024  # größere Nachrichten werden nicht abgeholt (Schutz vor Speicher-Überlauf)
 SKIP_LOG = 20  # so viele nicht übernommene Nachrichten werden zur Kontrolle angezeigt
+MAX_HEADER = 2000  # Zeichen je Kopfzeile; decode_header braucht quadratisch Zeit und hält dabei alle Threads an
+MAX_CONTENT_HEADER = 10_000  # Zeichen; reicht für jeden echten Dateinamen, auch prozentkodiert
 # Absender schreiben PDF-Anhänge oft mit falschem oder allgemeinem Typ
 PDF_ALIASES = {"application/x-pdf", "application/acrobat", "application/vnd.pdf", "text/pdf", "text/x-pdf",
                "application/octet-stream", "binary/octet-stream", "application/download",
@@ -39,10 +49,33 @@ INTERVALS = (5, 15, 30, 60)
 def _text(value: str | None) -> str:
     if not value:
         return ""
+    value = str(value)[:MAX_HEADER]
     try:
-        return str(make_header(decode_header(value)))
+        return textsafe.clean(str(make_header(decode_header(value))))
     except Exception:  # noqa: BLE001
-        return value
+        return textsafe.clean(value)
+
+
+class _Policy(Compat32):
+    """Kürzt überlange Content-Kopfzeilen: Trenner, Zeichensatz und Dateiname zerlegt Python mit quadratischem Aufwand."""
+
+    def header_source_parse(self, sourcelines):
+        name, value = super().header_source_parse(sourcelines)
+        return name, value[:MAX_CONTENT_HEADER] if name.lower() in ("content-type", "content-disposition") else value
+
+
+def parse(raw: bytes) -> Message:
+    return email.message_from_bytes(raw, policy=_Policy())
+
+
+def _sender(msg: Message) -> str:
+    """Adresse des Absenders, sonst sein Name."""
+    value = _text(msg.get("From"))
+    try:
+        name, addr = parseaddr(value)
+    except RecursionError:  # hunderte verschachtelte Klammern
+        return value[:200]
+    return addr or name
 
 
 def _sniff(data: bytes) -> str | None:
@@ -110,17 +143,17 @@ EXTRA_LABELS = (("agb", "AGB"), ("bedingungen", "AGB"), ("terms", "AGB"), ("cond
                 ("cancellation", "Widerrufsbelehrung"), ("datenschutz", "Datenschutz"), ("privacy", "Datenschutz"))
 
 
-def _first_page_text(data: bytes) -> str:
+TEXT_TIMEOUT = 10  # Sekunden für den Text von Seite 1 aller PDFs einer Mail; ein PDF von 8 KB kann sonst Stunden dauern
+
+
+def _first_page_text(data: bytes, timeout: float | None, *options: str) -> str:
     try:
-        import io
-
-        from pypdf import PdfReader
-
-        reader = PdfReader(io.BytesIO(data))
-        if reader.is_encrypted or not reader.pages:
-            return ""
-        return reader.pages[0].extract_text() or ""
-    except Exception:  # noqa: BLE001 – unlesbar: lieber übernehmen
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = Path(tmp) / "doc.pdf"
+            pdf.write_bytes(data)
+            res = limits.run(["pdftotext", *options, "-l", "1", str(pdf), "-"], timeout=timeout or TEXT_TIMEOUT)
+        return res.stdout.decode("utf-8", "replace") if res.returncode == 0 else ""
+    except (subprocess.SubprocessError, OSError):  # unlesbar: lieber übernehmen
         return ""
 
 
@@ -129,27 +162,31 @@ def _label(text: str) -> str:
     return next((lbl for key, lbl in EXTRA_LABELS if key in low), "Beilage")
 
 
-def extra_kind(data: bytes, mime: str, name: str) -> str | None:
+def extra_kind(data: bytes, mime: str, name: str, timeout: float | None = None) -> str | None:
     """Art der Beilage (z. B. „AGB“), wenn der Anhang keine Rechnung ist, sonst None."""
     plain = re.sub(r"[_\-.]+", " ", name.rsplit(".", 1)[0])
     if INVOICE_NAME.search(plain):
         return None
     if EXTRA_NAME.search(plain):
         return _label(plain)
-    if mime != "application/pdf":
+    if mime != "application/pdf" or (timeout is not None and timeout <= 0):
         return None
-    text = " ".join(_first_page_text(data).split())
-    m = EXTRA_HEADING.search(text[:150])  # Überschrift ganz oben, nicht ein Verweis im Fließtext
-    if not m or INVOICE_TEXT.search(text):
-        return None
+    # Überschrift ganz oben, nicht ein Verweis im Fließtext – sowohl nach der Lage auf der Seite als auch in der
+    # Reihenfolge des PDFs (-raw): Hinweise am Rand oder in der Fußzeile einer Rechnung stehen nur in einer davon oben
+    for options in ((), ("-raw",)):
+        text = " ".join(_first_page_text(data, timeout, *options).split())
+        m = EXTRA_HEADING.search(text[:150])
+        if not m or INVOICE_TEXT.search(text):
+            return None
     return _label(m.group(0))
 
 
 def split_extras(files: list[tuple[bytes, str, str]]) -> tuple[list, list[str]]:
     """Trennt Beilagen ab. Ergebnis: (übrige Anhänge, ["agb.pdf (AGB)", …])."""
     keep, extras = [], []
+    end = time.monotonic() + TEXT_TIMEOUT
     for f in files:
-        kind = extra_kind(*f)
+        kind = extra_kind(*f, timeout=end - time.monotonic())
         if kind:
             extras.append(f"{f[2]} ({kind})")
         else:
@@ -242,7 +279,12 @@ class MailImporter:
 
     def _loop(self) -> None:
         while not self._stop.wait(60):
-            for acc in self.accounts():
+            try:
+                accounts = self.accounts()
+            except Exception:  # noqa: BLE001
+                log.exception("E-Mail-Import fehlgeschlagen")
+                continue
+            for acc in accounts:
                 try:
                     if not acc.get("enabled"):
                         continue
@@ -292,10 +334,9 @@ class MailImporter:
         cur: dict = {}  # UID und UIDVALIDITY der gerade bearbeiteten Nachricht (für „Neu einlesen“)
 
         def note_skip(msg, reason, folder, parts=None):
-            sender = parseaddr(_text(msg.get("From"))) if msg is not None else ("", "")
             result["skipped"] += 1
             entry = {"at": datetime.now().isoformat(timespec="seconds"), "folder": folder,
-                     "from": (sender[1] or sender[0])[:200],
+                     "from": _sender(msg)[:200] if msg is not None else "",
                      "subject": _text(msg.get("Subject")).strip()[:200] if msg is not None else "",
                      "reason": reason,
                      "parts": parts if parts is not None else (parts_summary(msg) if msg is not None else []),
@@ -351,6 +392,7 @@ class MailImporter:
                 continue
             validity = _uidvalidity(conn)
             st = state.get(folder)
+            again: list[int] = []
             if not st or st.get("validity") != validity or "last" not in st:
                 typ, data = conn.uid("SEARCH", None, "UNSEEN")
                 todo = _uids(data) if typ == "OK" else []
@@ -361,11 +403,13 @@ class MailImporter:
             else:
                 typ, data = conn.uid("SEARCH", None, f"UID {int(st['last']) + 1}:*")
                 todo = [u for u in (_uids(data) if typ == "OK" else []) if u > int(st["last"])]
-                todo = sorted(set(todo) | {int(u) for u in st.get("retry") or []})
+                again = [int(u) for u in st.get("retry") or []]
                 start_last = int(st["last"])
-            todo = sorted(todo)
+            # Neue Nachrichten zuerst, und nur sie zählen für die folgenden Ordner: sonst hielten 50 Nachrichten,
+            # die immer wieder scheitern, alle neuen auf
+            todo = sorted(todo) + again
             run_now = todo[:budget]
-            budget -= len(run_now)
+            budget -= min(budget, len(todo) - len(again))
             retry = []
             for uid in run_now:
                 cur.clear()
@@ -379,7 +423,7 @@ class MailImporter:
             # Was wegen der Höchstzahl je Abruf nicht dran kam: neuere über „last“, ältere über die Wiederholliste
             left = [u for u in todo[len(run_now):] if u <= start_last]
             state[folder] = {"validity": validity, "last": max([start_last] + run_now),
-                             "retry": (left + retry)[-500:]}
+                             "retry": left + retry}
             if budget <= 0:
                 break
         if missing:
@@ -455,8 +499,13 @@ class MailImporter:
         # alten Eintrag entfernen; bleibt die Nachricht abgelehnt, legt note_skip einen neuen an
         skipped_log[:] = [e for e in skipped_log if e is not entry and e != entry]
         cur.update(uid=int(uid), validity=validity)
-        self._one(conn, str(uid).encode(), folder, owner, result, note_skip, junk=folder in self._junk,
-                  skip_extras=cfg.get("skip_extras", True), body_pdf=cfg.get("body_pdf", True))
+        try:
+            self._one(conn, str(uid).encode(), folder, owner, result, note_skip, junk=folder in self._junk,
+                      skip_extras=cfg.get("skip_extras", True), body_pdf=cfg.get("body_pdf", True))
+        except Exception:
+            if not result["imported"] and not result["skipped"]:
+                skipped_log.insert(0, entry)  # Verbindung weg: die Nachricht bleibt in der Liste
+            raise
         cur.clear()
 
     def folders(self, conn, cfg: dict) -> list[str]:
@@ -470,19 +519,36 @@ class MailImporter:
                     out.append(name)
         return out
 
-    def _one(self, conn, uid, folder, owner, result, note_skip, junk: bool = False,
-             skip_extras: bool = True, body_pdf: bool = True) -> str | None:
+    def _one(self, conn, uid, folder, owner, result, note_skip, **options) -> str | None:
         """Eine Nachricht übernehmen oder mit Grund als „nicht übernommen“ vermerken.
 
         Gibt „retry“ zurück, wenn die Nachricht beim nächsten Abruf nochmals versucht werden soll
-        (Virenscan nicht erreichbar, Abruf oder Speichern fehlgeschlagen).
+        (Virenscan nicht erreichbar, Abruf oder Speichern fehlgeschlagen). Eine unlesbare Nachricht wird nur
+        vermerkt, damit sie die folgenden nicht aufhält."""
+        size, head = _size_and_header(conn, uid)
+        try:
+            return self._take(conn, uid, size, head, folder, owner, result, note_skip, **options)
+        except (imaplib.IMAP4.abort, OSError, sqlcipher3.DatabaseError):
+            raise  # Verbindung oder Datenbank weg: Abruf beenden, der nächste holt die Nachrichten nochmals
+        except imaplib.IMAP4.error as exc:
+            log.warning("E-Mail-Import: Nachricht nicht abrufbar: %s", exc)
+            note_skip(head, "Nachricht konnte nicht abgerufen werden", folder, parts=[])
+            return "retry"
+        except Exception as exc:  # noqa: BLE001
+            log.warning("E-Mail-Import: Nachricht nicht lesbar: %s", exc)
+            # Nur Absender und Betreff anzeigen: die übrigen Kopfzeilen können dieselbe Ausnahme nochmals auslösen
+            note_skip(head, "Nachricht konnte nicht gelesen werden", folder, parts=[])
+            conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
+
+    def _take(self, conn, uid, size, head, folder, owner, result, note_skip, junk: bool = False,
+              skip_extras: bool = True, body_pdf: bool = True) -> str | None:
+        """Inhalt der Nachricht abrufen, prüfen und speichern (Rückgabe wie bei _one).
 
         Aus Spam/Junk-Ordnern nur PDFs und nur mit eingeschaltetem Virenscan; sie bekommen das Schlagwort „Spam“."""
         from fastapi import HTTPException
 
         from . import routes_docs as docs
 
-        size, head = _size_and_header(conn, uid)
         if size is not None and size > MAX_MESSAGE:
             note_skip(head, f"Nachricht zu groß ({size / 1024 / 1024:.0f} MB, höchstens "
                             f"{MAX_MESSAGE // 1024 // 1024} MB)", folder, parts=[])
@@ -490,11 +556,19 @@ class MailImporter:
             return
         typ, msg_data = conn.uid("FETCH", uid, "(BODY.PEEK[])")
         raw = next((p[1] for p in msg_data or [] if isinstance(p, tuple)), None)
+        # OK ganz ohne Daten: so antwortet der Server, wenn es die UID nicht mehr gibt
+        if typ == "OK" and head is None and not any(msg_data or []):
+            note_skip(None, "Nachricht ist nicht mehr im Postfach", folder)
+            return
         if typ != "OK" or raw is None:
-            note_skip(None, "Nachricht konnte nicht abgerufen werden", folder)
+            note_skip(head, "Nachricht konnte nicht abgerufen werden", folder, parts=[])
             return "retry"  # nächster Versuch beim nächsten Abruf
-        msg = email.message_from_bytes(raw)
+        msg = parse(raw)
         files = attachments(msg)
+        if len(files) > docs.MAX_PAGES:
+            note_skip(msg, f"Zu viele Anhänge ({len(files)}, höchstens {docs.MAX_PAGES})", folder)
+            conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
+            return
         extras: list[str] = []
         if skip_extras and files:
             files, extras = split_extras(files)
@@ -548,6 +622,7 @@ class MailImporter:
             note_skip(msg, same["message"], folder)
         elif not files:
             note_skip(msg, "Kein PDF- oder Bild-Anhang" + (
+                ", Mailtext zu groß" if body_pdf and mail_pdf.too_large(msg) else
                 ", Mailtext sieht nicht nach Rechnung aus" if body_pdf and mail_pdf.body(msg) else ""), folder)
         else:
             removed: list[str] = []
@@ -559,12 +634,13 @@ class MailImporter:
                     return "retry"  # Virenscan nicht erreichbar: beim nächsten Abruf nochmals
                 conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
                 return
+            except sqlcipher3.DatabaseError:
+                raise  # nur vorübergehend: beim nächsten Abruf nochmals
             except Exception:  # noqa: BLE001 – unbrauchbarer Anhang: Nachricht überspringen
                 note_skip(msg, "Anhang konnte nicht gelesen werden", folder)
             else:
-                sender = parseaddr(_text(msg.get("From")))
                 subject = _text(msg.get("Subject")).strip()
-                note = f"Per E-Mail von {sender[1] or sender[0]}" + (f": {subject}" if subject else "")
+                note = f"Per E-Mail von {_sender(msg)}" + (f": {subject}" if subject else "")
                 if from_body:
                     note += "\nAus dem Mailtext als PDF erstellt (ohne Bilder aus dem Internet)"
                 meta = docs._clean_meta({
@@ -575,6 +651,12 @@ class MailImporter:
                 try:
                     docs.store_document(self.ctx, owner, "shared", self.ctx.family_key, pages, meta,
                                         source="mail", actor_id=None, origin="mail")
+                except HTTPException as exc:
+                    note_skip(msg, str(exc.detail), folder)
+                    if exc.status_code >= 500:
+                        return "retry"
+                    conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
+                    return
                 except Exception as exc:  # noqa: BLE001
                     log.warning("E-Mail-Import: Speichern fehlgeschlagen: %s", exc)
                     note_skip(msg, f"Speichern fehlgeschlagen: {str(exc)[:150]}", folder)
@@ -611,7 +693,7 @@ def _size_and_header(conn, uid) -> tuple[int | None, Message | None]:
             m = _SIZE.search(meta)
             size = int(m.group(1)) if m else None
         if isinstance(item, tuple) and head is None and isinstance(item[1], bytes):
-            head = email.message_from_bytes(item[1])
+            head = BytesHeaderParser().parsebytes(item[1])
     return size, head
 
 
@@ -674,9 +756,8 @@ def _find(conn, entry: dict) -> int | None:
         _, head = _size_and_header(conn, str(uid).encode())
         if head is None:
             continue
-        sender = parseaddr(_text(head.get("From")))
         if (_text(head.get("Subject")).strip()[:200] == entry.get("subject", "")
-                and (sender[1] or sender[0])[:200] == entry.get("from", "")):
+                and _sender(head)[:200] == entry.get("from", "")):
             return uid
     return None
 

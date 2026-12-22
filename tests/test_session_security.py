@@ -1,6 +1,9 @@
 """Sitzungen: andere Geräte abmelden, kurze Lebensdauer nicht angemeldeter Sitzungen."""
 import time
 
+import pytest
+from webauthn.helpers import bytes_to_base64url
+
 from conftest import new_client
 
 from app import sessions as sessions_mod
@@ -93,3 +96,24 @@ def test_unlock_rechecks_tries_for_waiting_requests(app):
     session = next(s for s in app.state.ctx.sessions._items.values() if s.pending.get("kind") == "unlock")
     session.pending["tries"] = MAX_UNLOCK_TRIES
     assert p.client.post("/api/unlock", json={"passphrase": "sehr-geheim-123"}).status_code == 401
+
+
+@pytest.mark.parametrize("prf_added", [False, True])
+def test_unlock_fails_after_passkey_was_deleted(app, prf_added):
+    """Passkey zwischen Passkey-Prüfung und Passphrase gelöscht (gestohlenes Handy): keine Sitzung mehr."""
+    from conftest import Person
+    p = Person(app, prf=False)
+    assert p.setup(passphrase="sehr-geheim-123").status_code == 200
+    thief = Person(app)
+    thief.auth.creds = dict(p.auth.creds)  # derselbe Passkey, mit oder ohne PRF-Wert
+    thief.auth.prf = prf_added
+    assert p._register(p.client.post("/api/passkeys/begin")).status_code == 200
+    assert thief.login().json()["need_unlock"] is True
+
+    stolen = bytes_to_base64url(next(iter(thief.auth.creds)))
+    assert p.client.delete(f"/api/passkeys/{stolen}").status_code == 200
+    r = thief.client.post("/api/unlock", json={"passphrase": "sehr-geheim-123"})
+    assert r.status_code == 401, r.text
+    assert thief.client.get("/api/docs").status_code == 401
+    # der Vorgang ist beendet, nicht nur dieser Versuch
+    assert thief.client.post("/api/unlock", json={"passphrase": "sehr-geheim-123"}).status_code == 400

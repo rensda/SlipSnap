@@ -31,26 +31,46 @@ ADDRESS = re.compile(
 HOUSE_BRANDS = [
     (re.compile(r"\bS[- ]?BUDGET\b|\bSPAR ?(NATUR|BIO|PREMIUM|VITAL|VEGGIE|ENJOY)", re.I), "SPAR"),
     # Firmenname der ASFINAG, wenn das Logo nur als Bild vorliegt
-    (re.compile(r"Autobahnen[- ]*\s*und\s*Schnellstra(ß|ss)en", re.I), "ASFINAG"),
+    (re.compile(r"Autobahnen[-\s]*und\s*Schnellstra(ß|ss)en", re.I), "ASFINAG"),
 ]
-WEB_DOMAIN = re.compile(r"(?:www\.|@|https?://)(?:[a-z0-9äöü-]+\.)*?([a-z0-9äöü-]+)\.(?:at|de|com|eu|ch)\b", re.I)
+WEB_DOMAIN = re.compile(r"(?:www\.|@|https?://)(?:[a-z0-9äöü-]+\.){0,5}?([a-z0-9äöü-]+)\.(?:at|de|com|eu|ch)\b", re.I)
 
 TOTAL_WORDS = re.compile(
     r"(zu\s*zahlen|gesamtbetrag|rechnungsbetrag|endbetrag|gesamtsumme|summe|gesamt|total|betrag|zahlbetrag|bar|karte)",
     re.I,
 )
 PAYMENT_WORDS = re.compile(r"(bankomat|kreditkarte|maestro|visa|mastercard|debitkarte|kartenzahlung|ec-karte|girocard)", re.I)
-AMOUNT = re.compile(r"(?<![\d.,])(\d{1,3}(?:[.\s]\d{3})*|\d+)[,.](\d{2})(?![.,]?\d)")  # nicht in Datumsangaben wie 14.11.2026
+# nicht in Datumsangaben wie 14.11.2026; höchstens drei Tausendergruppen, sonst quadratische Laufzeit bei „111 111 111 …“
+AMOUNT = re.compile(r"(?<![\d.,])(\d{1,3}(?:[.\s]\d{3}){0,3}|\d+)[,.](\d{2})(?![.,]?\d)")
 DATE_NUM = re.compile(r"(?<!\d)(\d{1,2})[./-](\d{1,2})[./-](\d{4}|\d{2})(?!\d)")
 DATE_ISO = re.compile(r"(?<!\d)(20\d{2})-(\d{2})-(\d{2})(?!\d)")
 DATE_TEXT = re.compile(r"(?<!\d)(\d{1,2})\.?\s+([A-Za-zäÄöÖüÜ]{3,9})\.?\s+(\d{4})", re.I)
 
 
+MAX_LINE = 500  # Zeichen
+MAX_TEXT = 200_000
+MAX_AMOUNT = Decimal(10) ** 9  # Beträge ab hier sind falsch gelesen (gleiche Grenze wie beim Eintippen)
+
+
+def bounded(text: str) -> str:
+    """Text für die Erkennung begrenzen, normale Dokumente bleiben unverändert. Während eines Regex-Treffers steht
+    der ganze Server, und pdftotext liefert beliebig lange Zeilen. In überlangen Zeilen fallen zuerst die
+    Auffüll-Leerzeichen weg (der Betrag steht oft ganz rechts), von sehr langem Text bleiben Anfang und Ende."""
+    text = "\n".join(l if len(l) <= MAX_LINE else re.sub(r"\s{4,}", "   ", l)[:MAX_LINE] for l in text.splitlines())
+    if len(text) > MAX_TEXT:  # breite Tabellen bestehen großteils aus Auffüll-Leerzeichen
+        text = re.sub(r"[^\S\n]{4,}", "   ", text)
+    if len(text) <= MAX_TEXT:
+        return text
+    half = MAX_TEXT // 2
+    return text[:half].rpartition("\n")[0] + "\n" + text[-half:].partition("\n")[2]
+
+
 def _to_decimal(whole: str, cents: str) -> Decimal | None:
     try:
-        return Decimal(re.sub(r"[.\s]", "", whole) + "." + cents)
+        amount = Decimal(re.sub(r"[.\s]", "", whole) + "." + cents)
     except InvalidOperation:
         return None
+    return amount if amount < MAX_AMOUNT else None
 
 
 # Wird erhöht, wenn sich die Felderkennung verbessert: gespeicherte Dokumente werden dann aus ihrem
@@ -327,9 +347,10 @@ ITEM_SKIP = re.compile(
     r"karte|bankomat|kassa|kasse|bon\s*nr|beleg|datum|uhrzeit|danke|öffnungszeit|eur\s*$)",
     re.I,
 )
-ITEM_PRICE = re.compile(r"^(.*?[A-Za-zÄÖÜäöüß].*?)\s+(-?\d{1,4}(?:\.\d{3})*,\d{2})\s*(?:[A-H]|\*|€|EUR)?\s*$")
-ITEM_QTY = re.compile(r"^\s*(\d+(?:,\d+)?)\s*(?:stk\.?|st\.?|kg)?\s*[x×*]\s*(-?\d+,\d{2})(?:\s+(-?\d+,\d{2}))?", re.I)
+ITEM_PRICE = re.compile(r"^([^A-Za-zÄÖÜäöüß]*[A-Za-zÄÖÜäöüß].*?)\s+(-?\d{1,4}(?:\.\d{3})*,\d{2})\s*(?:[A-H]|\*|€|EUR)?\s*$")
+ITEM_QTY = re.compile(r"^\s*(\d{1,5}(?:,\d{1,5})?)\s*(?:stk\.?|st\.?|kg)?\s*[x×*]\s*(-?\d{1,6},\d{2})(?:\s+(-?\d{1,6},\d{2}))?", re.I)
 MAX_ITEMS = 150
+MAX_QTY = 100_000
 # Hinweis auf den Preis vor der Aktion – niemals ein eigener Artikel
 OLD_PRICE = re.compile(r"\balt(?:er|\.)?\s*preis\b", re.I)
 
@@ -362,7 +383,7 @@ def is_item_name(name: str) -> bool:
 
 
 def clean_items(items: list) -> list:
-    """Nachträglich für gespeicherte Belege: Nicht-Produkte weg, Rabatte negativ."""
+    """Nachträglich für gespeicherte Belege: Nicht-Produkte weg, Rabatte negativ, unmögliche Mengen auf 1."""
     out = []
     for it in items or []:
         name = str(it.get("name", ""))
@@ -370,6 +391,8 @@ def clean_items(items: list) -> list:
             continue
         if DISCOUNT.search(name) and not str(it.get("price", "")).startswith("-"):
             it = {**it, "price": f"-{it.get('price')}"}
+        if not 0 < (it.get("qty") or 1) < MAX_QTY:  # Infinity und NaN lassen sich nicht als JSON ausliefern
+            it = {**it, "qty": 1.0}
         out.append(it)
     return out
 
@@ -392,7 +415,7 @@ def find_items(text: str) -> list[dict]:
             break
         q = ITEM_QTY.match(line)
         if q:
-            qty, unit = _dec(q.group(1)), _dec(q.group(2))
+            qty, unit = _dec(q.group(1)) or Decimal(1), _dec(q.group(2))
             total = _dec(q.group(3)) if q.group(3) else qty * unit
             prev = items[-1] if items else None
             if name_only and q.group(3):
@@ -435,7 +458,7 @@ def find_items(text: str) -> list[dict]:
 
 def extract(text: str, people: tuple[str, ...] = ()) -> dict:
     """people: Namen der SlipSnap-Benutzer – sie stehen als Empfänger auf Rechnungen, sind aber nie der Händler."""
-    text = "\n".join(_fix_total_words(l) for l in text.splitlines())
+    text = "\n".join(_fix_total_words(l) for l in bounded(text).splitlines())
     amount = find_amount(text)
     dt = find_date(text)
     doc_type = guess_type(text)
