@@ -494,8 +494,12 @@ class MailImporter:
         # alten Eintrag entfernen; bleibt die Nachricht abgelehnt, legt note_skip einen neuen an
         skipped_log[:] = [e for e in skipped_log if e is not entry and e != entry]
         cur.update(uid=int(uid), validity=validity)
-        self._one(conn, str(uid).encode(), folder, owner, result, note_skip, junk=folder in self._junk,
-                  skip_extras=cfg.get("skip_extras", True), body_pdf=cfg.get("body_pdf", True))
+        try:
+            self._one(conn, str(uid).encode(), folder, owner, result, note_skip, junk=folder in self._junk,
+                      skip_extras=cfg.get("skip_extras", True), body_pdf=cfg.get("body_pdf", True))
+        except Exception:
+            skipped_log.insert(0, entry)  # Verbindung weg: die Nachricht bleibt in der Liste
+            raise
         cur.clear()
 
     def folders(self, conn, cfg: dict) -> list[str]:

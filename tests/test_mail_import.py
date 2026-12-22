@@ -927,6 +927,16 @@ def test_connection_and_database_errors_are_retried(app, admin, monkeypatch):
     assert [e["subject"] for e in first(admin)["skipped_log"]] == ["Newsletter"]
 
 
+def test_retry_keeps_the_entry_when_the_connection_breaks(app, admin):
+    """Bricht „Neu einlesen“ mit einem Verbindungsfehler ab, bleibt die Mail in der Liste sichtbar."""
+    fake = FailingImap({b"1": message("Newsletter")})
+    start_import(app, admin, fake)
+    acc = first(admin)
+    fake.errors = {b"1": TimeoutError("timed out")}
+    assert app.state.ctx.mail.retry(acc["id"], 0)["ok"] is False
+    assert first(admin)["skipped_log"] == acc["skipped_log"]
+
+
 def test_mail_the_server_cannot_deliver_does_not_block_others(app, admin):
     """Antwortet der Server nur bei einer Nachricht mit BAD, kommen die übrigen dran und sie später nochmals."""
     import imaplib
