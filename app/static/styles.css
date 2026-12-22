@@ -300,7 +300,7 @@ a.btn { text-decoration: none; }
 
 /* Ausgaben-Trends */
 .chart-wrap { position: relative; }
-.trend-chart { width: 100%; height: auto; display: block; }
+.trend-chart { width: 100%; height: auto; display: block; overflow: visible; }
 .trend-chart .cur { fill: var(--accent); }
 .trend-chart .prev { fill: var(--label3); opacity: .55; }
 .trend-chart .grid { stroke: var(--sep); stroke-width: 1; }
