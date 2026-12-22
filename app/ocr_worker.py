@@ -197,12 +197,17 @@ class OcrWorker:
                 meta["ai"] = ai_meta
             elif text is not None:
                 meta.pop("ai", None)  # neu erkannt ohne KI: alter Hinweis gilt nicht mehr
-            if text is None:  # nur neu auswerten: gespeicherten Text verwenden
+            refresh = text is None
+            if refresh:  # nur neu auswerten: gespeicherten Text verwenden
                 text = crypto.decrypt(dek, ocr_text, _aad(doc_id, "text")).decode()
 
             def untouched(field: str, key: str) -> bool:
-                """Leer oder noch genau der früher erkannte Wert (vom Benutzer nicht geändert)."""
-                return not meta.get(field) or (bool(before.get(key)) and meta.get(field) == before.get(key))
+                """Leer oder noch genau der früher erkannte Wert (vom Benutzer nicht geändert).
+                Hat der Benutzer den erkannten Wert gelöscht, füllt ihn nur „Text neu“ wieder ein,
+                nicht die automatische Neuauswertung nach einem Update."""
+                if not meta.get(field):
+                    return not (refresh and before.get(key))
+                return meta.get(field) == before.get(key)
 
             # Nur leere bzw. nicht vom Benutzer gesetzte Felder befüllen; „Text neu“ korrigiert so auch
             # Werte, die eine ältere Erkennung falsch eingetragen hat

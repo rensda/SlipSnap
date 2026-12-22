@@ -996,6 +996,8 @@ def update_doc(doc_id: str, body: UpdateDoc, c: AppContext = Depends(ctx), user:
             visibility = changes.pop("visibility", None)
             origin = changes.pop("origin", None) or row["origin"]
             before = dict(meta)
+            if changes:
+                meta.setdefault("merchant", meta.get("title") or "")  # ältere Dokumente: bisher galt der Titel
             if "doc_type" in changes:
                 changes["doc_type"] = dt.key_for(conn, changes["doc_type"])
             if changes:
