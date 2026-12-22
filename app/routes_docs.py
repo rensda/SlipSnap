@@ -853,6 +853,11 @@ def get_doc(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = Depen
     return doc
 
 
+def _page_cache(row) -> str:
+    """„Nur für mich“-Seiten nie im Browser ablegen: aus dessen Cache kämen sie auch nach dem Abmelden noch."""
+    return "no-store" if row["visibility"] == "private" else "private, max-age=3600"
+
+
 @router.get("/{doc_id}/pages/{page_no}")
 def get_page(doc_id: str, page_no: int, thumb: bool = False, c: AppContext = Depends(ctx),
              user: CurrentUser = Depends(current_user)):
@@ -868,7 +873,7 @@ def get_page(doc_id: str, page_no: int, thumb: bool = False, c: AppContext = Dep
         raise HTTPException(404, "Nicht gefunden")
     data = c.files.read_page(doc_id, page_no, dek, thumb=thumb, gen=row["file_gen"])
     return Response(data, media_type="image/jpeg" if thumb else page["mime"],
-                    headers={"Cache-Control": "private, max-age=3600"})
+                    headers={"Cache-Control": _page_cache(row)})
 
 
 @router.get("/{doc_id}/pages/{page_no}/render")
@@ -890,7 +895,7 @@ def render_page(doc_id: str, page_no: int, p: int = Query(1, ge=1, le=500), c: A
     if img is None:
         raise HTTPException(500, "Seite konnte nicht dargestellt werden")
     return Response(img, media_type="image/jpeg",
-                    headers={"Cache-Control": "private, max-age=3600", "X-Page-Count": str(count)})
+                    headers={"Cache-Control": _page_cache(row), "X-Page-Count": str(count)})
 
 
 @router.get("/{doc_id}/export.pdf")

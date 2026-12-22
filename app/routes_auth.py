@@ -359,6 +359,7 @@ def logout(request: Request, response: Response, c: AppContext = Depends(ctx)):
     if sid:
         c.sessions.delete(sid)
     response.delete_cookie(COOKIE, path="/")
+    response.headers["Clear-Site-Data"] = '"cache"'  # auch „für alle“-Seiten nicht im Browser zurücklassen
     return {"ok": True}
 
 
