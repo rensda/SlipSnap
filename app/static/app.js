@@ -288,7 +288,9 @@ function showRecoveryCode(code) {
 }
 
 // ---------------------------------------------------------------- Zustand und Routing
+const CAPTURE_FORM = { vis: "shared", ty: "", ca: "", t: "", dt: "" }; // Standard: für die ganze Familie
 const state = { user: null, setupRequired: false, version: "", docs: null, summary: null, filter: "all", query: "", capture: [],
+  form: { ...CAPTURE_FORM }, uploads: [], picking: false,
   filters: { year: "", month: "", category: "", doc_type: "", tag: "", owner: "", merchant: "", counted: "" }, ovOwner: "", ovMerchant: "", owners: {}, categories: null, types: null };
 
 async function loadCategories(force = false) {
@@ -1349,7 +1351,8 @@ async function viewCapture() {
   await loadShared(); // z. B. wenn vor dem Teilen erst angemeldet werden musste
   const types = await loadTypes();
   await loadCategories();
-  render(`<div class="navbar large"><h1>Erfassen</h1></div><main>
+  if (location.hash !== "#/erfassen") return; // inzwischen weiternavigiert
+  render(`<div class="navbar large"><h1>Erfassen</h1></div><main><div id="uploads"></div>
     <div class="stack-gap"><button class="btn" id="cam">${icon("camera")} Foto aufnehmen</button>
     <button class="btn secondary" id="pick">${icon("folder")} Fotos oder PDFs wählen</button></div>
     <input id="camIn" type="file" accept="image/*" capture="environment" class="hidden">
@@ -1357,7 +1360,7 @@ async function viewCapture() {
     <div class="section-title" id="pagesTitle">Seiten</div><div class="capture-pages" id="cp"></div>
     <div class="section-foot" id="pagesHint">Mehrseitige Dokumente: einfach weitere Fotos aufnehmen – sie werden als Seiten angehängt.</div>
     <div class="section-title">Sichtbarkeit</div>
-    <div class="segmented" id="vis"><button data-v="private">${"Nur für mich"}</button><button data-v="shared" class="on">Für alle</button></div>
+    <div class="segmented" id="vis"><button data-v="private">${"Nur für mich"}</button><button data-v="shared">Für alle</button></div>
     <div class="section-foot" id="visHint"></div>
     <div class="section-title">Details</div><div class="group">
       <div class="cell"><label for="ty">Art</label><select id="ty"><option value="" selected>Automatisch</option>${typeOptions(types, "")}</select></div>
@@ -1367,37 +1370,90 @@ async function viewCapture() {
     </div>
     <div class="section-foot">Leere Felder füllt SlipSnap nach der Texterkennung automatisch aus.</div>
     <div class="stack-gap"><p></p><button class="btn" id="save" disabled>Dokument sichern</button></div></main>`);
-  let vis = "shared"; // Standard: für die ganze Familie
-  const visHint = () => ($("#visHint").textContent = vis === "private"
-    ? "Wird mit deinem persönlichen Schlüssel verschlüsselt. Niemand sonst kann es sehen – auch kein Admin."
-    : "Alle Familienmitglieder können dieses Dokument sehen.");
-  visHint();
-  $$("#vis button").forEach((b) => (b.onclick = () => { vis = b.dataset.v; $$("#vis button").forEach((x) => x.classList.toggle("on", x === b)); visHint(); }));
-  $("#cam").onclick = () => $("#camIn").click();
-  $("#pick").onclick = () => $("#pickIn").click();
-  const add = (from) => (e) => { for (const f of e.target.files) state.capture.push(withOrigin(f, from)); e.target.value = ""; drawCapture(); };
-  $("#camIn").onchange = add("camera");
-  $("#pickIn").onchange = add("pick");
+  // Eingaben gehören zu den Fotos: Wie diese überstehen sie einen Wechsel der Ansicht und eine neue Anmeldung
+  const form = state.form;
+  const drawVis = () => {
+    $$("#vis button").forEach((b) => b.classList.toggle("on", b.dataset.v === form.vis));
+    $("#visHint").textContent = form.vis === "private"
+      ? "Wird mit deinem persönlichen Schlüssel verschlüsselt. Niemand sonst kann es sehen – auch kein Admin."
+      : "Alle Familienmitglieder können dieses Dokument sehen.";
+  };
+  drawVis();
+  $$("#vis button").forEach((b) => (b.onclick = () => { form.vis = b.dataset.v; drawVis(); }));
+  for (const k of ["ty", "ca", "t", "dt"]) {
+    const el = $(`#${k}`), keep = () => { form[k] = el.value; };
+    el.value = form[k]; el.oninput = el.onchange = keep;
+    if (el.selectedIndex < 0) { el.selectedIndex = 0; keep(); } // gemerkte Art oder Kategorie gibt es nicht mehr
+  }
+  state.picking = false;
+  for (const [btn, sel, from] of [["#cam", "#camIn", "camera"], ["#pick", "#pickIn", "pick"]]) {
+    const input = $(sel);
+    $(btn).onclick = () => { state.picking = true; input.click(); };
+    input.addEventListener("cancel", () => { state.picking = false; });
+    input.onchange = () => { state.picking = false; for (const f of input.files) state.capture.push(withOrigin(f, from)); input.value = ""; drawCapture(); };
+  }
   drawCapture();
-  $("#save").onclick = (e) => busy(e.currentTarget, async () => {
-    const fd = new FormData();
-    state.capture.forEach((f) => fd.append("files", f, f.name || "foto.jpg"));
-    fd.append("visibility", vis);
-    fd.append("origin", captureOrigin(state.capture[0]));
-    fd.append("doc_type", $("#ty").value);
-    fd.append("title", $("#t").value);
-    fd.append("doc_date", $("#dt").value);
-    fd.append("category_id", $("#ca").value);
-    let d;
-    try { d = await api("/api/docs", { method: "POST", form: fd }); } catch (err) {
-      if (err.status !== 409 || !err.detail || !err.detail.id) throw err;
-      // gleiche Datei gibt es schon: nicht nochmals anlegen, vorhandenes Dokument zeigen
-      state.capture = []; haptic(); toast(err.message); location.hash = `#/dokument/${err.detail.id}`; return;
+  drawUploads();
+  $("#save").onclick = () => {
+    if (!state.capture.length) return;
+    const u = { files: state.capture, form: state.form, error: "", retry: false };
+    state.capture = []; state.form = { ...CAPTURE_FORM }; // sofort frei für den nächsten Beleg
+    state.uploads.push(u);
+    viewCapture();
+    upload(u);
+  };
+}
+
+// Belege gehen im Hintergrund an den Server und bleiben samt Eingaben erhalten, bis er sie bestätigt hat
+async function upload(u) {
+  u.error = ""; drawUploads();
+  const fd = new FormData();
+  u.files.forEach((f) => fd.append("files", f, f.name || "foto.jpg"));
+  fd.append("visibility", u.form.vis);
+  fd.append("origin", captureOrigin(u.files[0]));
+  fd.append("doc_type", u.form.ty);
+  fd.append("title", u.form.t);
+  fd.append("doc_date", u.form.dt);
+  fd.append("category_id", u.form.ca);
+  let id, msg = "";
+  try {
+    // nach 5 Minuten aufgeben, bei großen Dateien später (für eine langsame Leitung mit 50 KB/s)
+    const d = await api("/api/docs", { method: "POST", form: fd, wait: 300000 + u.files.reduce((n, f) => n + f.size, 0) / 50 });
+    id = d.id;
+    if (d.duplicates && d.duplicates.length) msg = "Gesichert – diesen Beleg gibt es vermutlich schon";
+  } catch (err) {
+    if (err.status !== 409 || !err.detail || !err.detail.id) {
+      // ohne Verbindung oder Anmeldung: später von selbst wiederholen (resend), sonst entscheidet der Benutzer
+      u.error = err.message; u.retry = !err.status || err.status === 401;
+      drawUploads(); toast(`Beleg noch nicht gesichert: ${err.message}`); return;
     }
-    state.capture = [];
-    if (d.duplicates && d.duplicates.length) { haptic(); toast("Gesichert – diesen Beleg gibt es vermutlich schon"); } else hud("Gesichert");
-    location.hash = `#/dokument/${d.id}`;
-  });
+    // gleiche Datei gibt es schon: nicht nochmals anlegen, vorhandenes Dokument zeigen
+    id = err.detail.id; msg = err.message;
+  }
+  state.uploads = state.uploads.filter((x) => x !== u);
+  drawUploads();
+  if (msg) { haptic(); toast(msg); } else hud("Gesichert");
+  // Fertiges Dokument nur öffnen, wenn hier niemand schon den nächsten Beleg begonnen hat
+  const next = state.uploads.length || state.capture.length || state.picking || Object.keys(CAPTURE_FORM).some((k) => state.form[k] !== CAPTURE_FORM[k]);
+  if (location.hash === "#/erfassen" && !next) location.hash = `#/dokument/${id}`;
+  else if ($("#list") && !state.sel) loadDocs(true);
+}
+function resend() { state.uploads.filter((u) => u.error && u.retry).forEach(upload); }
+
+function drawUploads() {
+  const cta = $("#tabbar .cta"), failed = state.uploads.some((u) => u.error), el = $("#uploads");
+  cta.classList.toggle("failed", failed);
+  cta.setAttribute("aria-label", failed ? "Erfassen, ein Beleg ist noch nicht gesichert" : "Erfassen");
+  if (!el) return;
+  el.innerHTML = state.uploads.length ? `<div class="group">${state.uploads.map((u, i) => `<div class="cell">${u.error ? "" : '<span class="spinner dark"></span>'}
+    <div class="grow"><div class="ellipsis">${esc(u.form.t || (u.files.length === 1 ? "1 Seite" : `${u.files.length} Seiten`))}${u.form.vis === "private" ? " · Nur für mich" : ""}</div>
+    <div class="sub">${u.error ? `Noch nicht gesichert: ${esc(u.error)}` : "Wird gesichert…"}</div></div></div>
+    ${u.error ? `<div class="cell"><button class="navbtn" data-again="${i}">Nochmal versuchen</button><span class="grow"></span><button class="navbtn destructive-text" data-drop="${i}">Verwerfen</button></div>` : ""}`).join("")}</div><p></p>` : "";
+  $$("[data-again]", el).forEach((b) => (b.onclick = () => upload(state.uploads[+b.dataset.again])));
+  $$("[data-drop]", el).forEach((b) => (b.onclick = () => {
+    if (b.dataset.confirm !== "1") { b.dataset.confirm = "1"; b.textContent = "Wirklich?"; return; }
+    state.uploads.splice(+b.dataset.drop, 1); drawUploads();
+  }));
 }
 
 // Herkunft je Datei merken; fürs Dokument zählt die erste Seite
