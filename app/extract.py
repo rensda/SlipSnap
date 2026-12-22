@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from bisect import bisect_left
 from datetime import date
 from decimal import Decimal, InvalidOperation
 
@@ -38,8 +39,10 @@ HOUSE_BRANDS = [
 WEB_DOMAIN = re.compile(r"(?:www\.|@|https?://)(?:[a-z0-9äöü-]+\.){0,5}?([a-z0-9äöü-]+)\.(?:at|de|com|eu|ch)\b", re.I)
 
 TOTAL_WORDS = re.compile(
+    r"(?=[zgrestbkcöu])"  # Anfangsbuchstaben: überspringt alles andere viel schneller
     r"(zu\s*(?:be)?zahlen|gesamtbetrag|rechnungsbetrag|endbetrag|gesamtsumme|summe|gesamt|total|betrag|zahlbetrag|"
-    r"\bbar\b|(?<!chip)(?<!speise)(?<!straßen)karte\b|brutto|celkem|összesen|ukupno|skupaj|\bsuma\b)",
+    r"\bbar(?:zahlung|verkauf|umsatz)?\b|(?<!chip)(?<!speise)(?<!straßen)karte(?:n(?:preis)?)?\b|brutto|"
+    r"celkem|összesen|ukupno|skupaj|\bsuma\b)",
     re.I,
 )
 # Was tatsächlich zu zahlen ist, schlägt jede Zwischen- und Gesamtsumme (Schlussrechnung nach Anzahlung)
@@ -47,8 +50,11 @@ PAYABLE = re.compile(r"noch\s*(?:offen\b|zu\s*(?:be)?zahlen)|zu\s*(?:be)?zahlend
                      r"zahlungsbetrag|zahlbetrag|vorschreibungsbetrag|amount\s*due", re.I)
 SKONTO = re.compile(r"skonto|bei\s*zahlung\s*(?:bis|binnen|innerhalb)", re.I)
 # Summen, die nie der Rechnungsbetrag sind
-NO_TOTAL = re.compile(r"(versicherungs|auftrags|deckungs|bau)summe|versicherungswert|bereits\s*bezahlt|gutschrift aus|vormonat|vorperiode|"
-                      r"^(?=.*(?:gutschein|geschenk|guthaben)).*restbetrag", re.I)
+NO_TOTAL = re.compile(r"(versicherungs|deckungs|bau)summe|versicherungswert|gutschrift aus|vormonat|vorperiode|"
+                      r"nach\s*(?:dieser\s*)?zahlung\b|\bbrutto-?\s?gewicht|\bbrutto\W*\d[\d.,]*\s*(?:kg|to?)\b|"
+                      r"^(?=.*(?:gutschein|geschenk|guthaben|\brate|raten|finanzierung)).*restbetrag", re.I)
+# „Brutto 1.200,00“ ist eine Summe, „UVP brutto 180,00“ und „Brutto-Listenpreis 180,00“ nur ein Preis
+GROSS = re.compile(r"\W*brutto\W*(?:eur\W*)?(?:\d|$)", re.I)
 PAYMENT_WORDS = re.compile(r"(bankomat|kreditkarte|maestro|visa|mastercard|debitkarte|kartenzahlung|ec-karte|girocard)", re.I)
 # höchstens drei Tausendergruppen, sonst quadratische Laufzeit bei „111 111 111 …“
 AMOUNT = re.compile(r"(?<![\d.,])(\d{1,3}(?:[.\s]\d{3}){1,3}|\d{1,3}(?:[,'’]\d{3}){1,3}(?=\.)|\d+)[,.](\d{2})"
@@ -78,7 +84,7 @@ def bounded(text: str) -> str:
 
 def _to_decimal(whole: str, cents: str) -> Decimal | None:
     try:
-        amount = Decimal(re.sub(r"[.,'’\s]", "", whole) + "." + cents)
+        amount = Decimal((whole if whole.isdigit() else re.sub(r"[.,'’\s]", "", whole)) + "." + cents)
     except InvalidOperation:
         return None
     return amount if amount < MAX_AMOUNT else None
@@ -94,10 +100,15 @@ SPACED_AMOUNT = re.compile(r"(?<=\d) +([,.]) +(?=\d{2}(?!\d))")
 DASH_CENTS = re.compile(r"(?<=\d)[,.](?:-{1,2}|–|—)(?![\d-])")
 
 
+def _at_number(names: str) -> re.Pattern:
+    return re.compile(rf"(?<![A-Za-z])(?:{names})[\s:.]*[-−]?\d|\d\s*(?:{names})(?![A-Za-z])")
+
+
 # Fremdwährungen von Reisebelegen: Kürzel direkt vor oder nach einer Zahl, nur groß geschrieben („30 Sek“ ist keine Währung)
-CURRENCIES = {code: re.compile(rf"(?<![A-Za-z])(?:{names})[\s:.]*[-−]?\d|\d\s*(?:{names})(?![A-Za-z])") for code, names in {
-    "CHF": "CHF|SFr", "CZK": "CZK|K[čc]", "HUF": "HUF|Ft", "USD": r"USD|\$", "GBP": "GBP|£", "PLN": "PLN|z[łl]",
-    "DKK": "DKK", "SEK": "SEK", "NOK": "NOK", "TRY": "TRY|₺", "RON": "RON", "RSD": "RSD", "BAM": "BAM"}.items()}
+CODES = {"CHF": "CHF|SFr", "CZK": "CZK|K[čc]", "HUF": "HUF|Ft", "USD": r"USD|\$", "GBP": "GBP|£", "PLN": "PLN|z[łl]",
+         "DKK": "DKK", "SEK": "SEK", "NOK": "NOK", "TRY": "TRY|₺", "RON": "RON", "RSD": "RSD", "BAM": "BAM"}
+CURRENCIES = {code: _at_number(names) for code, names in CODES.items()}
+FOREIGN = _at_number("|".join(CODES.values()))  # irgendeine davon
 EURO = re.compile(r"€|(?<![a-z])euro?(?![a-z])", re.I)
 # „1 777 Ft“, „692 Kč“: Beträge ohne Nachkommastellen
 WHOLE_FOREIGN = re.compile(r"(?<![\d.,])(\d{1,3}(?:[ .]\d{3}){1,3}|\d+)(?=\s?(?:Ft|HUF|K[čc]|CZK)(?![A-Za-z]))")
@@ -110,6 +121,7 @@ def tidy_numbers(text: str) -> str:
 
 # Summenbegriffe, die die Texterkennung bei fetter Bonschrift um einen Buchstaben verfehlt („5 besant 90,36“)
 FUZZY_TOTALS = ("gesamt", "summe")
+FUZZY_WORD = re.compile(r"(?<![A-Za-zÄÖÜäöüß])[A-Za-zÄÖÜäöü]{4,7}(?![A-Za-zÄÖÜäöüß])")
 
 
 # Typische Verwechslungen der Texterkennung bei Bonschrift
@@ -128,10 +140,10 @@ def _one_off(a: str, b: str) -> bool:
 
 
 def _fix_total_words(line: str) -> str:
-    if TOTAL_WORDS.search(line) or not AMOUNT.search(line):
+    if not AMOUNT.search(line) or TOTAL_WORDS.search(line):
         return line
-    return re.sub(r"(?<![A-Za-zÄÖÜäöüß])[A-Za-zÄÖÜäöü]{4,7}(?![A-Za-zÄÖÜäöüß])", lambda m: next(
-        (w for w in FUZZY_TOTALS if _one_off(m.group().lower(), w)), m.group()), line)
+    fixed = {w: total for w in set(FUZZY_WORD.findall(line)) for total in FUZZY_TOTALS if _one_off(w.lower(), total)}
+    return FUZZY_WORD.sub(lambda m: fixed.get(m[0], m[0]), line) if fixed else line
 
 
 def _amounts(line: str) -> list[Decimal]:
@@ -141,6 +153,8 @@ def _amounts(line: str) -> list[Decimal]:
 def find_amount(text: str) -> Decimal | None:
     lines = [_fix_total_words(l) for l in tidy_numbers(text).splitlines() if l.strip()]
     candidates: list[tuple[int, Decimal]] = []  # (Gewicht des Begriffs, Betrag)
+    gross: list[tuple[int, Decimal]] = []  # „Brutto 1.200,00“: gilt wie eine Summe, wenn danach keine mehr kommt
+    rests: list[Decimal] = []  # „Restbetrag“
     for i, line in enumerate(lines):
         total, payment = TOTAL_WORDS.search(line), PAYMENT_WORDS.search(line)
         payable = PAYABLE.search(line)
@@ -164,16 +178,33 @@ def find_amount(text: str) -> Decimal | None:
             # stärkere Begriffe zuerst
             weight = 3 if re.search(r"zu\s*zahlen|zahlungsbetrag|gesamtbetrag|rechnungsbetrag|endbetrag|gesamtsumme", line, re.I) \
                 and not skonto else 2
-            if weight < 3 and re.search(r"\b(bar|karte|gegeben|rückgeld|retour|mwst|ust|netto)\b", line, re.I) \
-                    and not re.search(r"\bin(k|c)l", line, re.I):
+            if weight < 3 and not re.search(r"\bin(k|c)l", line, re.I) and re.search(
+                    r"\b(bar(?:zahlung)?|karte|\w*karten(?:preis)?|gegeben|rückgeld|retour|mwst|ust|netto)\b", line, re.I):
                 weight = 1
             if re.search(r"zwischensumme|subtotal", line, re.I):
                 weight = 1  # danach kommen noch Rabatte
+            if all(w.lower() == "brutto" for w in TOTAL_WORDS.findall(line)):
+                if GROSS.match(line):
+                    gross.append((2, max(amounts)))
+                    continue
+                weight = 0
+        if re.search(r"auftragssumme|bereits\s*bezahlt", line, re.I):
+            weight = max(weight - 1, 1)  # nur, wenn sonst keine gleich starke Summe da ist
+        if weight == 4 and "restbetrag" in line.lower():
+            rests.append(max(amounts))
+            continue
+        if weight > 1 and not skonto and "steuer" not in line.lower():
+            gross.clear()
         candidates.append((weight, max(amounts)))
-    if candidates:
+    # ein Rest gilt nur nach schon bezahlter Anzahlung und ist nie höher als die Rechnung (sonst gehört er zu einem Ratenplan)
+    bill = max((a for w, a in candidates if w > 2), default=MAX_AMOUNT)
+    if rests and any(re.search(r"anzahlung(?!.*restbetrag).*(?:fällig|zahlbar)", l, re.I) for l in lines):
+        bill = Decimal(0)
+    candidates += gross + [(4 if a <= bill else 2, a) for a in rests]
+    if any(w for w, _ in candidates):
         # Gasthaus: Bankomat 80,00 = Gesamt 74,80 + Trinkgeld 5,20 -> bezahlt wurden 80,00
         paid = {a for l in lines if PAYMENT_WORDS.search(l) for a in _amounts(l)}
-        tips = [a for l in lines if re.search(r"\b(trinkgeld|tip)\b", l, re.I) for a in _amounts(l)]
+        tips = [a for l in lines if re.search(r"\b(trinkgeld|tip)\b", l, re.I) for a in _amounts(l)][:20]
         candidates += [(4, a + t) for _, a in candidates for t in tips if t and a + t in paid]
         best = max(w for w, _ in candidates)
         totals = [a for w, a in candidates if w == best]
@@ -181,7 +212,8 @@ def find_amount(text: str) -> Decimal | None:
         amount = max([a for a in totals if a in paid] or totals)
         return amount if amount in paid else _without_skonto(lines, amount, [a for w, a in candidates if w > 1])
     # Rückfall: größter Betrag mit EUR/€ bzw. einer Fremdwährung im Text
-    return max((a for line in lines if re.search(r"€|eur", line, re.I) or _foreign(line) for a in _amounts(line)), default=None)
+    return max((a for line in lines if re.search(r"€|eur", line, re.I) or FOREIGN.search(line) for a in _amounts(line)),
+               default=max((a for _, a in candidates), default=None))
 
 
 # --- Gutschriften -------------------------------------------------------------
@@ -197,9 +229,10 @@ CREDITED = re.compile(r"betrag wird (?!.*\b(?:nicht|kein))[^.\n]*(?:gutgeschrieb
 # Merkmale einer gewöhnlichen Rechnung oder eines Einkaufs; „zu Rechnung 12“ ist nur der Bezug
 BILL_MARKS = re.compile(r"(?<!zu )(?<!zur )(?<!zu der )\brechnung(?!skorrektur)|zahlbar|fällig|zahlen|abgebucht|abbuchung|einzug|"
                         r"überweisen sie|rückgeld|gegeben|trinkgeld|nachzahlung|buchung", re.I)
-# Bank und Zahlungsdienst drucken auch Ausgaben mit Minus
+# Bank, Zahlungsdienst und Haushaltsbuch zeigen auch Ausgaben mit Minus
 BANK = re.compile(r"kontoauszug|kontostand|saldo|überweisung|lastschrift|umsätze|transaktion|paypal|kreditkartenabrechnung|"
-                  r"\biban\b", re.I)
+                  r"ausgaben|haushalts(?:buch|kasse)|\biban\b", re.I)
+PAID_OUT = re.compile(rf"auszahlung|\bbar\b|\bkarte\b|{PAYMENT_WORDS.pattern}", re.I)
 SIGNED = re.compile(rf"(?:(?<!\S)[-−](?:€|EUR)?(?={AMOUNT.pattern})|(?<!\S)(?:€|EUR)?(?={AMOUNT.pattern}[-−](?!\S)))")
 TOTAL_ONLY = re.compile(r"summe|gesamt(?:betrag|summe|erstattung)?|total|(?:rechnungs|end|erstattungs|gutschrifts|auszahlungs)betrag|"
                         r"inklusive|inkl|brutto|mwst|ust|eur|euro", re.I)
@@ -207,8 +240,8 @@ TOTAL_ONLY = re.compile(r"summe|gesamt(?:betrag|summe|erstattung)?|total|(?:rech
 
 def _signed(line: str) -> set[Decimal]:
     """Beträge mit direkt angehängtem Minus („-49,99“, „120,00-“). „- 49,99“ oder „-----49,99“ ist nur ein Strich."""
-    return {a for m in SIGNED.finditer(line) if not re.search(r"(?:[-−–—_]|\.\.)\s*$", line[:m.start()])
-            for a in _amounts(line[m.end():])[:1]}
+    return {a for m in SIGNED.finditer(line) if not line[:m.start()].rstrip().endswith(("-", "−", "–", "—", "_", ".."))
+            and (a := _to_decimal(*AMOUNT.match(line, m.end()).groups())) is not None}
 
 
 def _refund_title(cell: str) -> bool:
@@ -219,16 +252,29 @@ def _refund_title(cell: str) -> bool:
 
 def is_refund(text: str, amount: Decimal) -> bool:
     """Gutschrift nur, wenn es sicher ist: Minus direkt an der Summe, oder der Beleg heißt selbst so."""
-    lines = [_fix_total_words(l) for l in tidy_numbers(text).splitlines() if l.strip()]
+    text = tidy_numbers(text)
+    if not REFUND_WORD.search(text.lower()) and not SIGNED.search(text):
+        return False
+    lines = [_fix_total_words(l) for l in text.splitlines() if l.strip()]
     first = next((i for i, l in enumerate(lines) if _amounts(l)), len(lines))
     titles = [cell for l in lines[:first] for cell in re.split(r"\s{3,}", l.strip()) if _refund_title(cell)]
-    if any(amount in _signed(l) and all(map(TOTAL_ONLY.fullmatch, re.findall(r"[^\W\d_]+", l))) for l in lines):
-        if titles:
+    signed = [(l, _signed(l)) for l in lines]
+    minus = [l for l, s in signed if amount in s and all(map(TOTAL_ONLY.fullmatch, re.findall(r"[^\W\d_]+", l)))]
+    if minus:
+        total = [l for l in minus if TOTAL_WORDS.search(l)]  # „-54,30 €“ allein ist keine Summe, so zeigen Bank-Apps Ausgaben
+        positive = {a for l, s in signed for a in _amounts(l) if a not in s}
+        if titles and (total or amount not in positive):
             return True
-        paid = sum(Decimal(i["price"]) for i in find_items("\n".join(lines)))
-        # ohne Überschrift darf nichts dagegensprechen: weder die Artikel noch ein gleicher oder höherer Betrag ohne Minus
-        return not BANK.search(text) and (paid == -amount or paid != amount and not any(
-            a >= amount for l in lines for a in _amounts(l) if a not in _signed(l)))
+        if total and not titles and not BANK.search(text):
+            above = lines[:lines.index(total[0])]  # die Summenzeile selbst ist kein Artikel („Gesamtbetrag -54,30“)
+            paid = sum(Decimal(i["price"]) for i in find_items("\n".join(above)))
+            if paid == -amount:
+                return True
+            # ohne Überschrift darf nichts dagegensprechen (weder die Artikel noch ein gleicher oder höherer Betrag ohne Minus),
+            # und das Minus muss mehr sein als ein Strich vor der Summe: direkt am €-Zeichen, auch an der Auszahlung oder „Storno“
+            return paid != amount and max(positive, default=0) < amount and (
+                any(re.search(r"[-−](?:€|EUR)\d", l) for l in total)
+                or any(amount in s and PAID_OUT.search(l) or l.strip(" *:-").lower() == "storno" for l, s in signed))
     if not titles or BILL_MARKS.search(text):
         return False
     return any(map(REFUND_DOC.match, titles)) or bool(REFUND_PROOF.search(text)) \
@@ -237,33 +283,40 @@ def is_refund(text: str, amount: Decimal) -> bool:
 
 def _foreign(text: str) -> str | None:
     """Die am häufigsten genannte Fremdwährung."""
+    if not FOREIGN.search(text):
+        return None
     counts = {code: len(pat.findall(text)) for code, pat in CURRENCIES.items()}
-    best = max(counts, key=counts.get)
-    return best if counts[best] else None
+    return max(counts, key=counts.get)
 
 
 def find_currency(text: str, amount: Decimal) -> str:
     """Währung aus der Zeile mit dem Betrag, Summenzeilen zuerst. Steht dort keine, gilt EUR, außer der Beleg
     nennt nirgends Euro, aber eine andere Währung."""
     text = tidy_numbers(text)
+    if not FOREIGN.search(text):
+        return "EUR"
     lines = [l for l in text.splitlines() if amount in _amounts(l)]
     for line in sorted(lines, key=lambda l: not TOTAL_WORDS.search(l)):
         if EURO.search(line):
             return "EUR"
-        if code := _foreign(line):
+        # nur die Währung am Betrag selbst, nicht die an anderen Zahlen der Zeile („Buch "A $1,00 Story" 12,00“)
+        if code := _foreign(AMOUNT.sub(lambda m: m[0] if _to_decimal(*m.groups()) == amount else "", line)):
             return code
-    return "EUR" if EURO.search(text) else _foreign(text) or "EUR"
+    # ein einzelnes „Ft“ oder „$“ abseits des Betrags ist meist verlesen oder ein Produktname
+    code = None if EURO.search(text) else _foreign(text)
+    return "EUR" if not code or code in ("HUF", "USD") and len(CURRENCIES[code].findall(text)) < 2 else code
 
 
 def _without_skonto(lines: list[str], amount: Decimal, totals: list[Decimal]) -> Decimal:
     """Ist der Betrag schon um das Skonto gekürzt („Zahlbetrag 1.164,00“ bei 3 % von 1.200,00), gilt der volle."""
-    for line in lines:
+    totals = list(dict.fromkeys(t for t in totals if t > amount))[:20]
+    for line in lines if totals else ():
         if not re.search("skonto", line, re.I):
             continue
-        rates = [Decimal(p.replace(",", ".")) for p in re.findall(r"(\d{1,2}(?:[.,]\d{1,2})?)\s*%", line)]
+        cut = _amounts(line)
+        rates = [Decimal(p.replace(",", ".")) for p in re.findall(r"(\d{1,2}(?:[.,]\d{1,2})?)\s*%", line)][:5]
         for full in totals:
-            if full > amount and (full - amount in _amounts(line)
-                                  or any(abs(full * (100 - p) / 100 - amount) < Decimal("0.05") for p in rates)):
+            if full - amount in cut or any(abs(full * (100 - p) / 100 - amount) < Decimal("0.05") for p in rates):
                 return full
     return amount
 
@@ -297,26 +350,34 @@ def find_date(text: str) -> date | None:
     if not found:
         return None
 
-    def line_of(pos: int) -> str:
-        a = text.rfind("\n", 0, pos) + 1
-        b = text.find("\n", pos)
-        return text[a : b if b != -1 else len(text)].lower()
-
     found.sort(key=lambda f: f[0])
     # 1. ausdrücklich als Rechnungsdatum bezeichnet: das erste Datum nach dem Begriff (gleiche Zeile oder die zwei darunter)
     for label in DATE_LABEL.finditer(text):
         end = label.end() + len("\n".join(text[label.end():label.end() + 400].split("\n")[:3]))
-        if after := [dt for pos, dt in found if label.end() <= pos < end]:
-            return after[0]
-    # 2. Zeile „Datum …“, 3. irgendein Datum – jeweils ohne Fälligkeit, Lieferung, Zeitraum usw.
-    plain = [(pos, dt) for pos, dt in found if not OTHER_DATE.search(line_of(pos))]
-    labelled = [dt for pos, dt in plain if "datum" in line_of(pos) or PLACE_DATE.search(line_of(pos))]
-    return (labelled or [dt for _, dt in plain] or [found[0][1]])[0]
+        i = bisect_left(found, label.end(), key=lambda f: f[0])
+        if i < len(found) and found[i][0] < end:
+            return found[i][1]
+    # 2. Zeile „Datum …“ ohne Fälligkeit, Lieferung, Zeitraum usw., 3. Überschrift „Rechnung 7 vom …“,
+    # 4. „Bestelldatum“, „Datum/Leistungsdatum“, „gekauft am“, 5. irgendein Datum
+    first: dict[int, date] = {}  # Zeilenanfang → erstes Datum der Zeile
+    for pos, dt in found:
+        first.setdefault(text.rfind("\n", 0, pos) + 1, dt)
+    text += "\n"
+    lines = [(text[a:text.index("\n", a)].lower(), dt) for a, dt in first.items()]
+    plain = [(l, dt) for l, dt in lines if not OTHER_DATE.search(l)]
+    labelled = [dt for l, dt in plain if ("datum" in l or PLACE_DATE.search(l)) and not re.search(r"bestell|auftrag", l)]
+    at = {} if re.search(r"mahnung|zahlungserinnerung", text, re.I) else dict(found)
+    titled = [at[m.end()] for m in INVOICE_OF.finditer(text) if m.end() in at]
+    weak = [dt for l, dt in lines if re.search(r"datum|\bgekauft", l) and not re.search(r"fällig|zahlbar|liefer|geburt|abbuch", l)]
+    return (labelled or titled or weak or [dt for _, dt in plain] or [found[0][1]])[0]
 
 
-DATE_LABEL = re.compile(r"(?:rechnungs|ausstellungs|gutschrifts|kauf)-?datum|invoice\s*date|date\s*paid|datum\s*der\s*rechnung|\bgekauft|"
-                        r"(?<!zu )(?<!zur )rechnung\s(?:nr\.?\s*)?[\w/-]{0,30}\s*vom\b", re.I)
-OTHER_DATE = re.compile(r"fällig|zahlbar|liefer|geb(urt|oren|\.)|gültig|bestell|auftrag|beginn|leistung|zulassung|(\b|an|ab)reise|"
+DATE_LABEL = re.compile(r"(?:rechnungs|ausstellungs|gutschrifts)-?datum|invoice\s*date|date\s*paid|datum\s*der\s*rechnung", re.I)
+# nur am Zeilen- oder Spaltenanfang und ohne Betrag dahinter: „Teilrechnung 2 vom …“, „unsere Rechnung 7 vom …“ und
+# „Rechnung 5 vom … -4.800,00“ nennen eine andere Rechnung
+INVOICE_OF = re.compile(r"(?:^[^\S\n]*|[^\S\n]{3})rechnung[^\S\n](?:nr\.?[^\S\n]{0,20})?[\w/-]{0,30}[^\S\n]{0,20}vom[^\S\n]{1,20}"
+                        rf"(?=\d)(?!.*{AMOUNT.pattern})", re.I | re.M)
+OTHER_DATE = re.compile(r"fällig|zahlbar|liefer|geb(urt|oren|\.)|gültig|beginn|leistung|zulassung|(\b|an|ab)reise|"
                         r"einzug|abbuch|abgebucht|zahlungs(termin|ziel|frist)|zeitraum|^\s*zu[rm]?\s+(bon|rechnung)")
 PLACE_DATE = re.compile(r"(^|\s{2})[a-zäöüß][a-zäöüß./ -]{2,30},\s*(am\s*)?\d{1,2}\.\s?(\d|[a-zä])")  # „Wien, am 14. April 2026“
 
@@ -329,9 +390,11 @@ SHOP_WORDS = {
 
 
 def just_a_word(name: str, text: str) -> bool:
-    """„Netto“ allein in einer Zeile ist nicht die Kette, wenn das Wort im Text noch einmal steht (Preisspalte)."""
+    """„Netto“ allein in einer Zeile ist nicht die Kette, wenn das Wort im Text noch einmal steht (Preisspalte). Auf einem
+    Kassenbon ist es die Steuertabelle, dort bleibt es die Kette."""
     return name in SHOP_WORDS and not re.search(SHOP_WORDS[name][1], text, re.I) \
-        and len(re.findall(rf"\b{name}", text, re.I)) > 1
+        and len(re.findall(rf"\b{name}", text, re.I)) > 1 \
+        and (not is_receipt(text) or any(map(MAIL_FROM.fullmatch, bounded(text).splitlines()[:3])))
 
 
 def known_merchant(lines: list[str]) -> str | None:
@@ -363,6 +426,10 @@ def known_merchant(lines: list[str]) -> str | None:
 # Satzteile wie „Wir sind für Sie rund um die Uhr kostenlos erreichbar“ sind nie ein Händlername
 SENTENCE = re.compile(r"\b(wir|sie|ihr|ihre|ihnen|für|und|bei|um|die|der|das|uhr|erreichbar|kundenservice|"
                       r"rückfragen|herrn?|frau|sehr|geehrte[rn]?|vielen|dank)\b", re.I)
+# … und auch „Deine Bestellung von Zalando“ und „Hallo Zalando“ nicht: ein kleingeschriebenes Wort mitten in der Zeile
+# oder ein typischer Anfang von Bestellmails
+GREETING = re.compile(r"(?<!\S)[a-zäöüß]+\s|(?i:bestell|bestätigung|newsletter|konto\b|\b(?:dein|mein|euer|unser)\w*|\b(?:von|hallo|danke|"
+                      r"willkommen|shop|team)\b)")
 GENERIC_DOMAINS = {"gmail", "gmx", "yahoo", "outlook", "hotmail", "icloud", "live", "aon", "chello", "google",
                    "apple", "microsoft", "facebook", "instagram", "youtube", "wko", "help", "post", "gv", "or"}
 LEGAL = {"ag": "AG", "gmbh": "GmbH", "kg": "KG", "og": "OG", "se": "SE", "eu": "EU"}
@@ -433,7 +500,7 @@ def _is_person(line: str, people: tuple[str, ...]) -> bool:
 
 def _firm_line(lines: list[str], people: tuple[str, ...]) -> str | None:
     """Firmenzeile mit Rechtsform, z. B. aus der Fußzeile „Vorwerk Home & Co. KmG | Verenastr. 39 | …“."""
-    for line in lines:
+    for line in filter(LEGAL_ANY.search, lines):
         for part in re.split(r"\s*[|·•]\s*|\s{3,}", line):
             clean = _strip_noise(part)
             letters = sum(ch.isalpha() for ch in clean)
@@ -484,7 +551,11 @@ def _mail_merchant(lines: list[str], people: tuple[str, ...]) -> str | None:
 
 
 def find_merchant(text: str, people: tuple[str, ...] = ()) -> str | None:
-    all_lines = [l for l in text.splitlines() if l.strip() and not just_a_word(l.strip().upper(), text)]
+    all_lines = [l for l in text.splitlines() if l.strip()]
+    words = {name for name in SHOP_WORDS if just_a_word(name, text)}
+    if any(map(ADDRESS.search, all_lines[1:3])):
+        words.discard(all_lines[0].strip().upper())  # ganz oben, darunter die Anschrift: der Laden selbst
+    all_lines = [l for l in all_lines if l.strip().upper() not in words]
     if all_lines and MAIL_FROM.fullmatch(all_lines[0]):
         return _mail_merchant(all_lines, people)
     head = all_lines[:8]  # Händler steht oben
@@ -500,20 +571,21 @@ def find_merchant(text: str, people: tuple[str, ...] = ()) -> str | None:
     for pattern, name in HOUSE_BRANDS:
         if pattern.search(text):
             return name
-    from_domain = domain_merchant(text)
-    if from_domain:
-        # steht der Name im Kopf („Tischlerei Grünwald“ zu gruenwald.at), dann wie aufgedruckt
-        slug = _slug(from_domain)
-        for part in (p for l in head for p in re.split(r"\s*[|·•,]\s*|\s{3,}", l)):
-            clean = _strip_noise(part)
-            if len(slug) >= 4 and _slug(clean).endswith(slug) and len(clean) <= 60 and not ADDRESS.search(clean) \
-                    and not re.search(r"@|www\.", clean, re.I):
-                return clean
-        return from_domain
     skip = set()
     for i, line in enumerate(head):
         if RECIPIENT_HEAD.search(line):
             skip.update(range(i + 1, i + 7))  # Name, Straße, Ort, Land (plus Zeilen der Nachbarspalte)
+    from_domain = domain_merchant(text)
+    if from_domain:
+        # steht der Name im Kopf („Tischlerei Grünwald“ zu gruenwald.at), dann wie aufgedruckt
+        slug = _slug(from_domain)
+        for part in (p for i, l in enumerate(head) if i not in skip for p in re.split(r"\s*[|·•,]\s*|\s{3,}", l)):
+            clean = _strip_noise(part)
+            if len(slug) >= 4 and _slug(clean).endswith(slug) and len(clean) <= 60 and not ADDRESS.search(clean) and (
+                    _slug(clean) == slug or not SENTENCE.search(clean) and not GREETING.search(clean)
+                    and not re.search(NO_NAME + "|@", clean, re.I)):
+                return clean
+        return from_domain
     for i, line in enumerate(head):
         clean = _strip_noise(line)
         letters = sum(ch.isalpha() for ch in clean)
@@ -559,7 +631,9 @@ def guess_type(text: str) -> str | None:
     if (any(re.search(r"\w{3}bescheid\b|^bescheid\b", l) for l in head)
             or any(l.startswith("finanzamt") for l in head[:4])) and not is_receipt(text):
         return "Behörde"
-    if re.search(r"polizze|prämienvorschreibung", t):
+    # eine Rechnung kann die Polizze auch nur erwähnen (Arzt, Werkstatt)
+    if "prämienvorschreibung" in t or "polizze" in t and not re.search(
+            r"\bhonorarnote|\brechnung(?:s-?|\s)\s?(?:nr|nummer|datum|\d)", t):
         return "Versicherung"
     if INVOICE_WORD.search(t):
         return "Kassenbon" if is_receipt(text) else "Rechnung"

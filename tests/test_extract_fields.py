@@ -42,6 +42,38 @@ def test_discount_taken_at_the_till_counts():
     assert amount("Lagerhaus\nSumme 100,00\n3% Skonto -3,00\nZahlbetrag 97,00\nBankomat 97,00\n") == "97.00"
 
 
+@pytest.mark.parametrize("text, want", [
+    # Rest eines Ratenplans auf der Handyrechnung, kein Rest dieser Rechnung
+    ("Gesamtbetrag inkl. 20% USt 42,90\nRestbetrag Ihrer Geräteraten 285,00", "42.90"),
+    ("Zu zahlender Betrag 42,90\nOffener Restbetrag nach dieser Rate 28,50", "42.90"),
+    ("Rechnungsbetrag 42,90\nIhr Gerätevertrag\nOffener Restbetrag 285,00", "42.90"),
+    ("Gesamtbetrag 1.240,00\nAnzahlung -500,00\nRestbetrag 740,00", "740.00"),
+    ("Reisepreis gesamt 1.890,00\nAnzahlung 378,00 fällig sofort\nRestbetrag 1.512,00 fällig 12.06.2026", "1890.00"),
+    # „Brutto“ als Gewicht oder Listenpreis …
+    ("Bruttogewicht 125,50 kg\nGesamt 9,90", "9.90"),
+    ("Brutto 1.250,00 kg\nTara 900,00 kg\nBetrag 36,00", "36.00"),
+    ("Brutto 125,50 to\nBetrag 36,00", "36.00"),
+    ("Fahrradservice brutto 100,00\nRabatt -10,00\nTotal 90,00", "90.00"),
+    ("Summe 100,00\nUVP brutto 180,00", "100.00"),
+    ("Brutto-Listenpreis 48.000,00\nGesamt 389,00", "389.00"),
+    ("Brutto 3.000,00\nLohnsteuer 900,00\nAuszahlungsbetrag 2.100,00", "2100.00"),
+    # … und als Rechnungssumme
+    ("Nettobetrag 1.000,00\nUSt 200,00\nBrutto 1.200,00", "1200.00"),
+    ("Summe 1.000,00\nUSt 200,00\nBrutto: 1.200,00 €\nUmsatzsteuer gesamt 200,00", "1200.00"),
+    # die einzige Summe des Belegs, ohne Euro-Zeichen
+    ("Auftragsbestätigung\nAuftragssumme 1.234,00", "1234.00"),
+    ("Der Rechnungsbetrag von 89,90 wurde bereits bezahlt.", "89.90"),
+    ("Rechnungsbetrag 89,90 bereits bezahlt\nOffener Betrag 0,00", "89.90"),
+    ("Fahrpreis 23,40\nBarzahlung 23,40", "23.40"),
+    ("Barumsatz 100,00", "100.00"),
+    ("Barverkauf 100,00", "100.00"),
+    ("Kartenpreis 14,00", "14.00"),
+    ("Gesamtbetrag 500,00\nbereits bezahlt 200,00\nOffener Betrag 300,00", "300.00"),
+])
+def test_only_the_real_total_counts(text, want):
+    assert amount("Muster GmbH\n" + text) == want
+
+
 def test_dash_cents_and_foreign_grouping():
     assert amount("Musikverein\nBetrag: EUR 12,-\n") == "12.00"
     assert amount("Shop\nTotal 1,234.50\n") == "1234.50"
@@ -55,6 +87,28 @@ def test_invoice_date_beats_order_delivery_and_due_date():
     assert extract.find_date("Auftrag vom 06.10.2026\nMusterstadt, am 8. Oktober 2026").isoformat() == "2026-10-08"
     # „Preise“ ist keine „Reise“: das Datum daneben zählt
     assert extract.find_date("Alle Preise in EUR   05.12.2026\nZeitraum bis 31.12.2026").isoformat() == "2026-12-05"
+
+
+@pytest.mark.parametrize("text, want", [
+    # eine andere Rechnung wird nur erwähnt
+    ("Schlussrechnung Nr. 77\nDatum: 30.06.2026\nabzgl. Anzahlungsrechnung 2026/021 vom 12.03.2026 -4.800,00", "2026-06-30"),
+    ("30.06.2026\nSchlussrechnung\nabzüglich\nRechnung 21 vom 12.03.2026     -4.800,00", "2026-06-30"),
+    ("Mahnung\nDatum: 03.12.2026\nUnsere Rechnung Nr. 5512 vom 10.10.2026 ist noch offen", "2026-12-03"),
+    ("03.12.2026\nMahnung\nRechnung Nr. 5512 vom 10.10.2026", "2026-12-03"),
+    ("1. Teilrechnung vom 01.05.2026\nMusterdorf, 31. August 2026", "2026-08-31"),
+    ("Teilrechnung 2 vom 12.03.2026\nRechnungsdatum 05.12.2026", "2026-12-05"),
+    # die Überschrift der Rechnung selbst
+    ("Angebot vom 01.09.2026\nRechnung Nr. 12/26 vom 02.11.2026", "2026-11-02"),
+    ("Angebot 01.09.2026      Rechnung 12 vom 2. November 2026", "2026-11-02"),
+    # nur ein schwach bezeichnetes Datum: besser als das einer Veranstaltung oder eines Angebots
+    ("Bestelldatum 09.09.2026\nKonzert am 12.12.2026", "2026-09-09"),
+    ("Bestellung vom 09.09.2026\nKonzert am 12.12.2026", "2026-09-09"),
+    ("Angebot vom 12.03.2026\nDatum / Leistungsdatum: 05.12.2026", "2026-12-05"),
+    ("Vorstellung 20.12.2026 15:00\nGekauft: 18.12.2026 20:14", "2026-12-18"),
+    ("Reparatur\nDatum: 02.11.2026\nGerät gekauft am 12.03.2026", "2026-11-02"),
+])
+def test_other_dates_do_not_replace_the_document_date(text, want):
+    assert extract.find_date("Muster GmbH\n" + text + "\nBetrag 50,00\n").isoformat() == want
 
 
 def test_receipt_titled_rechnung_is_a_receipt():
@@ -75,6 +129,16 @@ def test_types():
     assert extract.guess_type("Mietvertrag\nzwischen Vermieter und Mieter") == "Vertrag"
 
 
+@pytest.mark.parametrize("text, want", [
+    ("Dr. Muster\nRechnung Nr. 5\nEinreichung bei Ihrer Versicherung (Polizze) möglich", "Rechnung"),
+    ("Dr. Muster\nHonorarnote\nEinreichung bei Ihrer Versicherung (Polizze) möglich", "Rechnung"),
+    ("Autohaus Muster\nRechnungsnummer: 55\nKasko Polizzennummer 12/34", "Rechnung"),
+    ("Muster Versicherung AG\nPrämienvorschreibung\nRechnungsnummer 5\nPolizze 12/34", "Versicherung"),
+])
+def test_invoice_that_mentions_a_policy(text, want):
+    assert extract.guess_type(text) == want
+
+
 def test_hotel_and_printed_name():
     assert extract.find_merchant("Hotel Alpenblick\nDorf 12\n5700 Musterdorf\nRechnung 118\n") == "Hotel Alpenblick"
     text = "Tischlerei Grünwald\nHauptplatz 1\nwww.tischlerei-gruenwald.at\noffice@tischlerei-gruenwald.at\nRechnung\n"
@@ -85,3 +149,20 @@ def test_hotel_and_printed_name():
     assert extract.find_merchant("Bestellung 306-1234567-7654321\nRechnung\nGesamtpreis 39,99 €\n") == "AMAZON"
     # Umlaute und Akzente im Namen des Empfängers
     assert extract.find_merchant("René Muster\nMuster Handel GmbH\n", ("Rene",)) == "Muster Handel GmbH"
+
+
+@pytest.mark.parametrize("line, want", [
+    ("Vielen Dank für deine Bestellung bei Schuhwelt", "Schuhwelt"),
+    ("Deine Bestellung von Schuhwelt", "Schuhwelt"),
+    ("Bestellbestätigung Schuhwelt", "Schuhwelt"),
+    ("Ihre Rechnung von schuhwelt", "Schuhwelt"),
+    ("Dein Abo bei Schuhwelt", "Schuhwelt"),
+    ("Dein Schuhwelt", "Schuhwelt"),
+    ("Hallo von Schuhwelt", "Schuhwelt"),
+    ("Online-Shop Schuhwelt", "Schuhwelt"),
+    ("Neues auf Schuhwelt", "Schuhwelt"),
+    ("Rechnungsadresse\nEva Schuhwelt", "Schuhwelt"),  # Empfänger
+    ("Tischlerei Schuhwelt", "Tischlerei Schuhwelt"),
+])
+def test_sentence_ending_with_the_domain_is_not_the_name(line, want):
+    assert extract.find_merchant(f"{line}\nwww.schuhwelt.at\nservice@schuhwelt.at\nSumme 50,00\n") == want

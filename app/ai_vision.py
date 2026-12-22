@@ -25,7 +25,7 @@ import httpx
 from PIL import Image, ImageOps
 
 from . import textsafe
-from .extract import is_refund
+from .extract import bounded, is_refund
 log = logging.getLogger("slipsnap.ai")
 
 SETTINGS_KEY = "ai_vision"
@@ -253,7 +253,7 @@ def validate(raw: dict, doc_types: list[str] | None = None, today: date | None =
         text = "\n".join(str(t) for t in text)
     text = text.replace("\r\n", "\n").strip()[:MAX_TEXT] if isinstance(text, str) else ""
     total = parse_amount(raw.get("total"), negative=True)
-    if total and is_refund(text, abs(total)):
+    if total and is_refund(bounded(text), abs(total)):
         total = -abs(total)
     elif total is not None and total < 0:
         total = None

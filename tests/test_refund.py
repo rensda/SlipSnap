@@ -26,6 +26,10 @@ def amount(text):
     ("Muster GmbH\nGutschrift Nr. 7\n14.12.2026\nGesamtbetrag 120,00 €", "-120.00"),
     ("Buchversand\nErstattung für Bestellung 302-1\n14.12.2026\nGesamterstattung: 23,99 €", "-23.99"),
     ("Sporthaus\nRÜCKNAHME / GUTSCHRIFT\nSchuhe 79,00 A\nSumme EUR 79,00\nDer Betrag wird Ihrem Konto gutgeschrieben.", "-79.00"),
+    # Minus allein in der Zeile: nur mit Überschrift
+    ("IKEA\nRÜCKGABE\n-49,99 €", "-49.99"),
+    ("Modehaus\nGesamt EUR -29,99\nKarte -29,99", "-29.99"),
+    ("Café Muster\nStorno\nKuchen 12,50-\nSumme 12,50-", "-12.50"),
 ])
 def test_certain_refunds_are_negative(text, want):
     assert amount(text) == want
@@ -62,6 +66,19 @@ def test_certain_refunds_are_negative(text, want):
     ("Kontoauszug\nMiete -800,00\nStrom -50,00\nSumme -850,00\nneuer Saldo 120,00", "850.00"),
     ("PayPal\nZahlung an Fahrrad Muster GmbH\nGesamt -47,80 EUR\nTransaktionscode 8XY", "47.80"),
     ("Geschäft\nGutschein Nr. 7\nGesamtbetrag 50,00 €", "50.00"),
+    # Bildschirmfoto aus einer Bank-App oder Geldbörse: jede Ausgabe steht dort mit Minus
+    ("Musterbank\nSUPERMARKT DANKT 1234\n-54,30 €\n12. Dezember 2026\nKategorie Lebensmittel", "54.30"),
+    ("Geldbörse\nMusikdienst\n-24,99 €\n12. Dezember 2026", "24.99"),
+    ("Geldbörse\nCafé Muster\n-€12.50", "12.50"),
+    ("Musterbank\nGesamt\n-54,30 €\nCafé Muster", "54.30"),
+    ("Musterbank\nCafé Muster\nGesamt -54,30 €\n12.12.2026", "54.30"),
+    ("Musterbank\nCafé Muster\nGesamtbetrag -54,30\n12.12.2026", "54.30"),
+    ("Haushaltsbuch\nEinkauf -30,00\nFriseur -24,30\nSumme -54,30", "54.30"),
+    # nur ein Strich vor der Summe
+    ("Friseur Muster\nHerrenhaarschnitt\nGesamt EUR -42,00\nVielen Dank für Ihren Besuch", "42.00"),
+    ("Friseur Muster\nHerrenhaarschnitt\nGesamt EUR 42,00-", "42.00"),
+    # Teilgutschrift: das Minus steht am Abzug, nicht an der Summe
+    ("Skischule\nGutschrift\nKurs 40,00\n-20,00\nGesamt 20,00", "20.00"),
 ])
 def test_ordinary_documents_stay_positive(text, want):
     assert amount(text) == want
@@ -73,6 +90,8 @@ def test_ai_sign_follows_the_printed_text():
     assert ai_vision.validate({"total": "-120.00", "text": refund})["amount"] == "-120.00"
     # Minus nur an der Kartenzahlung: gewöhnlicher Einkauf, es gilt der örtlich gelesene Betrag
     assert ai_vision.validate({"total": "-59.90", "text": "SUMME EUR 59,90\nKarte -59,90"})["amount"] is None
+    # Umsatz aus einer Bank-App
+    assert ai_vision.validate({"total": "54.30", "text": "Musterbank\nCafé Muster\n-54,30 €"})["amount"] == "54.30"
     # die örtliche Erkennung war sicher, die KI liefert keinen Text dazu
     out, _ = ai_vision.merge({"amount": "-120.00", "currency": "EUR"}, {"amount": "120.00", "currency": "EUR"})
     assert out["amount"] == "-120.00"
