@@ -56,6 +56,7 @@ def test_damaged_receipts_are_named_and_the_last_good_copy_is_kept(app, family, 
     shared = admin.upload("shared", title="Kaffeemaschine").json()["id"]
     private = anna.upload("private", title="Geheimes Geschenk").json()["id"]
     admin.upload("shared", title="Unversehrt")
+    c.ocr.wait(60)  # erst dann ist das Foto fertig: Der Hintergrundauftrag schreibt die Datei sonst mitten im Test neu
     assert c.backup.run(["folder"])["ok"] and c.backup.run(["folder"])["ok"]
     original = _page(c, shared).read_bytes()
 
@@ -105,6 +106,7 @@ def test_restoring_a_damaged_backup_does_not_forget_the_damage(app, admin, setti
     trotzdem bleiben."""
     c, share = _setup(app, admin, tmp_path)
     d = admin.upload("shared", title="Kaffeemaschine").json()["id"]
+    c.ocr.wait(60)
     original = _page(c, d).read_bytes()
     assert c.backup.run(["folder"])["ok"]
     _flip(_page(c, d))
@@ -140,6 +142,7 @@ def test_backup_without_checksums_keeps_the_present_ones(app, admin, settings, t
     """Backups älterer Versionen enthalten keine Prüfsummen: Dann gelten die bisherigen weiter."""
     c, share = _setup(app, admin, tmp_path)
     d = admin.upload("shared").json()["id"]
+    c.ocr.wait(60)
     assert c.backup.run(["folder"])["ok"]
     _flip(_page(c, d))
     real = backup._add_bytes
@@ -191,8 +194,10 @@ def test_retention_with_held_copies_stays_bounded(tmp_path):
 def test_rewritten_receipt_is_not_damaged(app, admin, tmp_path, names):
     c, share = _setup(app, admin, tmp_path)
     d = admin.upload("shared").json()["id"]
+    c.ocr.wait(60)
     assert c.backup.run([])["ok"]
     assert admin.client.patch(f"/api/docs/{d}", json={"visibility": "private"}).status_code == 200  # neu verschlüsselt
+    c.ocr.wait(60)
     assert c.backup.run([])["ok"]
     path = c.settings.files_dir / d[:2] / d / "1.g1.bin"
     path.write_bytes(path.read_bytes()[::-1])  # wie beim Geraderücken: neuer Inhalt, neue Änderungszeit
