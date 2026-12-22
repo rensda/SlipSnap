@@ -10,7 +10,10 @@ from pathlib import Path
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
 
+from . import ocr
+
 A4_DPI = 200
+READ_TIMEOUT = 60  # Sekunden je Seite; danach kommt sie ohne Textebene ins PDF
 
 
 def _image_pdf(data: bytes) -> bytes:
@@ -20,13 +23,16 @@ def _image_pdf(data: bytes) -> bytes:
             src = Path(tmp) / "page.jpg"
             src.write_bytes(data)
             out = Path(tmp) / "out"
-            res = subprocess.run(
-                ["tesseract", str(src), str(out), "-l", "deu+eng", "--dpi", str(A4_DPI), "pdf"],
-                capture_output=True, timeout=180,
-            )
-            pdf = out.with_suffix(".pdf")
-            if res.returncode == 0 and pdf.exists():
-                return pdf.read_bytes()
+            try:
+                res = subprocess.run(
+                    ["tesseract", str(src), str(out), "-l", "deu+eng", "--dpi", str(A4_DPI), "pdf"],
+                    capture_output=True, timeout=READ_TIMEOUT, env=ocr.tesseract_env(),
+                )
+                pdf = out.with_suffix(".pdf")
+                if res.returncode == 0 and pdf.exists():
+                    return pdf.read_bytes()
+            except (subprocess.SubprocessError, OSError):
+                pass  # lieber diese Seite ohne Textebene als gar kein Export
     img = Image.open(io.BytesIO(data)).convert("RGB")
     buf = io.BytesIO()
     img.save(buf, "PDF", resolution=A4_DPI)

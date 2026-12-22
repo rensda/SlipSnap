@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import os
 import shutil
 import subprocess
 import tempfile
@@ -49,10 +50,16 @@ def _flatten(img: Image.Image) -> Image.Image:
     return ImageOps.autocontrast(Image.fromarray(np.clip(a, 0, 255).astype(np.uint8)), cutoff=1)
 
 
+def tesseract_env() -> dict[str, str]:
+    """Umgebung für Tesseract: nur ein Thread. Mehrere warten aktiv aufeinander, sobald andere Programme
+    mitrechnen; eine Seite dauert dann Minuten statt Sekunden, der erkannte Text ist derselbe."""
+    return os.environ | {"OMP_THREAD_LIMIT": "1"}
+
+
 def _tesseract(path: Path, psm: str) -> str:
     out = subprocess.run(
         ["tesseract", str(path), "stdout", "-l", LANGS, "--psm", psm],
-        capture_output=True, timeout=TIMEOUT, check=True,
+        capture_output=True, timeout=TIMEOUT, check=True, env=tesseract_env(),
     )
     return out.stdout.decode("utf-8", "replace")
 

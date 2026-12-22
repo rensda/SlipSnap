@@ -1,9 +1,11 @@
 import io
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 from PIL import Image, ImageDraw, ImageFont
+from pypdf import PdfReader
 
 from app import ocr
 
@@ -30,6 +32,28 @@ def receipt_image() -> bytes:
 def test_ocr_image_reads_text():
     text = ocr.ocr_image(receipt_image())
     assert "SPAR" in text and "4,28" in text
+
+
+def test_tesseract_uses_one_thread(monkeypatch, tmp_path):
+    """Mehrere Tesseract-Threads blockieren einander, sobald andere Programme rechnen."""
+    from app import export
+
+    monkeypatch.delenv("OMP_THREAD_LIMIT", raising=False)
+    limits = []
+    which = shutil.which
+    monkeypatch.setattr(ocr.shutil, "which", lambda name: name if name == "tesseract" else which(name))
+
+    def run(cmd, **kw):
+        limits.append((kw.get("env") or {}).get("OMP_THREAD_LIMIT"))
+        raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+
+    monkeypatch.setattr(ocr.subprocess, "run", run)
+    with pytest.raises(subprocess.TimeoutExpired):
+        ocr._tesseract(tmp_path / "x.png", "3")
+    # Export: eine Seite, deren Erkennung zu lange dauert, kommt ohne Textebene ins PDF
+    pages = PdfReader(io.BytesIO(export.build_pdf([("image/jpeg", receipt_image())] * 2))).pages
+    assert len(pages) == 2 and all(len(p.images) == 1 for p in pages)
+    assert limits == ["1", "1", "1"]
 
 
 @needs_tesseract
