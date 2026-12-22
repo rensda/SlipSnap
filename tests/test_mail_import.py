@@ -1102,3 +1102,22 @@ def test_oversized_mail_text_is_skipped_with_reason(app, admin):
     r = start_import(app, admin, FakeImap({b"1": big}))
     assert (r["ok"], r["imported"], r["skipped"]) == (True, 0, 1), r
     assert first(admin)["skipped_log"][0]["reason"] == "Kein PDF- oder Bild-Anhang, Mailtext zu groß"
+
+
+def test_schedule_survives_a_database_error(app, monkeypatch):
+    """Ein Datenbankfehler beim Lesen der Konten darf den Zeitplan nicht bis zum Neustart beenden."""
+    mail = MailImporter(app.state.ctx)
+    rounds = iter([False, False, True])  # zwei Durchgänge, dann Ende
+    monkeypatch.setattr(mail._stop, "wait", lambda seconds: next(rounds))
+    answers = iter([RuntimeError("database is locked"), [{"id": "1", "enabled": True}]])
+
+    def accounts():
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(mail, "accounts", accounts)
+    ran = []
+    monkeypatch.setattr(mail, "run", ran.append)
+    mail._loop()
+    assert ran == ["1"]

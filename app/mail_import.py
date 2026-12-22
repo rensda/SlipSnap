@@ -274,7 +274,12 @@ class MailImporter:
 
     def _loop(self) -> None:
         while not self._stop.wait(60):
-            for acc in self.accounts():
+            try:
+                accounts = self.accounts()
+            except Exception:  # noqa: BLE001
+                log.exception("E-Mail-Import fehlgeschlagen")
+                continue
+            for acc in accounts:
                 try:
                     if not acc.get("enabled"):
                         continue
