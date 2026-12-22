@@ -521,34 +521,57 @@ def trends(year: int | None = Query(default=None, ge=1900, le=2200), owner: int 
         docs = [d for d in docs if d["owner"]["id"] == owner]
     docs = [d for d in docs if counted(d) and d["meta"].get("amount") and (d["meta"].get("currency") or "EUR") == "EUR"]
     years = sorted({int(doc_day(d)[:4]) for d in docs}, reverse=True)
-    year = year or (years[0] if years else date.today().year)
+    today = date.today()
+    year = year or next((y for y in years if y <= today.year), today.year)  # Tippfehler im Datum: nicht in der Zukunft öffnen
+    # Laufendes Jahr: beide Jahre nur bis zum heutigen Tag vergleichen, sonst zeigt der Jänner überall „−97 %“
+    last = today.isoformat()[5:].replace("02-29", "02-28") if year == today.year else "12-31"
 
     def bucket(key_fn) -> dict:
+        """Schlüssel → Jahr, Vorjahr, Jahr bis last, Vorjahr bis last, Belege im Vorjahr"""
         out: dict = {}
         for d in docs:
             y = int(doc_day(d)[:4])
             if y not in (year, year - 1):
                 continue
-            k = key_fn(d)
-            e = out.setdefault(k, [Decimal(0), Decimal(0)])
-            e[0 if y == year else 1] += Decimal(d["meta"]["amount"])
+            e = out.setdefault(key_fn(d), [Decimal(0), Decimal(0), Decimal(0), Decimal(0), 0])
+            prev, amount = int(y != year), Decimal(d["meta"]["amount"])
+            e[prev] += amount
+            if doc_day(d)[5:] <= last:
+                e[2 + prev] += amount
+            e[4] += prev
         return out
 
+    def change(v) -> int | str | None:
+        """Veränderung in Prozent im selben Zeitraum; None, wenn Prozent nichts sagt (Vergleich mit null oder Gutschrift)."""
+        if not v[4]:
+            return "neu" if v[0] > 0 else None
+        if v[3] <= 0 or v[2] < 0:
+            return None
+        return int(((v[2] - v[3]) / v[3] * 100).to_integral_value(ROUND_HALF_UP))
+
+    def merchant_name(d) -> str:
+        return re.sub(r"\s+", " ", doc_merchant(d["meta"]) or d["meta"].get("doc_type") or "Ohne Titel").strip()
+
+    names: dict[str, dict] = {}  # wie die Übersicht: „Billa“ und „BILLA“ zusammen unter der häufigsten Schreibweise
+    for n in map(merchant_name, docs):
+        spellings = names.setdefault(merchant_key(n), {})
+        spellings[n] = spellings.get(n, 0) + 1
     months = bucket(lambda d: int(doc_day(d)[5:7]))
-    merchants = bucket(lambda d: (doc_merchant(d["meta"]) or d["meta"].get("doc_type") or "Ohne Titel").strip())
+    merchants = bucket(lambda d: merchant_key(merchant_name(d)))
     by_cat = bucket(lambda d: (d.get("category") or {}).get("id"))
+    total = bucket(lambda d: 0).get(0) or [Decimal(0)] * 4 + [0]
     fmt = lambda v: f"{v:.2f}"  # noqa: E731
-    top = sorted(merchants.items(), key=lambda kv: (-kv[1][0], -kv[1][1], kv[0].lower()))
+    top = sorted(((k, v) for k, v in merchants.items() if v[0]), key=lambda kv: (-kv[1][0], -kv[1][1], kv[0]))[:10]
     return {
-        "year": year, "years": years,
-        "summary": {"total": fmt(sum((v[0] for v in months.values()), Decimal(0))),
-                    "prev_total": fmt(sum((v[1] for v in months.values()), Decimal(0)))},
+        "year": year, "years": years, "until": f"{year - 1}-{last}" if last != "12-31" else None,
+        "summary": {"total": fmt(total[0]), "prev_total": fmt(total[1]), "prev_same": fmt(total[3]), "change": change(total)},
         "months": [{"month": m, "total": fmt(months.get(m, [0, 0])[0]), "prev_total": fmt(months.get(m, [0, 0])[1])}
                    for m in range(1, 13)],
-        "merchants": [{"name": k, "total": fmt(v[0]), "prev_total": fmt(v[1])} for k, v in top[:10] if v[0]],
+        "merchants": [{"name": max(names[k].items(), key=lambda kv: (kv[1], kv[0]))[0], "total": fmt(v[0]), "change": change(v)}
+                      for k, v in top],
         "categories": sorted(
             [{"id": cid, "name": cats[cid]["name"] if cid in cats else "Ohne Kategorie",
-              "color": cats[cid]["color"] if cid in cats else "#C7C7CC", "total": fmt(v[0]), "prev_total": fmt(v[1])}
+              "color": cats[cid]["color"] if cid in cats else "#C7C7CC", "total": fmt(v[0]), "change": change(v)}
              for cid, v in by_cat.items()], key=lambda x: -Decimal(x["total"])),
     }
 

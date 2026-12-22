@@ -900,23 +900,24 @@ async function viewOverview() {
 }
 
 // ---------------------------------------------------------------- Ausgaben-Trends
-function deltaHtml(cur, prev) {
-  const c = Number(cur), p = Number(prev);
-  if (!p) return c ? '<span class="delta">neu</span>' : "";
-  const d = Math.round(((c - p) / p) * 100);
+function deltaHtml(d) {
+  if (d == null) return "";
+  if (d === "neu") return '<span class="delta">neu</span>';
   return `<span class="delta ${d > 0 ? "up" : d < 0 ? "down" : ""}">${d > 0 ? "+" : ""}${d} %</span>`;
 }
 
 function monthChart(months, year) {
   const narrow = innerWidth < 700, W = narrow ? 360 : 640, H = narrow ? 200 : 220, padL = narrow ? 34 : 44, padB = 24, padT = 10;
-  const max = Math.max(1, ...months.flatMap((m) => [Number(m.total), Number(m.prev_total)]));
+  const vals = months.flatMap((m) => [Number(m.total), Number(m.prev_total)]);
+  const max = Math.max(1, ...vals.map(Math.abs));
   const nice = (() => { const e = 10 ** Math.floor(Math.log10(max)); return Math.ceil(max / e / (max / e > 5 ? 2 : 1)) * e * (max / e > 5 ? 2 : 1); })();
-  const y = (v) => padT + (H - padT - padB) * (1 - v / nice);
+  const step = nice / 2, hi = Math.max(1, Math.ceil(Math.max(...vals) / step)), lo = Math.floor(Math.min(0, ...vals) / step); // unter null: Gutschriften
+  const y = (v) => padT + (H - padT - padB) * (hi - v / step) / (hi - lo);
   const slot = (W - padL) / 12, bw = Math.max(4, slot / 2 - 4);
-  const ticks = [0, nice / 2, nice];
-  const bar = (x, v, cls) => { const top = y(v), h = H - padB - top; if (h <= 0) return "";
-    const r = Math.min(4, bw / 2, h); // abgerundet nur am Datenende, am Boden gerade
-    return `<path class="${cls}" d="M${x},${H - padB} V${top + r} Q${x},${top} ${x + r},${top} H${x + bw - r} Q${x + bw},${top} ${x + bw},${top + r} V${H - padB} Z"/>`; };
+  const ticks = Array.from({ length: hi - lo + 1 }, (_, i) => (lo + i) * step);
+  const bar = (x, v, cls) => { const end = y(v), base = y(0), h = Math.abs(base - end); if (!h) return "";
+    const r = Math.min(4, bw / 2, h), ry = v > 0 ? r : -r; // abgerundet nur am Datenende, an der Nulllinie gerade
+    return `<path class="${cls}" d="M${x},${base} V${end + ry} Q${x},${end} ${x + r},${end} H${x + bw - r} Q${x + bw},${end} ${x + bw},${end + ry} V${base} Z"/>`; };
   return `<svg class="trend-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Ausgaben pro Monat ${year} und ${year - 1}">
     ${ticks.map((t) => `<line class="grid" x1="${padL}" x2="${W}" y1="${y(t)}" y2="${y(t)}"/><text class="axis" x="${padL - 6}" y="${y(t) + 4}" text-anchor="end">${Math.round(t).toLocaleString("de-AT")}</text>`).join("")}
     ${months.map((m, i) => { const x = padL + i * slot + (slot - 2 * bw - 2) / 2;
@@ -936,15 +937,16 @@ async function viewTrends(params) {
   render(`<div class="navbar"><div class="row"><span class="navbtn"></span><div class="title-inline">Ausgaben-Trends</div>
       <select class="navbtn right plain" id="yr" aria-label="Jahr">${yrs.map((y) => `<option ${y === t.year ? "selected" : ""}>${y}</option>`).join("")}</select></div></div><main>
     <div class="group"><div class="cell hero-num"><div class="grow"><div class="sub">Ausgaben ${t.year}</div><div class="big">${fmtAmount(t.summary.total, "EUR") || "0,00 €"}</div>
-      <div class="sub">${t.year - 1}: ${fmtAmount(t.summary.prev_total, "EUR") || "0,00 €"} ${deltaHtml(t.summary.total, t.summary.prev_total)}</div></div></div></div>
+      ${t.until ? `<div class="sub">${t.year - 1} bis ${esc(fmtDate(t.until).slice(0, 6))}: ${fmtAmount(t.summary.prev_same, "EUR")} ${deltaHtml(t.summary.change)}</div>` : ""}
+      <div class="sub">${t.year - 1}${t.until ? " gesamt" : ""}: ${fmtAmount(t.summary.prev_total, "EUR")} ${t.until ? "" : deltaHtml(t.summary.change)}</div></div></div></div>
     <div class="section-title">Pro Monat</div><div class="group"><div class="cell stack chart-wrap">
       <div class="legend"><span><i class="sw cur"></i>${t.year}</span><span><i class="sw prev"></i>${t.year - 1}</span></div>
       ${monthChart(t.months, t.year)}<div class="tip hidden" id="tip"></div></div></div>
     <div class="section-title">Händler ${t.year}</div><div class="group">${t.merchants.length ? t.merchants.map((m) => `
-      <div class="cell"><span class="grow ellipsis">${esc(m.name)}</span><span class="value">${fmtAmount(m.total, "EUR")} ${deltaHtml(m.total, m.prev_total)}</span></div>`).join("") : '<div class="cell sub">Keine Beträge</div>'}</div>
+      <div class="cell"><span class="grow ellipsis">${esc(m.name)}</span><span class="value">${fmtAmount(m.total, "EUR")} ${deltaHtml(m.change)}</span></div>`).join("") : '<div class="cell sub">Keine Beträge</div>'}</div>
     <div class="section-title">Kategorien ${t.year}</div><div class="group">${t.categories.map((c) => `
-      <div class="cell">${dot(c.color)}<span class="grow ellipsis">${esc(c.name)}</span><span class="value">${fmtAmount(c.total, "EUR") || "0,00 €"} ${deltaHtml(c.total, c.prev_total)}</span></div>`).join("")}</div>
-    <div class="section-foot">Nur Dokumente mit Betrag in Euro${state.ovOwner ? " der gewählten Person" : ""}, die du sehen darfst. Prozent = Veränderung zum Vorjahr.</div></main>`);
+      <div class="cell">${dot(c.color)}<span class="grow ellipsis">${esc(c.name)}</span><span class="value">${fmtAmount(c.total, "EUR") || "0,00 €"} ${deltaHtml(c.change)}</span></div>`).join("")}</div>
+    <div class="section-foot">Nur Dokumente mit Betrag in Euro${state.ovOwner ? " der gewählten Person" : ""}, die du sehen darfst. Prozent = Veränderung zum Vorjahr${t.until ? ` im selben Zeitraum (bis ${esc(fmtDate(t.until).slice(0, 6))})` : ""}.</div></main>`);
   paintDots();
   $("#yr").onchange = (e) => { location.hash = `#/trends?jahr=${e.target.value}`; };
   const tip = $("#tip"), wrap = $(".chart-wrap");

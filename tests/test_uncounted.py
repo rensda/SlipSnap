@@ -32,7 +32,7 @@ def test_uncounted_doc_left_out_of_sums(family):
     assert ov["owners"][0]["total"] == "30.00"
 
     t = admin.client.get("/api/docs/trends").json()
-    assert t["summary"] == {"total": "10.00", "prev_total": "20.00"}
+    assert (t["summary"]["total"], t["summary"]["prev_total"]) == ("10.00", "20.00")
     assert "MediaMarkt" not in [m["name"] for m in t["merchants"]]
 
     only = admin.client.get("/api/docs", params={"counted": "no"}).json()["documents"]
