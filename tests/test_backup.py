@@ -531,3 +531,95 @@ def test_failed_upload_leaves_no_files(app, admin, settings, monkeypatch):
     with pytest.raises(OSError):
         admin.client.post("/api/docs", data={"visibility": "shared"}, files=files)
     assert not [p for p in settings.files_dir.rglob("*") if p.is_file()]
+
+
+def _multipart(blob, **fields):
+    """Formular von Hand, damit sich beliebige Teile und Abbrüche nachstellen lassen."""
+    b = "grenze123"
+    head = "".join(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n' for k, v in fields.items())
+    head += f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="b.slipsnap"\r\n' \
+            "Content-Type: application/octet-stream\r\n\r\n"
+    return head.encode() + blob + f"\r\n--{b}--\r\n".encode(), {"Content-Type": f"multipart/form-data; boundary={b}"}
+
+
+def _leftovers(settings):
+    return [p.name for p in settings.data_dir.iterdir() if p.name.startswith((".restore", "slipsnap-", "tmp"))]
+
+
+def test_restore_upload_does_not_use_tmp(app, admin, settings, tmp_path, monkeypatch):
+    """/tmp liegt im Arbeitsspeicher und fasst nur 2 GB (unraid/slipsnap.xml), Backups dürfen größer sein."""
+    import tempfile
+
+    admin.upload("private", title="Gross")
+    d = admin.upload("private").json()["id"]
+    for i in range(3):
+        (settings.files_dir / d[:2] / d / f"9{i}.bin").write_bytes(b"x" * 1_000_000)
+    admin.client.post("/api/backup/passphrase", json={"passphrase": PASS})
+    blob = admin.client.get("/api/backup/download").content
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "voll"))  # jede Datei in /tmp scheitert
+    r = admin.client.post("/api/backup/restore", data={"passphrase": PASS},
+                          files={"file": ("b.slipsnap", blob, "application/octet-stream")})
+    assert r.status_code == 200, r.text
+    assert len(list(settings.files_dir.rglob("9?.bin"))) == 3 and not _leftovers(settings)
+
+
+def test_restore_upload_errors_leave_nothing_behind(app, admin, settings, monkeypatch):
+    from app import routes_backup
+
+    admin.client.post("/api/backup/passphrase", json={"passphrase": PASS})
+    blob = b"x" * 3_000_000  # größer als alles, was im Speicher zwischengehalten wird
+    post = lambda body, headers: admin.client.post("/api/backup/restore", content=body, headers=headers)  # noqa: E731
+
+    body, headers = _multipart(blob, passphrase=PASS)
+    assert post(body, headers).json()["detail"] == "Keine SlipSnap-Backup-Datei"
+    assert post(body[:2_000_000], headers).status_code == 400  # Formular ohne Ende
+    assert post(b"kein Formular", headers).status_code == 400
+    assert post(body, {"Content-Type": "multipart/form-data"}).status_code == 400
+    r = post(_multipart(blob)[0], headers)
+    assert r.status_code == 400 and "Passphrase" in r.json()["detail"]
+    r = post(body.replace(b'; filename="b.slipsnap"', b""), headers)  # Feld statt Datei: höchstens 1 MB
+    assert r.status_code == 400
+    r = post(_multipart(b"", passphrase=PASS)[0].replace(b'name="file"; filename="b.slipsnap"', b'name="x"'), headers)
+    assert r.status_code == 400 and "Backup-Datei wählen" in r.json()["detail"]
+    r = post(_multipart(blob, **{f"f{i}": "x" for i in range(9)})[0], headers)
+    assert r.status_code == 400
+    two = body.replace(b"--grenze123--\r\n", b"") + body
+    assert post(two, headers).status_code == 400  # nur eine Datei
+    assert not _leftovers(settings)
+
+    # Größenlimit auch ohne Angabe der Länge
+    monkeypatch.setattr(backup, "MAX_RESTORE_UPLOAD", 1_500_000)
+    assert post((body[i:i + 100_000] for i in range(0, len(body), 100_000)), headers).status_code == 413
+    assert not _leftovers(settings)
+    monkeypatch.undo()
+
+    # Zu wenig Platz: vor dem langen Hochladen sagen
+    _disk(monkeypatch, lambda: len(body))
+    r = post(body, headers)
+    assert r.status_code == 507 and "Zu wenig Speicherplatz" in r.json()["detail"]
+    monkeypatch.undo()
+
+    # Verbindung bricht mitten im Hochladen ab: die halbe Datei ist sofort weg
+    from starlette.requests import ClientDisconnect
+
+    async def broken(stream, cap):
+        yield body[:2_500_000]
+        assert _leftovers(settings)
+        raise ClientDisconnect
+    monkeypatch.setattr(routes_backup, "_limited", broken)
+    with pytest.raises(ClientDisconnect):
+        post(body, headers)
+    assert not _leftovers(settings)
+
+
+def test_restore_upload_checks_permission_before_reading(family, settings, monkeypatch):
+    from app import routes_backup
+
+    def never(*a):
+        raise AssertionError("Upload ohne Berechtigung angenommen")
+    monkeypatch.setattr(routes_backup, "_limited", never)
+    admin, anna = family
+    body, headers = _multipart(b"x" * 10, passphrase=PASS)
+    assert anna.client.post("/api/backup/restore", content=body, headers=headers).status_code == 403
+    from conftest import new_client
+    assert new_client(admin.client.app).post("/api/backup/restore", content=body, headers=headers).status_code == 401

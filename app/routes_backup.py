@@ -14,9 +14,10 @@ from urllib.parse import quote
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
+from python_multipart import create_form_parser
+from python_multipart.exceptions import FormParserError
 from starlette.background import BackgroundTask
-from starlette.datastructures import UploadFile as StarletteUploadFile
-from starlette.formparsers import MultiPartException, MultiPartParser
+from starlette.concurrency import run_in_threadpool
 
 from . import backup, backup_crypto, cloud
 from .backup_service import SERVER, all_ids
@@ -286,33 +287,49 @@ async def restore_upload(request: Request, c: AppContext = Depends(ctx)):
     _may_restore(request, c)
     cap = backup.MAX_RESTORE_UPLOAD + _FORM_SLACK
     try:
-        if int(request.headers.get("content-length") or 0) > cap:
-            raise _too_big()
+        length = int(request.headers.get("content-length") or 0)
     except ValueError:
         raise HTTPException(400, "Ungültige Anfrage") from None
+    if length > cap:
+        raise _too_big()
     if not request.headers.get("content-type", "").startswith("multipart/form-data"):
         raise HTTPException(400, "Bitte eine Backup-Datei wählen")
+    no_space = HTTPException(507, "Zu wenig Speicherplatz im Datenordner für das Backup und die entpackten Daten")
+    if shutil.disk_usage(c.settings.data_dir).free < 2 * length:
+        raise no_space
+    # Die Datei geht direkt in den Datenordner: /tmp liegt im Arbeitsspeicher und fasst nur 2 GB (unraid/slipsnap.xml)
+    folder = Path(tempfile.mkdtemp(prefix="slipsnap-restore-", dir=c.settings.data_dir))
+    fields: dict[bytes, bytes] = {}
+    files = []
+
+    def on_file(f) -> None:
+        if files:
+            raise FormParserError("nur eine Datei möglich")
+        files.append(f)
+
     try:
-        form = await MultiPartParser(request.headers, _limited(request.stream(), cap),
-                                     max_files=1, max_fields=5).parse()
-    except MultiPartException as exc:
-        raise HTTPException(400, f"Upload fehlerhaft: {exc.message}") from exc
-    try:
-        file, passphrase = form.get("file"), form.get("passphrase")
-        if not isinstance(file, StarletteUploadFile):
-            raise HTTPException(400, "Bitte eine Backup-Datei wählen")
-        if not isinstance(passphrase, str) or not passphrase:
-            raise HTTPException(400, "Bitte die Backup-Passphrase eingeben")
-        fd, tmp = tempfile.mkstemp(prefix="slipsnap-restore-", dir=c.settings.data_dir)
         try:
-            with os.fdopen(fd, "wb") as out:
-                while chunk := await file.read(1024 * 1024):
-                    out.write(chunk)
-            return _restore_from(request, c, Path(tmp), passphrase)
-        finally:
-            Path(tmp).unlink(missing_ok=True)
+            parser = create_form_parser(
+                request.headers, lambda f: fields.update({f.field_name: f.value or b""}), on_file,
+                {"UPLOAD_DIR": str(folder), "UPLOAD_DELETE_TMP": False, "MAX_FIELDS": 5, "MAX_FIELD_SIZE": 1024 * 1024})
+            async for chunk in _limited(request.stream(), cap):
+                await run_in_threadpool(parser.write, chunk)
+        except OSError as exc:
+            raise no_space from exc
+        except FormParserError as exc:
+            raise HTTPException(400, f"Upload fehlerhaft: {exc}") from exc
+        if not files or files[0].field_name != b"file":
+            raise HTTPException(400, "Bitte eine Backup-Datei wählen")
+        passphrase = fields.get(b"passphrase", b"").decode("utf-8", "replace")
+        if not passphrase:
+            raise HTTPException(400, "Bitte die Backup-Passphrase eingeben")
+        if files[0].in_memory:
+            files[0].flush_to_disk()
+        return _restore_from(request, c, Path(os.fsdecode(files[0].actual_file_name)), passphrase)
     finally:
-        await form.close()
+        for f in folder.iterdir():
+            os.truncate(f, 0)  # nach einem Abbruch hält der Parser die Datei noch offen: Platz trotzdem gleich freigeben
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 class CloudRestore(BaseModel):
