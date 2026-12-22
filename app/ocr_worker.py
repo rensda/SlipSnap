@@ -25,16 +25,17 @@ class OcrWorker:
         self.ctx = ctx
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ocr")
         self._lock = threading.Lock()
-        self._queued: dict[str, Future] = {}
+        # mit Belegschlüssel: nach dem Umschlüsseln wartet der neue Auftrag hinter dem alten, der dann abbricht
+        self._queued: dict[tuple[str, bytes], Future] = {}
         self.ai_transport = None  # für Tests: httpx-Transport der KI-Erkennung
         ai_vision.set_usage_store(ctx.settings_store)
 
     def enqueue(self, doc_id: str, dek: bytes, turn: bool = False) -> None:
         """turn: quer oder kopfstehend gespeicherte Bilder vor der Erkennung aufrecht drehen."""
         with self._lock:
-            if doc_id in self._queued:
+            if (doc_id, dek) in self._queued:
                 return
-            self._queued[doc_id] = self._pool.submit(self._run, doc_id, dek, turn)
+            self._queued[doc_id, dek] = self._pool.submit(self._run, doc_id, dek, turn)
 
     def wait(self, timeout: float | None = None) -> None:
         """Für Tests: auf alle laufenden Aufträge warten."""
@@ -48,41 +49,49 @@ class OcrWorker:
         with self.ctx.db.connect() as conn:
             return tuple(r["display_name"] for r in conn.execute("SELECT display_name FROM users") if r["display_name"])
 
-    def _file_gen(self, doc_id: str) -> int | None:
+    def _outdated(self, doc_id: str, dek: bytes) -> bool:
+        """Dokument gelöscht oder neu verschlüsselt (Wechsel auf „nur für mich“)?"""
         with self.ctx.db.connect() as conn:
-            row = conn.execute("SELECT file_gen FROM documents WHERE id=?", (doc_id,)).fetchone()
-        return row["file_gen"] if row else None
+            row = conn.execute("SELECT meta FROM documents WHERE id=?", (doc_id,)).fetchone()
+        try:
+            return row is None or not crypto.decrypt(dek, row["meta"], _aad(doc_id, "meta"))
+        except crypto.DecryptionError:
+            return True
 
     def _run(self, doc_id: str, dek: bytes, turn: bool = False) -> None:
-        gen = self._file_gen(doc_id)
         try:
             self._process(doc_id, dek, turn)
         except Exception:
-            if gen is not None and self._file_gen(doc_id) != gen:
-                # Während der Erkennung neu verschlüsselt (Wechsel auf „nur für mich“): der alte
-                # Schlüssel passt nicht mehr. Status bleibt „pending“, der nächste Auftrag läuft mit dem neuen.
-                log.info("OCR für %s abgebrochen: Dokument wurde neu verschlüsselt", doc_id)
+            if self._outdated(doc_id, dek):
+                # Der alte Schlüssel passt nicht mehr. Status bleibt „pending“, der nächste Auftrag läuft mit dem neuen.
+                log.info("OCR für %s abgebrochen: Dokument wurde gelöscht oder neu verschlüsselt", doc_id)
                 return
             log.exception("OCR für %s fehlgeschlagen", doc_id)
             with self.ctx.db.transaction() as conn:
                 conn.execute("UPDATE documents SET ocr_status='failed' WHERE id=?", (doc_id,))
         finally:
             with self._lock:
-                self._queued.pop(doc_id, None)
+                self._queued.pop((doc_id, dek), None)
 
     def _process(self, doc_id: str, dek: bytes, turn: bool = False) -> None:
         c = self.ctx
         with c.db.connect() as conn:
-            doc = conn.execute("SELECT file_gen, visibility FROM documents WHERE id=?", (doc_id,)).fetchone()
+            doc = conn.execute("SELECT file_gen, visibility, meta, ocr_status FROM documents WHERE id=?", (doc_id,)).fetchone()
             pages = conn.execute(
-                "SELECT page_no, mime, has_thumb FROM document_pages WHERE document_id=? ORDER BY page_no", (doc_id,)
+                "SELECT page_no, mime, size, has_thumb FROM document_pages WHERE document_id=? ORDER BY page_no", (doc_id,)
             ).fetchall()
-        if doc is None or not pages:
-            return
+        if doc is None or not pages or doc["ocr_status"] != "pending":
+            return  # gelöscht oder schon erledigt
         gen = doc["file_gen"]
-        contents = [(p["mime"], c.files.read_page(doc_id, p["page_no"], dek, gen=gen)) for p in pages]
-        if turn:
-            contents = [self._turn(doc_id, dek, gen, p["page_no"], mime, data) for p, (mime, data) in zip(pages, contents)]
+        unfinished = json.loads(crypto.decrypt(dek, doc["meta"], _aad(doc_id, "meta"))).get("unfinished") or []
+        contents = []
+        for p in pages:
+            mime, data = p["mime"], c.files.read_page(doc_id, p["page_no"], dek, gen=gen)
+            if p["page_no"] in unfinished:
+                data = self._finish(doc_id, dek, gen, p, data)
+            elif turn:
+                mime, data = self._turn(doc_id, dek, gen, p["page_no"], mime, data)
+            contents.append((mime, data))
 
         # Vorschaubilder für PDFs nachreichen
         for p, (mime, data) in zip(pages, contents):
@@ -101,6 +110,8 @@ class OcrWorker:
 
         text = ocr.recognize(contents)
         found = extract.extract(text, self._people())
+        if self._outdated(doc_id, dek):
+            return  # inzwischen „nur für mich“: nicht mehr als „für alle“ an die KI senden; der neue Auftrag macht weiter
         ai = self._ai(doc_id, doc["visibility"], contents)
         if ai:
             # Werte der KI bevorzugen, wo sie gültig sind; ihren Volltext für die Suche anhängen
@@ -126,18 +137,39 @@ class OcrWorker:
             return mime, data
         if turned is None:
             return mime, data
-        content, thumb = turned
-        with self.ctx.db.transaction() as conn:
-            now = conn.execute("SELECT file_gen FROM documents WHERE id=?", (doc_id,)).fetchone()
-            if now is None or now["file_gen"] != gen:
-                return mime, data  # inzwischen umgeschlüsselt oder gelöscht: nichts überschreiben
-            self.ctx.files.write_page(doc_id, page_no, dek, content, thumb, gen)
-            conn.execute("UPDATE document_pages SET mime='image/jpeg', has_thumb=1 WHERE document_id=? AND page_no=?",
-                         (doc_id, page_no))
-            # neue Bild-Adresse für den Browser-Zwischenspeicher (Seiten werden eine Stunde gehalten)
-            conn.execute("UPDATE documents SET updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?", (doc_id,))
+        if not self._replace(doc_id, dek, gen, page_no, *turned):
+            return mime, data
         log.info("Seite %s/%s aufrecht gedreht", doc_id, page_no)
-        return "image/jpeg", content
+        return "image/jpeg", turned[0]
+
+    def _finish(self, doc_id: str, dek: bytes, gen: int, page, data: bytes) -> bytes:
+        """Beim Sichern nur schnell abgelegtes Foto fertigstellen (Lage, Zuschnitt, Größe)."""
+        try:
+            if len(data) == page["size"]:
+                content, thumb = storage.finish_page(data)
+            else:  # Absturz nach dem Schreiben der Datei, vor dem Eintrag in der Datenbank: Foto ist schon fertig
+                content, thumb = data, storage.make_thumb(storage.open_image(data))
+        except Exception:  # noqa: BLE001 – Foto bleibt, wie es ist; „Text neu“ versucht es wieder
+            log.exception("Fertigstellen von %s/%s fehlgeschlagen", doc_id, page["page_no"])
+            return data
+        return content if self._replace(doc_id, dek, gen, page["page_no"], content, thumb) else data
+
+    def _replace(self, doc_id: str, dek: bytes, gen: int, page_no: int, content: bytes, thumb: bytes) -> bool:
+        """Bearbeitetes Bild speichern; False, wenn das Dokument inzwischen umgeschlüsselt oder gelöscht ist."""
+        with self.ctx.db.transaction() as conn:
+            now = conn.execute("SELECT file_gen, meta FROM documents WHERE id=?", (doc_id,)).fetchone()
+            if now is None or now["file_gen"] != gen:
+                return False  # nichts überschreiben
+            self.ctx.files.write_page(doc_id, page_no, dek, content, thumb, gen)
+            conn.execute("UPDATE document_pages SET mime='image/jpeg', has_thumb=1, size=? WHERE document_id=? AND page_no=?",
+                         (len(content), doc_id, page_no))
+            meta = json.loads(crypto.decrypt(dek, now["meta"], _aad(doc_id, "meta")))
+            if todo := [n for n in meta.pop("unfinished", []) if n != page_no]:
+                meta["unfinished"] = todo
+            # updated_at bleibt: die Größe in der Bild-Adresse genügt, sonst lädt die App alle Fotos des Belegs neu
+            conn.execute("UPDATE documents SET meta=? WHERE id=?",
+                         (crypto.encrypt(dek, json.dumps(meta).encode(), _aad(doc_id, "meta")), doc_id))
+        return True
 
     def _ai(self, doc_id: str, visibility: str, contents: list[tuple[str, bytes]]) -> dict | None:
         """Optionale KI-Erkennung. Fehler dürfen die Texterkennung nie scheitern lassen."""
@@ -238,9 +270,9 @@ class OcrWorker:
     def refresh(self, doc_id: str, dek: bytes) -> None:
         """Felder aus dem gespeicherten Text neu auswerten (nach einer verbesserten Erkennung), ohne OCR."""
         with self._lock:
-            if doc_id in self._queued:
+            if (doc_id, dek) in self._queued:
                 return
-            self._queued[doc_id] = self._pool.submit(self._run_refresh, doc_id, dek)
+            self._queued[doc_id, dek] = self._pool.submit(self._run_refresh, doc_id, dek)
 
     def _run_refresh(self, doc_id: str, dek: bytes) -> None:
         try:
@@ -267,7 +299,7 @@ class OcrWorker:
             log.exception("Neuauswertung für %s fehlgeschlagen", doc_id)
         finally:
             with self._lock:
-                self._queued.pop(doc_id, None)
+                self._queued.pop((doc_id, dek), None)
 
     def refresh_shared(self) -> None:
         """Beim Start: alle „für alle“-Dokumente mit älterer Auswertung neu auswerten (Familienschlüssel)."""

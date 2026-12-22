@@ -16,20 +16,20 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import FormData, UploadFile as StarletteUploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
-from . import crypto, export, extract, ocr, rksv
+from . import ai_vision, crypto, export, extract, ocr, rksv
 from . import audit, pdfsafe, smart_search, virusscan
 from . import trash as trash_mod
 from . import routes_doc_types as dt
 from .context import AppContext
 from .deps import CurrentUser, ctx, current_user
-from .storage import UnsupportedFile, normalize_upload, open_image
+from .storage import PDF_MIME, UnsupportedFile, finish_page, normalize_upload, open_image, quick_store
 
 router = APIRouter(prefix="/api/docs")
 
@@ -90,9 +90,10 @@ def _app_origin(value: str, pages: list) -> str:
 
 
 def _serialize(conn, row, dek: bytes, user: CurrentUser, with_text: bool = False, cats: dict | None = None,
-               types: dict | None = None) -> dict:
+               types: dict | None = None, owners: dict | None = None, pages: list | None = None) -> dict:
     meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(row["id"], "meta")))
     meta.pop("doc_type_auto", None)
+    meta.pop("unfinished", None)
     if meta.get("items"):  # ältere Erkennung hielt „alter Preis: …“ für einen Artikel
         meta["items"] = extract.clean_items(meta["items"])
     meta.pop("category_auto", None)
@@ -105,14 +106,16 @@ def _serialize(conn, row, dek: bytes, user: CurrentUser, with_text: bool = False
     if isinstance(ex, dict) and ex.get("doc_type"):
         ex["doc_type"] = types.get(ex["doc_type"])
     category = cats.get(meta.get("category_id"))
-    owner = conn.execute("SELECT display_name FROM users WHERE id=?", (row["owner_id"],)).fetchone()
-    pages = conn.execute(
-        "SELECT page_no, mime, size, has_thumb FROM document_pages WHERE document_id=? ORDER BY page_no", (row["id"],)
-    ).fetchall()
+    if owners is None:
+        owners = _owner_names(conn)
+    if pages is None:
+        pages = conn.execute(
+            "SELECT page_no, mime, size, has_thumb FROM document_pages WHERE document_id=? ORDER BY page_no", (row["id"],)
+        ).fetchall()
     return {
         "id": row["id"],
         "visibility": row["visibility"],
-        "owner": {"id": row["owner_id"], "name": owner["display_name"] if owner else "?"},
+        "owner": {"id": row["owner_id"], "name": owners.get(row["owner_id"], "?")},
         "is_owner": row["owner_id"] == user.id,
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -121,8 +124,13 @@ def _serialize(conn, row, dek: bytes, user: CurrentUser, with_text: bool = False
         "ocr_status": row["ocr_status"],
         "origin": _origin(row, meta, pages),
         **({"text": _text(row, dek)} if with_text else {}),
-        "pages": [dict(p) | {"has_thumb": bool(p["has_thumb"])} for p in pages],
+        "pages": [{"page_no": p["page_no"], "mime": p["mime"], "size": p["size"], "has_thumb": bool(p["has_thumb"])}
+                  for p in pages],
     }
+
+
+def _owner_names(conn) -> dict[int, str]:
+    return {r["id"]: r["display_name"] for r in conn.execute("SELECT id, display_name FROM users")}
 
 
 @router.get("/types")
@@ -146,18 +154,23 @@ def doc_day(doc: dict) -> str:
     return doc["meta"].get("doc_date") or doc["created_at"][:10]
 
 
+_VISIBLE = "deleted_at IS NULL AND (visibility='shared' OR owner_id=?)"
+
+
 def _visible(c: AppContext, user: CurrentUser, conn):
     """Alle Dokumente, die der Benutzer sehen und entschlüsseln kann."""
     cats = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, color FROM categories")}
     types = dt.names(conn)
-    rows = conn.execute(
-        "SELECT * FROM documents WHERE deleted_at IS NULL AND (visibility='shared' OR owner_id=?) "
-        "ORDER BY created_at DESC", (user.id,)
-    ).fetchall()
+    owners = _owner_names(conn)
+    rows = conn.execute(f"SELECT * FROM documents WHERE {_VISIBLE} ORDER BY created_at DESC", (user.id,)).fetchall()
+    pages: dict[str, list] = {}  # alle Seiten auf einmal statt einer Abfrage je Dokument
+    for p in conn.execute("SELECT document_id, page_no, mime, size, has_thumb FROM document_pages WHERE document_id IN "
+                          f"(SELECT id FROM documents WHERE {_VISIBLE}) ORDER BY page_no", (user.id,)):
+        pages.setdefault(p["document_id"], []).append(p)
     for row in rows:
         try:
-            _, dek = _load(c, user, conn, row["id"])
-            doc = _serialize(conn, row, dek, user, cats=cats, types=types)
+            dek = crypto.decrypt(_wrapping_key(c, user, row), row["wrapped_key"], _aad(row["id"], "key"))
+            doc = _serialize(conn, row, dek, user, cats=cats, types=types, owners=owners, pages=pages.get(row["id"], []))
         except (crypto.DecryptionError, HTTPException):
             continue
         if row["ocr_status"] == "pending":
@@ -325,12 +338,30 @@ def _dup_map(docs: list[dict], same_file: set | None = None) -> dict[str, list[s
     return {i: sorted(v) for i, v in out.items()}
 
 
-def _dup_refs(doc: dict, others: list[dict]) -> list[dict]:
-    ids = set(_dup_map(others + [doc]).get(doc["id"], []))
-    mine = set(doc["meta"].get("hashes") or [])
-    return [{"id": d["id"], "title": d["meta"].get("title") or d["meta"].get("doc_type"), "date": doc_day(d),
-             "same_file": bool(mine & set(d["meta"].get("hashes") or []))}
-            for d in others if d["id"] in ids]
+def _dup_refs(c: AppContext, user: CurrentUser, conn, doc: dict) -> list[dict]:
+    """Andere sichtbare Dokumente mit derselben Datei; vollständig ausgewertet werden nur Treffer."""
+    mine = doc["meta"].get("hashes") or []
+    out: list[dict] = []
+    if not mine:
+        return out
+    for row in conn.execute("SELECT id, owner_id, visibility, wrapped_key, meta, created_at FROM documents "
+                            f"WHERE {_VISIBLE} ORDER BY created_at DESC", (user.id,)).fetchall():
+        try:
+            dek = crypto.decrypt(_wrapping_key(c, user, row), row["wrapped_key"], _aad(row["id"], "key"))
+            raw = crypto.decrypt(dek, row["meta"], _aad(row["id"], "meta"))
+        except (crypto.DecryptionError, HTTPException):
+            continue
+        if row["id"] == doc["id"] or not any(h.encode() in raw for h in mine):
+            continue
+        meta = json.loads(raw)
+        if set(mine) & set(meta.get("hashes") or []):
+            out.append({"id": row["id"], "title": meta.get("title") or dt.display(dt.names(conn), meta.get("doc_type")),
+                        "date": meta.get("doc_date") or row["created_at"][:10], "same_file": True})
+    return out
+
+
+# Braucht nur die Detailansicht; ohne sie ist die Antwort der Liste halb so groß
+_DETAIL_ONLY = ("items", "extracted", "hashes", "rksv", "ai")
 
 
 @router.get("")
@@ -343,10 +374,13 @@ def list_docs(f: Filters = Depends(), c: AppContext = Depends(ctx), user: Curren
     for d in out:
         d["duplicates"] = dups.get(d["id"], [])
         d["same_file"] = d["id"] in same_file
+        for key in _DETAIL_ONLY:
+            d["meta"].pop(key, None)
     uncategorized = sum(1 for _, _, d in everything if not (d.get("category") or {}).get("id"))
-    return {"documents": out, "summary": {"count": len(out), "total": _total(out)},
-            "uncategorized": uncategorized,
-            "query": {"labels": f.query.labels} if f.query.smart else None}
+    # direkt als JSON: die allgemeine Umwandlung von FastAPI braucht bei langen Listen länger als alles andere
+    return JSONResponse({"documents": out, "summary": {"count": len(out), "total": _total(out)},
+                         "uncategorized": uncategorized,
+                         "query": {"labels": f.query.labels} if f.query.smart else None})
 
 
 def _export_name(doc: dict) -> str:
@@ -359,11 +393,15 @@ def _doc_pdf(c: AppContext, conn, row, dek, doc) -> bytes:
         "SELECT page_no, mime FROM document_pages WHERE document_id=? ORDER BY page_no", (row["id"],)
     ).fetchall()
     contents = [(p["mime"], c.files.read_page(row["id"], p["page_no"], dek, gen=row["file_gen"])) for p in pages]
+    if row["ocr_status"] != "done":  # gleich nach dem Sichern geteilt: Foto noch nicht gedreht und zugeschnitten
+        todo = json.loads(crypto.decrypt(dek, row["meta"], _aad(row["id"], "meta"))).get("unfinished") or []
+        contents = [(mime, finish_page(data)[0] if p["page_no"] in todo else data) for p, (mime, data) in zip(pages, contents)]
     m = doc["meta"]
     return export.build_pdf(
         contents, title=m.get("title") or m.get("doc_type") or "Dokument",
         subject=" · ".join(x for x in (m.get("doc_type"), (doc.get("category") or {}).get("name"), doc_day(doc)) if x),
         keywords=", ".join(m.get("tags") or []),
+        text=_text(row, dek).split(ai_vision.AI_TEXT_MARK, 1)[0] if row["ocr_status"] == "done" else None,
     )
 
 
@@ -689,7 +727,7 @@ def _create_doc(c: AppContext, user: CurrentUser, raw: list, visibility: str, fi
     notes = fields.get("notes", "")
     reject_same_file(c, raw, user.id, user.key)
     removed: list[str] = []
-    pages = prepare_pages(raw, c, removed, source="app")
+    pages = prepare_pages(raw, c, removed, source="app", quick=True)
     if removed:
         notes = "\n".join(x for x in (notes.strip(), security_note(removed)) if x)
 
@@ -703,12 +741,11 @@ def _create_doc(c: AppContext, user: CurrentUser, raw: list, visibility: str, fi
     wrap_key = c.family_key if visibility == "shared" else user.key
     doc_id, dek = store_document(c, user.id, visibility, wrap_key, pages, meta,
                                  auto_type=not doc_type.strip(), auto_category=not category_id.strip(),
-                                 origin=_app_origin(fields.get("origin", ""), pages))
+                                 origin=_app_origin(fields.get("origin", ""), pages), quick=True)
     with c.db.connect() as conn:
         row = conn.execute("SELECT * FROM documents WHERE id=?", (doc_id,)).fetchone()
         result = _serialize(conn, row, dek, user)
-        others = [d for r, _, d in _visible(c, user, conn) if r["id"] != doc_id]
-    result["duplicates"] = _dup_refs(result, others)
+        result["duplicates"] = _dup_refs(c, user, conn, result)
     return result
 
 
@@ -739,21 +776,25 @@ def _inbox_store(c: AppContext, user_id: int, user_key: bytes, raw: list, visibi
     if find_same_file(c, raw, user_id, user_key):
         raise HTTPException(409, {"message": "Diese Datei ist schon gespeichert"})
     removed: list[str] = []
-    pages = prepare_pages(raw, c, removed, source="share")
+    pages = prepare_pages(raw, c, removed, source="share", quick=True)
     meta = _clean_meta({"tags": [], "notes": security_note(removed)})
     wrap_key = c.family_key if visibility == "shared" else user_key
-    doc_id, _ = store_document(c, user_id, visibility, wrap_key, pages, meta, source="share", origin="share")
+    doc_id, _ = store_document(c, user_id, visibility, wrap_key, pages, meta, source="share", origin="share",
+                               quick=True)
     return doc_id
 
 
 def prepare_pages(raw: list[tuple[bytes, str, str]], c: AppContext | None = None,
-                  removed: list[str] | None = None, source: str = "app") -> list:
+                  removed: list[str] | None = None, source: str = "app", quick: bool = False) -> list:
     """(Daten, MIME, Dateiname) → geprüfte, normalisierte Seiten mit Prüfsumme des Originals.
 
     Sicherheit (nur hier, also nur beim Erfassen und Importieren):
     - Virenscan aller Dateien, wenn eingerichtet und für diese Quelle (app/share/mail) eingeschaltet
       (422 bei Fund, 503 wenn der Dienst fehlt)
     - PDFs werden entschärft; was entfernt wurde, landet in `removed`
+
+    quick: Fotos nur dekodieren und ablegen, weil jemand auf die Antwort wartet; Lage und Zuschnitt macht dann
+    der OCR-Auftrag (store_document muss dafür ebenfalls quick bekommen).
     """
     if c is not None:
         try:
@@ -773,7 +814,8 @@ def prepare_pages(raw: list[tuple[bytes, str, str]], c: AppContext | None = None
             if removed is not None:
                 removed.extend(f for f in found if f not in removed)
         try:
-            pages.append((normalize_upload(content, mime), name, hashlib.sha256(data).hexdigest()))
+            page = quick_store(content) if quick else normalize_upload(content, mime)
+            pages.append((page, name, hashlib.sha256(data).hexdigest()))
         except UnsupportedFile as exc:
             raise HTTPException(415, str(exc)) from exc
     return pages
@@ -785,7 +827,7 @@ def security_note(removed: list[str]) -> str:
 
 def store_document(c: AppContext, owner_id: int, visibility: str, wrap_key: bytes, pages: list, meta: dict,
                    auto_type: bool = True, auto_category: bool = True, source: str = "app",
-                   actor_id: int | None = -1, origin: str | None = None) -> tuple[str, bytes]:
+                   actor_id: int | None = -1, origin: str | None = None, quick: bool = False) -> tuple[str, bytes]:
     """Speichert ein neues Dokument verschlüsselt und stellt es in die Texterkennung."""
     if not pages or len(pages) > MAX_PAGES:
         raise HTTPException(400, f"Bitte 1 bis {MAX_PAGES} Dateien auswählen")
@@ -795,6 +837,8 @@ def store_document(c: AppContext, owner_id: int, visibility: str, wrap_key: byte
         meta["doc_type_auto"] = True  # Art wird nach der Texterkennung vorgeschlagen
     meta["original_names"] = [name[:200] for _, name, _ in pages]
     meta["hashes"] = [h for _, _, h in pages]
+    if quick:  # diese Seiten muss der OCR-Auftrag noch drehen und zuschneiden
+        meta["unfinished"] = [i for i, ((_, mime, _), _, _) in enumerate(pages, start=1) if mime != PDF_MIME]
     doc_id = secrets.token_hex(16)
     dek = crypto.random_key()
 
@@ -872,8 +916,9 @@ def get_doc(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = Depen
     with c.db.connect() as conn:
         row, dek = _load(c, user, conn, doc_id)
         doc = _serialize(conn, row, dek, user, with_text=True)
-        others = [d for r, _, d in _visible(c, user, conn) if r["id"] != doc_id]
-    doc["duplicates"] = _dup_refs(doc, others)
+        doc["duplicates"] = _dup_refs(c, user, conn, doc)
+    if row["ocr_status"] == "pending":  # z. B. nach einem Neustart des Servers
+        c.ocr.enqueue(doc_id, dek)
     return doc
 
 
