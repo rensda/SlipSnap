@@ -73,13 +73,14 @@
 <text x="897.0" y="432.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">nach) · Backups nach Zeitplan,</text>
 <text x="897.0" y="446.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">mit Nachholen und Belegprüfung ·</text>
 <text x="897.0" y="460.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Papierkorb (30 Tage)</text>
-<rect x="340" y="500" width="660" height="120" rx="8" fill="#ffe6cc" stroke="#d79b00"/>
+<rect x="340" y="500" width="660" height="136" rx="8" fill="#ffe6cc" stroke="#d79b00"/>
 <text x="670.0" y="519.0" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Verschlüsselung (AES-256-GCM · HKDF · Argon2id)</text>
 <text x="354.0" y="541.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="start" fill="#1a1a1a">• Master-Schlüssel (/keys) → Datenbank-Schlüssel (SQLCipher) und Familienschlüssel</text>
-<text x="354.0" y="554.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="start" fill="#1a1a1a">• Benutzerschlüssel pro Person, nur im Arbeitsspeicher: aus Passkey-PRF, Passphrase oder Wiederherstellungsschlüssel</text>
+<text x="354.0" y="554.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="start" fill="#1a1a1a">• Benutzerschlüssel pro Person, nur im Arbeitsspeicher: per Passkey, Passphrase, Wiederherstellungs- oder Upload-Schlüssel</text>
 <text x="354.0" y="568.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="start" fill="#1a1a1a">• Dokumentschlüssel pro Dokument: verschlüsselt Dateien, Metadaten und erkannten Text</text>
 <text x="354.0" y="582.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="start" fill="#1a1a1a">   – „für alle“: eingepackt mit dem Familienschlüssel</text>
 <text x="354.0" y="596.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="start" fill="#1a1a1a">   – „nur für mich“: eingepackt mit dem Benutzerschlüssel (auch Admins können es nicht lesen)</text>
+<text x="354.0" y="609.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="start" fill="#1a1a1a">• Backups: als Ganzes mit der Backup-Passphrase verschlüsselt (Argon2id), enthalten auch den Master-Schlüssel</text>
 <path d="M340,715 A110.0,10 0 0 1 560,715 L560,785 A110.0,10 0 0 1 340,785 Z" fill="#fff2cc" stroke="#d6b656"/>
 <path d="M340,715 A110.0,10 0 0 0 560,715" fill="none" stroke="#d6b656"/>
 <text x="450.0" y="744.7" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">/data</text>
@@ -125,7 +126,7 @@
 <text x="1210.0" y="448.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Drive API, OAuth (nur eigene</text>
 <text x="1210.0" y="462.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Dateien)</text>
 <rect x="1100" y="490" width="220" height="70" rx="8" fill="#f5f5f5" stroke="#666666"/>
-<text x="1210.0" y="500.9" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">KI-Anbieter (EU)</text>
+<text x="1210.0" y="500.9" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">KI-Anbieter</text>
 <text x="1210.0" y="515.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Belegbild bzw. PDF-Seiten an</text>
 <text x="1210.0" y="528.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">OVHcloud, Mistral oder eigenen</text>
 <text x="1210.0" y="542.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Anbieter · auch bei „Text neu“ ·</text>
@@ -161,10 +162,10 @@
 <path d="M942.5,705.0 L938.0,696.0 L947.0,696.0 Z" fill="#555555"/>
 <path d="M340.0,415.0 L330.0,415.0 L330.0,885.0 L331.0,885.0" fill="none" stroke="#555555" stroke-width="1.3"/>
 <path d="M340.0,885.0 L331.0,889.5 L331.0,880.5 Z" fill="#555555"/>
-<text x="345.0" y="821.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="start" fill="#333333">Virenscan beim Erfassen (INSTREAM)</text>
-<path d="M450.0,620.0 L450.0,696.0" fill="none" stroke="#555555" stroke-width="1.3"/>
+<text x="345.0" y="821.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="start" fill="#333333">Virenscan: Erfassen, E-Mail, Bestand (INSTREAM)</text>
+<path d="M450.0,636.0 L450.0,696.0" fill="none" stroke="#555555" stroke-width="1.3"/>
 <path d="M450.0,705.0 L445.5,696.0 L454.5,696.0 Z" fill="#555555"/>
-<path d="M637.5,620.0 L637.5,696.0" fill="none" stroke="#555555" stroke-width="1.3"/>
+<path d="M637.5,636.0 L637.5,696.0" fill="none" stroke="#555555" stroke-width="1.3"/>
 <path d="M637.5,705.0 L633.0,696.0 L642.0,696.0 Z" fill="#555555"/>
 <path d="M1210.0,735.0 L1210.0,746.0" fill="none" stroke="#555555" stroke-width="1.3"/>
 <path d="M1210.0,755.0 L1205.5,746.0 L1214.5,746.0 Z" fill="#555555"/>
