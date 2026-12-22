@@ -1022,3 +1022,36 @@ def test_deleted_mail_leaves_the_retry_list(app, admin):
     assert r["ok"] is True and uid_state(app) == {"validity": None, "last": 9, "retry": []}
     assert [e["reason"] for e in first(admin)["skipped_log"] if not e["subject"]] == \
         ["Nachricht ist nicht mehr im Postfach"]
+
+
+def form_flood_pdf(calls: int) -> bytes:
+    """Winziges PDF, dessen Seite dasselbe stark gepackte Formular calls-mal aufruft (250 KB leere Befehle)."""
+    import zlib
+    page = zlib.compress(b"/X Do " * calls)
+    form = zlib.compress(b"BT /F 1 Tf " + b"[]TJ " * 50_000 + b"ET", 9)
+    objs = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 4 0 R/Resources<</XObject<</X 5 0 R>>>>>>",
+            b"<</Filter/FlateDecode/Length %d>>stream\n" % len(page) + page + b"\nendstream",
+            b"<</Type/XObject/Subtype/Form/BBox[0 0 9 9]/Resources<</Font<</F 6 0 R>>>>/Filter/FlateDecode"
+            b"/Length %d>>stream\n" % len(form) + form + b"\nendstream",
+            b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"]
+    out, offsets = b"%PDF-1.4\n", []
+    for i, o in enumerate(objs, start=1):
+        offsets.append(len(out))
+        out += b"%d 0 obj" % i + o + b"endobj\n"
+    xref = len(out)
+    out += b"xref\n0 7\n0000000000 65535 f \n" + b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    return out + b"trailer<</Size 7/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF" % xref
+
+
+def test_reading_page_one_has_a_time_limit(monkeypatch):
+    """Ein PDF von rund 1 KB darf den Abruf nicht stundenlang belegen; ohne Text gilt es nicht als Beilage."""
+    import time
+
+    from app import mail_import
+    monkeypatch.setattr(mail_import, "TEXT_TIMEOUT", 1, raising=False)
+    pdf = form_flood_pdf(600)
+    assert len(pdf) < 2000
+    t = time.monotonic()
+    assert mail_import.extra_kind(pdf, "application/pdf", "anhang.pdf") is None
+    assert time.monotonic() - t < 5

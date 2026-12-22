@@ -11,16 +11,19 @@ import imaplib
 import logging
 import re
 import ssl
+import subprocess
+import tempfile
 import threading
 from datetime import datetime
 from email.header import decode_header, make_header
 from email.message import Message
 from email.parser import BytesHeaderParser
 from email.utils import parseaddr
+from pathlib import Path
 
 import sqlcipher3
 
-from . import mail_pdf, textsafe
+from . import limits, mail_pdf, textsafe
 
 log = logging.getLogger("slipsnap.mail")
 
@@ -125,17 +128,17 @@ EXTRA_LABELS = (("agb", "AGB"), ("bedingungen", "AGB"), ("terms", "AGB"), ("cond
                 ("cancellation", "Widerrufsbelehrung"), ("datenschutz", "Datenschutz"), ("privacy", "Datenschutz"))
 
 
+TEXT_TIMEOUT = 10  # Sekunden für den Text von Seite 1; ein PDF von 8 KB kann sonst Stunden dauern
+
+
 def _first_page_text(data: bytes) -> str:
     try:
-        import io
-
-        from pypdf import PdfReader
-
-        reader = PdfReader(io.BytesIO(data))
-        if reader.is_encrypted or not reader.pages:
-            return ""
-        return reader.pages[0].extract_text() or ""
-    except Exception:  # noqa: BLE001 – unlesbar: lieber übernehmen
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = Path(tmp) / "doc.pdf"
+            pdf.write_bytes(data)
+            res = limits.run(["pdftotext", "-l", "1", str(pdf), "-"], timeout=TEXT_TIMEOUT)
+        return res.stdout.decode("utf-8", "replace") if res.returncode == 0 else ""
+    except (subprocess.SubprocessError, OSError):  # unlesbar: lieber übernehmen
         return ""
 
 
