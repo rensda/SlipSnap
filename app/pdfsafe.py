@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import io
 import logging
+import threading
+from contextlib import contextmanager
 
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject, NameObject
@@ -28,6 +30,9 @@ BAD_ANNOTS = {"/FileAttachment": "Eingebettete Datei", "/RichMedia": "Multimedia
               "/Movie": "Multimedia", "/Sound": "Multimedia", "/3D": "Multimedia"}
 ACTION_LABEL = {"/JavaScript": "JavaScript", "/Launch": "Programmstart", "/ImportData": "Datenimport",
                 "/SubmitForm": "Formular-Versand", "/GoToE": "Eingebettete Datei", "/GoToR": "Verweis auf andere Datei"}
+# Bei doppelten Schlüsseln wertet pypdf den ersten aus, manche PDF-Betrachter den letzten. Nur bei diesen
+# Schlüsseln wird das PDF deshalb neu geschrieben: harmlose Doppelungen (z. B. in den Dokumentinfos) sind häufig.
+DUPLICATE_KEYS = {"/Names", "/A", "/AA", "/OpenAction", "/Next", "/S", "/JS"}
 MAX_NODES = 500_000  # Schutz gegen absichtlich riesige Objektbäume
 
 
@@ -42,9 +47,18 @@ def _deref(obj):
 def _bad_action(obj) -> str | None:
     obj = _deref(obj)
     if isinstance(obj, DictionaryObject):
-        s = obj.get("/S")
-        if s in BAD_ACTIONS:
+        s = _deref(obj.get("/S"))
+        if isinstance(s, NameObject) and s in BAD_ACTIONS:
             return ACTION_LABEL.get(s, "Aktive Aktion")
+    return None
+
+
+def _bad_annot(obj) -> str | None:
+    obj = _deref(obj)
+    if isinstance(obj, DictionaryObject):
+        sub = _deref(obj.get("/Subtype"))
+        if isinstance(sub, NameObject):
+            return BAD_ANNOTS.get(sub)
     return None
 
 
@@ -78,6 +92,10 @@ def _walk(root, fix: bool, seen: set | None = None) -> set[str]:
         if nodes > MAX_NODES:
             raise Unreadable("PDF ist zu komplex")
         if isinstance(item, DictionaryObject):
+            if (label := _bad_action(item)):  # an anderer Stelle als /A und /Next
+                found.add(label)
+                if fix:
+                    del item["/S"]  # ohne /S ist es keine Aktion mehr
             for k in list(item.keys()):
                 if k in BAD_KEYS:
                     found.add(BAD_KEYS[k])
@@ -91,21 +109,6 @@ def _walk(root, fix: bool, seen: set | None = None) -> set[str]:
                     if fix:
                         del item[k]
                     continue
-                if k == "/Annots":
-                    annots = _deref(item[k])
-                    if isinstance(annots, ArrayObject):
-                        keep = ArrayObject()
-                        for a in annots:
-                            sub = _deref(a).get("/Subtype") if isinstance(_deref(a), DictionaryObject) else None
-                            if sub in BAD_ANNOTS:
-                                found.add(BAD_ANNOTS[sub])
-                            else:
-                                keep.append(a)
-                        if fix and len(keep) != len(annots):
-                            item[NameObject("/Annots")] = keep
-                            annots = keep
-                        stack.extend(annots)
-                    continue
                 # auch /Parent und /P folgen: Formularfelder können nur darüber erreichbar sein
                 # (Zyklen fängt ``seen`` ab). ``raw_get`` statt ``item[k]``: ``item[k]`` löst
                 # Verweise auf, dann griffe ``seen`` nicht und gemeinsam genutzte Objekte (Seiten,
@@ -113,9 +116,15 @@ def _walk(root, fix: bool, seen: set | None = None) -> set[str]:
                 stack.append(item.raw_get(k))
             # Ein /Filespec ohne /EF ist nur ein Dateiname (z. B. in /AF); der Inhalt steckt in /EF
             # bzw. im /EmbeddedFile-Stream und wird dort erkannt und entfernt.
-            if item.get("/Subtype") == "/EmbeddedFile":
+            if _deref(item.get("/Subtype")) == "/EmbeddedFile":
                 found.add("Eingebettete Datei")
         elif isinstance(item, ArrayObject):
+            # Annotationen in /Annots, Folgeaktionen in /Next
+            labels = [_bad_annot(entry) or _bad_action(entry) for entry in item]
+            if any(labels):
+                found.update(label for label in labels if label)
+                if fix:
+                    item[:] = [entry for entry, label in zip(item, labels) if not label]
             stack.extend(item)
     return found
 
@@ -133,16 +142,46 @@ def _reader(data: bytes) -> PdfReader:
         raise Unreadable("PDF ist beschädigt") from exc
 
 
+class _DuplicateKeys(logging.Handler):
+    """Sammelt Schlüssel, die pypdf in diesem Thread als doppelt meldet (es gibt sie nur als Log-Meldung aus)."""
+
+    def __init__(self):
+        super().__init__(logging.WARNING)
+        self.owner = threading.get_ident()
+        self.keys: set[str] = set()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if threading.get_ident() == self.owner and str(record.msg).startswith("Multiple definitions"):
+            self.keys.add(record.args["key"])
+
+
+@contextmanager
+def _duplicate_keys():
+    source, handler = logging.getLogger("pypdf.generic._data_structures"), _DuplicateKeys()
+    source.addHandler(handler)
+    try:
+        yield handler.keys
+    finally:
+        source.removeHandler(handler)
+
+
+def _scan(data: bytes) -> tuple[PdfReader, set[str]]:
+    with _duplicate_keys() as duplicates:  # pypdf liest Objekte erst beim Durchlaufen
+        reader = _reader(data)
+        found = _walk(reader.trailer["/Root"], fix=False)
+    if duplicates & DUPLICATE_KEYS:
+        found.add("Doppelte Einträge")
+    return reader, found
+
+
 def inspect(data: bytes) -> set[str]:
     """Welche aktiven Inhalte enthält das PDF? (leer = keine)"""
-    reader = _reader(data)
-    return _walk(reader.trailer["/Root"], fix=False)
+    return _scan(data)[1]
 
 
 def sanitize(data: bytes) -> tuple[bytes, list[str]]:
     """Gibt (PDF, entfernte Inhalte) zurück. Ohne Fund kommt das Original unverändert zurück."""
-    reader = _reader(data)
-    found = _walk(reader.trailer["/Root"], fix=False)
+    reader, found = _scan(data)
     if not found:
         return data, []
     writer = PdfWriter(clone_from=reader)
@@ -160,8 +199,8 @@ def sanitize(data: bytes) -> tuple[bytes, list[str]]:
     out = io.BytesIO()
     writer.write(out)
     clean = out.getvalue()
-    check = _reader(clean)
-    if len(check.pages) != len(reader.pages) or _walk(check.trailer["/Root"], fix=False):
+    check, left = _scan(clean)
+    if len(check.pages) != len(reader.pages) or left:
         raise Unreadable("PDF konnte nicht entschärft werden")
     log.info("PDF entschärft: %s", ", ".join(sorted(found)))
     return clean, sorted(found)
