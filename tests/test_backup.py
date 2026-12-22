@@ -7,6 +7,7 @@ import tarfile
 import time
 import tracemalloc
 import zipfile
+from collections import namedtuple
 from datetime import datetime
 from pathlib import Path
 
@@ -124,6 +125,33 @@ def test_restore_on_fresh_install(tmp_path, settings, admin):
                               files={"file": ("b.slipsnap", blob, "application/octet-stream")})
     assert r.status_code == 401
     app2.state.ctx.ocr.wait(60)
+
+
+def test_restore_of_older_backup_migrates(app, settings, family):
+    """Backup aus der Zeit vor Migration 12: beim Einspielen kommt die Datenbank auf den aktuellen Stand."""
+    admin, _ = family
+    c = admin.client
+    cat = c.post("/api/categories", json={"name": "Hund", "color": "#123456"}).json()["id"]
+    doc = admin.upload("shared", title="Tierarzt", category_id=str(cat)).json()["id"]
+    c.post("/api/filters", json={"name": "Hund", "params": f"category={cat}"})
+    with app.state.ctx.db.transaction() as conn:  # Stand vor Migration 12
+        conn.execute("CREATE TABLE alt (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, "
+                     "color TEXT NOT NULL DEFAULT '#8E8E93', sort INTEGER NOT NULL DEFAULT 0)")
+        conn.execute("INSERT INTO alt SELECT id, name, color, sort FROM categories")
+        conn.execute("DROP TABLE categories")
+        conn.execute("ALTER TABLE alt RENAME TO categories")
+        conn.execute("DELETE FROM schema_version WHERE version > 11")
+    c.post("/api/backup/passphrase", json={"passphrase": PASS})
+    blob = c.get("/api/backup/download").content
+    r = c.post("/api/backup/restore", data={"passphrase": PASS}, files={"file": ("b.slipsnap", blob, "application/octet-stream")})
+    assert r.status_code == 200 and r.json()["manifest"]["schema_version"] == 11
+    assert app.state.ctx.db.current_version() >= 12
+    assert admin.login().status_code == 200
+    assert c.get(f"/api/docs/{doc}").json()["category"] == {"id": cat, "name": "Hund", "color": "#123456"}
+    assert c.get("/api/filters").json()["filters"][0]["params"] == f"category={cat}"
+    c.delete(f"/api/categories/{cat}")
+    assert c.post("/api/categories", json={"name": "Schule"}).json()["id"] > cat
+    assert c.get(f"/api/docs/{doc}").json()["category"] is None
 
 
 @pytest.mark.parametrize("case", ["setup_finished", "admin_removed"])
@@ -509,6 +537,247 @@ def test_backup_header_argon2_params_capped():
         head = backup_crypto.MAGIC + salt + struct.pack(">BIB", t, m, p)
         with pytest.raises(backup_crypto.BackupError):
             backup_crypto.read_header(io.BytesIO(head))
+
+
+def test_backup_is_not_compressed_and_old_gzip_backups_still_restore(app, admin, monkeypatch, tmp_path):
+    """Datenbank und Belege sind schon verschlüsselt, gzip kostet nur Zeit. Ältere Backups sind noch damit gepackt."""
+    admin.upload("private", title="Alt")
+    admin.client.post("/api/backup/passphrase", json={"passphrase": PASS})
+    modes = []
+    real = backup.tarfile.open
+
+    def spy(*a, mode, **k):
+        modes.append(mode)
+        return real(*a, mode=mode, **k)
+
+    def old_format(*a, mode, **k):
+        return real(*a, mode="w|gz", **k)
+
+    monkeypatch.setattr(backup.tarfile, "open", spy)
+    new = admin.client.get("/api/backup/download").content
+    assert modes == ["w|"]
+    monkeypatch.setattr(backup.tarfile, "open", old_format)
+    old = admin.client.get("/api/backup/download").content
+    monkeypatch.undo()
+    for i, blob in enumerate((new, old)):
+        staging = tmp_path / f"staging{i}"
+        assert backup.extract(io.BytesIO(blob), PASS, staging)["documents"] == 1
+        assert len(list(staging.rglob("*.bin"))) == 2  # Seite und Vorschaubild
+    r = admin.client.post("/api/backup/restore", data={"passphrase": PASS},
+                          files={"file": ("alt.slipsnap", old, "application/octet-stream")})
+    assert r.status_code == 200, r.text
+
+
+def test_restore_when_archive_ends_at_block_boundary(app, admin, tmp_path):
+    """Hinter dem Ende-Zeichen des Archivs steht noch Füllmaterial. Liegt es allein im letzten verschlüsselten
+    Block, darf das Backup trotzdem nicht als unvollständig gelten."""
+    admin.client.post("/api/backup/passphrase", json={"passphrase": PASS})
+    first = tmp_path / "first"
+    backup.extract(io.BytesIO(admin.client.get("/api/backup/download").content), PASS, first)
+    parts = {p.relative_to(first).as_posix(): p.read_bytes() for p in first.rglob("*") if p.is_file()}
+    used = sum(512 + -(-len(d) // 512) * 512 for d in parts.values()) + 512
+    record, chunk = backup.tarfile.RECORDSIZE, backup_crypto.CHUNK
+    # Füllgröße: Ende-Zeichen am Schluss eines tar-Satzes, Grenze der Verschlüsselung im Satz danach
+    fill = next(n for n in range(0, 20 * chunk, 512)
+                if (used + n + 512) % record == 0 and -(used + n + 512) % chunk < record)
+    parts["files/ab/x.bin"] = b"x" * fill
+    salt, out = b"s" * 16, io.BytesIO()
+    enc = backup_crypto.EncryptingWriter(out, backup_crypto.derive_key(PASS, salt), salt)
+    with backup.tarfile.open(fileobj=enc, mode="w|") as tar:
+        for name, data in parts.items():
+            backup._add_bytes(tar, name, data)
+    enc.close()
+    assert "documents" in backup.extract(io.BytesIO(out.getvalue()), PASS, tmp_path / "second")
+    with pytest.raises(backup_crypto.BackupError):  # wirklich abgeschnitten fällt weiterhin auf
+        backup.extract(io.BytesIO(out.getvalue()[:-100]), PASS, tmp_path / "third")
+
+
+def _old_copies(c, days, size=1000):
+    auto = c.backup.local_dir()
+    auto.mkdir(parents=True, exist_ok=True)
+    files = [auto / f"SlipSnap-Backup-2026-01-0{d}_030000.slipsnap" for d in days]
+    for f in files:
+        f.write_bytes(b"x" * size)
+    return files
+
+
+def _disk(monkeypatch, free):
+    usage = namedtuple("usage", "total used free")
+    monkeypatch.setattr(backup.shutil, "disk_usage", lambda p: usage(1, 1, free()))
+
+
+def test_backup_stops_before_the_disk_is_full(app, admin, monkeypatch):
+    """Auf einer vollen Platte lässt sich die Datenbank nicht mehr öffnen – dann wäre SlipSnap für alle weg."""
+    c = app.state.ctx
+    admin.client.post("/api/backup/passphrase", json={"passphrase": PASS})
+    admin.upload("shared")
+    auto = c.backup.local_dir()
+    old = _old_copies(c, (1, 2, 3))
+
+    # Auch ohne die älteren Kopien reicht es nicht: klare Meldung, nichts wird gelöscht
+    _disk(monkeypatch, lambda: backup.RESERVE)
+    res = c.backup.run([])
+    assert not res["ok"] and "Zu wenig Speicherplatz" in res["error"]
+    assert sorted(auto.iterdir()) == old
+    r = admin.client.get("/api/backup/download")
+    assert r.status_code == 503 and "Zu wenig Speicherplatz" in r.json()["detail"]
+    assert not list(c.settings.data_dir.glob("slipsnap-dl-*"))
+
+    # Reicht es ohne die älteste, geht nur diese
+    _disk(monkeypatch, lambda: backup._space_needed(c.settings) - 500 + 1000 * sum(not f.exists() for f in old))
+    monkeypatch.setattr(backup, "prune_local", lambda *a, **k: None)
+    assert c.backup.run([])["ok"]
+    assert [f for f in old if f.exists()] == old[1:]
+
+
+def test_half_written_backup_is_removed(app, admin, settings, monkeypatch):
+    c = app.state.ctx
+    admin.client.post("/api/backup/passphrase", json={"passphrase": PASS})
+    admin.upload("shared")
+    auto = c.backup.local_dir()
+
+    # Etwas anderes füllt die Platte, während das Backup läuft
+    free = iter([100 * backup.GIB])
+    _disk(monkeypatch, lambda: next(free, 1000))
+    res = c.backup.run([])
+    assert not res["ok"] and "Zu wenig Speicherplatz" in res["error"] and not list(auto.iterdir())
+    monkeypatch.undo()
+
+    def full(*a, **k):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(backup.bc.EncryptingWriter, "_emit", full)
+    assert not c.backup.run([])["ok"] and not list(auto.iterdir())
+    monkeypatch.undo()
+
+    # Reste eines abgebrochenen Laufs (Container neu gestartet) verschwinden beim Start,
+    # und zwar bevor die Datenbank geöffnet wird: auf einer vollen Platte ginge das sonst nicht.
+    (auto / "SlipSnap-Backup-2026-01-04_030000.part").write_bytes(b"halb")
+    keep = _old_copies(c, (5,))
+    for name in ("slipsnap-dl-abc", ".restore-staging"):
+        (settings.data_dir / name).mkdir()
+        (settings.data_dir / name / "x").write_bytes(b"halb")
+    (settings.data_dir / "slipsnap-restore-abc").write_bytes(b"halb")
+    from app import main
+    real, seen = main.AppContext.create, []
+
+    def create(s):
+        seen.append(sorted(p.name for p in s.data_dir.iterdir() if p.name.startswith((".restore", "slipsnap-"))))
+        return real(s)
+    monkeypatch.setattr(main.AppContext, "create", create)
+    main.create_app(settings, start_scheduler=False)
+    assert seen == [[]] and sorted(auto.iterdir()) == keep
+
+
+def test_failed_upload_leaves_no_files(app, admin, settings, monkeypatch):
+    """Platte voll beim Speichern der zweiten Seite: weder die erste Seite noch eine halbe Datei bleibt liegen."""
+    import os
+
+    from conftest import jpeg_bytes
+
+    real, calls = os.fsync, []
+
+    def fsync(fd):
+        calls.append(fd)
+        if len(calls) == 3:  # Seite 1, Vorschaubild 1, Seite 2
+            raise OSError(28, "No space left on device")
+        real(fd)
+    monkeypatch.setattr("app.storage.os.fsync", fsync)
+    files = [("files", (f"{i}.jpg", jpeg_bytes(unique=True), "image/jpeg")) for i in range(2)]
+    with pytest.raises(OSError):
+        admin.client.post("/api/docs", data={"visibility": "shared"}, files=files)
+    assert not [p for p in settings.files_dir.rglob("*") if p.is_file()]
+
+
+def _multipart(blob, **fields):
+    """Formular von Hand, damit sich beliebige Teile und Abbrüche nachstellen lassen."""
+    b = "grenze123"
+    head = "".join(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n' for k, v in fields.items())
+    head += f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="b.slipsnap"\r\n' \
+            "Content-Type: application/octet-stream\r\n\r\n"
+    return head.encode() + blob + f"\r\n--{b}--\r\n".encode(), {"Content-Type": f"multipart/form-data; boundary={b}"}
+
+
+def _leftovers(settings):
+    return [p.name for p in settings.data_dir.iterdir() if p.name.startswith((".restore", "slipsnap-", "tmp"))]
+
+
+def test_restore_upload_does_not_use_tmp(app, admin, settings, tmp_path, monkeypatch):
+    """/tmp liegt im Arbeitsspeicher und fasst nur 2 GB (unraid/slipsnap.xml), Backups dürfen größer sein."""
+    import tempfile
+
+    admin.upload("private", title="Gross")
+    d = admin.upload("private").json()["id"]
+    for i in range(3):
+        (settings.files_dir / d[:2] / d / f"9{i}.bin").write_bytes(b"x" * 1_000_000)
+    admin.client.post("/api/backup/passphrase", json={"passphrase": PASS})
+    blob = admin.client.get("/api/backup/download").content
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "voll"))  # jede Datei in /tmp scheitert
+    r = admin.client.post("/api/backup/restore", data={"passphrase": PASS},
+                          files={"file": ("b.slipsnap", blob, "application/octet-stream")})
+    assert r.status_code == 200, r.text
+    assert len(list(settings.files_dir.rglob("9?.bin"))) == 3 and not _leftovers(settings)
+
+
+def test_restore_upload_errors_leave_nothing_behind(app, admin, settings, monkeypatch):
+    from app import routes_backup
+
+    admin.client.post("/api/backup/passphrase", json={"passphrase": PASS})
+    blob = b"x" * 3_000_000  # größer als alles, was im Speicher zwischengehalten wird
+    post = lambda body, headers: admin.client.post("/api/backup/restore", content=body, headers=headers)  # noqa: E731
+
+    body, headers = _multipart(blob, passphrase=PASS)
+    assert post(body, headers).json()["detail"] == "Keine SlipSnap-Backup-Datei"
+    assert post(body[:2_000_000], headers).status_code == 400  # Formular ohne Ende
+    assert post(b"kein Formular", headers).status_code == 400
+    assert post(body, {"Content-Type": "multipart/form-data"}).status_code == 400
+    r = post(_multipart(blob)[0], headers)
+    assert r.status_code == 400 and "Passphrase" in r.json()["detail"]
+    r = post(body.replace(b'; filename="b.slipsnap"', b""), headers)  # Feld statt Datei: höchstens 1 MB
+    assert r.status_code == 400
+    r = post(_multipart(b"", passphrase=PASS)[0].replace(b'name="file"; filename="b.slipsnap"', b'name="x"'), headers)
+    assert r.status_code == 400 and "Backup-Datei wählen" in r.json()["detail"]
+    r = post(_multipart(blob, **{f"f{i}": "x" for i in range(9)})[0], headers)
+    assert r.status_code == 400
+    two = body.replace(b"--grenze123--\r\n", b"") + body
+    assert post(two, headers).status_code == 400  # nur eine Datei
+    assert not _leftovers(settings)
+
+    # Größenlimit auch ohne Angabe der Länge
+    monkeypatch.setattr(backup, "MAX_RESTORE_UPLOAD", 1_500_000)
+    assert post((body[i:i + 100_000] for i in range(0, len(body), 100_000)), headers).status_code == 413
+    assert not _leftovers(settings)
+    monkeypatch.undo()
+
+    # Zu wenig Platz: vor dem langen Hochladen sagen
+    _disk(monkeypatch, lambda: len(body))
+    r = post(body, headers)
+    assert r.status_code == 507 and "Zu wenig Speicherplatz" in r.json()["detail"]
+    monkeypatch.undo()
+
+    # Verbindung bricht mitten im Hochladen ab: die halbe Datei ist sofort weg
+    from starlette.requests import ClientDisconnect
+
+    async def broken(stream, cap):
+        yield body[:2_500_000]
+        assert _leftovers(settings)
+        raise ClientDisconnect
+    monkeypatch.setattr(routes_backup, "_limited", broken)
+    with pytest.raises(ClientDisconnect):
+        post(body, headers)
+    assert not _leftovers(settings)
+
+
+def test_restore_upload_checks_permission_before_reading(family, settings, monkeypatch):
+    from app import routes_backup
+
+    def never(*a):
+        raise AssertionError("Upload ohne Berechtigung angenommen")
+    monkeypatch.setattr(routes_backup, "_limited", never)
+    admin, anna = family
+    body, headers = _multipart(b"x" * 10, passphrase=PASS)
+    assert anna.client.post("/api/backup/restore", content=body, headers=headers).status_code == 403
+    from conftest import new_client
+    assert new_client(admin.client.app).post("/api/backup/restore", content=body, headers=headers).status_code == 401
 
 
 @pytest.mark.parametrize("kind", ["x", "g", "X", "L", "K", "S", "viele", "manifest", "schlüssel"])

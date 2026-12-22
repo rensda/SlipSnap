@@ -24,7 +24,7 @@ from webauthn.helpers.structs import (
     UserVerificationRequirement,
 )
 
-from . import crypto, keys
+from . import crypto, health, keys
 from .context import AppContext
 from .deps import CurrentUser, any_session, ctx, current_user, set_session_cookie
 from .sessions import COOKIE, Session
@@ -88,6 +88,8 @@ def status(request: Request, c: AppContext = Depends(ctx)):
                 "SELECT * FROM users WHERE id=? AND status='active'", (s.user_id,)
             ).fetchone()
             user = _user_dict(row) if row else None
+    if user and user["is_admin"]:
+        user["warnings"] = health.warnings(c)
     return {"setup_required": setup_required, "user": user, "version": c.settings.version}
 
 

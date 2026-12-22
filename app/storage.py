@@ -27,6 +27,7 @@ MAX_PIXELS = 50_000_000
 # Ein 12-MP-Handyfoto wird dadurch etwa 3-mal kleiner, Text und Texterkennung bleiben gleich gut.
 STORE_MAX_SIDE = 3000
 STORE_QUALITY = 82
+JPEG_MAX_SIDE = 65_500  # mehr Punkte je Seite kann JPEG nicht
 # Pillow warnt ab MAX_IMAGE_PIXELS und bricht ab dem Doppelten ab; die Warnung wird
 # in normalize_upload zum Fehler, damit gilt überall dieselbe Grenze.
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS
@@ -162,7 +163,29 @@ def normalize_upload(data: bytes, mime: str) -> tuple[bytes, str, bytes | None]:
     """
     if data[:5] == b"%PDF-":
         return data, PDF_MIME, None
+    return _finish(open_image(data))
+
+
+def quick_store(data: bytes) -> tuple[bytes, str, bytes | None]:
+    """Wie normalize_upload, aber ohne die langsamen Schritte (Lage, Zuschnitt, Verkleinern): die macht
+    der Hintergrundauftrag mit finish_page, damit beim Sichern niemand darauf wartet."""
+    if data[:5] == b"%PDF-":
+        return data, PDF_MIME, None
     img = open_image(data)
+    if img.mode not in ("RGB", "L"):
+        img = img.convert("RGB")
+    if max(img.size) > JPEG_MAX_SIDE:
+        img.thumbnail((JPEG_MAX_SIDE, JPEG_MAX_SIDE), Image.LANCZOS)
+    return _store(img, quality=95)
+
+
+def finish_page(data: bytes) -> tuple[bytes, bytes]:
+    """Zweiter Teil zu quick_store: (Bild, Vorschaubild)."""
+    content, _, thumb = _finish(open_image(data))
+    return content, thumb
+
+
+def _finish(img: Image.Image) -> tuple[bytes, str, bytes]:
     if img.mode not in ("RGB", "L"):
         img = img.convert("RGB")
     try:
@@ -183,14 +206,18 @@ def normalize_upload(data: bytes, mime: str) -> tuple[bytes, str, bytes | None]:
     return _store(img)
 
 
-def _store(img: Image.Image) -> tuple[bytes, str, bytes]:
+def _store(img: Image.Image, quality: int = STORE_QUALITY) -> tuple[bytes, str, bytes]:
     out = io.BytesIO()
-    img.save(out, "JPEG", quality=STORE_QUALITY, optimize=True)
+    img.save(out, "JPEG", quality=quality, optimize=True)
+    return out.getvalue(), "image/jpeg", make_thumb(img)
+
+
+def make_thumb(img: Image.Image) -> bytes:
     thumb = img.copy()
     thumb.thumbnail(THUMB_SIZE)
-    tout = io.BytesIO()
-    thumb.save(tout, "JPEG", quality=80)
-    return out.getvalue(), "image/jpeg", tout.getvalue()
+    out = io.BytesIO()
+    thumb.save(out, "JPEG", quality=80)
+    return out.getvalue()
 
 
 def turn_upright(data: bytes) -> tuple[bytes, bytes] | None:
@@ -223,6 +250,10 @@ class FileStore:
     def _name(page_no: int, gen: int, thumb: bool) -> str:
         stem = f"{page_no}" if not gen else f"{page_no}.g{gen}"
         return f"{stem}.thumb.bin" if thumb else f"{stem}.bin"
+
+    def page_name(self, doc_id: str, page_no: int, gen: int) -> str:
+        """Dateiname einer Seite relativ zur Ablage."""
+        return (self._dir(doc_id) / self._name(page_no, gen, False)).relative_to(self.root).as_posix()
 
     def write_page(self, doc_id: str, page_no: int, dek: bytes, data: bytes, thumb: bytes | None,
                    gen: int = 0) -> None:
@@ -257,8 +288,12 @@ class FileStore:
     @staticmethod
     def _atomic(path: Path, data: bytes) -> None:
         tmp = path.with_suffix(path.suffix + ".tmp")
-        with open(tmp, "wb") as fh:
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, path)
+        try:
+            with open(tmp, "wb") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)  # z. B. Platte voll: keine halbe Datei liegen lassen
+            raise

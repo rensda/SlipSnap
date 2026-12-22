@@ -62,7 +62,7 @@ class EncryptingWriter(io.RawIOBase):
         self.index += 1
 
     def close(self) -> None:
-        if not self._closed:
+        if not self._closed and not self.out.closed:  # Datei schon zu: das Backup wurde abgebrochen
             self._emit(bytes(self.buf), final=True)
             self.buf.clear()
             self._closed = True

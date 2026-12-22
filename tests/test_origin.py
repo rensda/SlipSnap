@@ -31,6 +31,15 @@ def test_origin_from_app(admin):
     assert origins == {"camera", "photo", "share", "pdf"}
 
 
+def test_origin_when_the_first_file_is_left_out(admin):
+    """PDF und Foto zusammen gewählt, das PDF gibt es schon: Der neue Beleg ist ein Bild."""
+    pdf = ("files", ("a.pdf", _pdf(), "application/pdf"))
+    assert admin.client.post("/api/docs", data={"visibility": "shared"}, files=[pdf]).json()["origin"] == "pdf"
+    r = admin.client.post("/api/docs", data={"visibility": "shared", "origin": "pdf"},
+                          files=[pdf, ("files", ("b.jpg", jpeg_bytes(unique=True), "image/jpeg"))])
+    assert r.json()["left_out"] and r.json()["origin"] == "photo"
+
+
 def test_origin_inbox(app, admin):
     from fastapi.testclient import TestClient
     from conftest import ORIGIN

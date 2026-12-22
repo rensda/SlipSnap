@@ -167,12 +167,20 @@ def rapid_text(img: Image.Image) -> str | None:
         return None
     from .ocr_lines import group_lines
 
-    with _rapid_lock:  # die Engine ist nicht für parallele Aufrufe gedacht
-        # Schalter immer explizit: die Engine merkt sich sonst die Werte des letzten Aufrufs (text_boxes)
-        r = engine(_rapid_input(img)[0], use_det=True, use_cls=True, use_rec=True)
-    if r.boxes is None:
-        return ""
-    return "\n".join(group_lines(r.boxes.tolist(), list(r.txts)))
+    bgr = _rapid_input(img)[0]
+
+    def read(cls: bool) -> str:
+        with _rapid_lock:  # die Engine ist nicht für parallele Aufrufe gedacht
+            # Schalter immer explizit: die Engine merkt sich sonst die Werte des letzten Aufrufs (text_boxes)
+            r = engine(bgr, use_det=True, use_cls=cls, use_rec=True)
+        return "\n".join(group_lines(r.boxes.tolist(), list(r.txts))) if r.boxes is not None else ""
+
+    # Ohne Lagekorrektur je Zeile: sie dreht kurze Beträge auf den Kopf („0,99 €“ → „66'0“). Fotos stehen schon
+    # aufrecht (orientation beim Speichern). Nur wenn kein Betrag lesbar ist, noch einmal mit – z. B. kopfstehende Scans.
+    text = read(False)
+    if not _amount_count(text) and len(alt := read(True)) > 1.5 * len(text):
+        return alt
+    return text
 
 
 def text_boxes(img: Image.Image) -> list[tuple[int, int, int, int]] | None:
@@ -293,7 +301,7 @@ def _inverted_logo(img: Image.Image, tmp: Path, text: str, also_plain: bool = Fa
     Fehlt oben eine bekannte Kette, wird der obere Teil invertiert noch einmal gelesen
     (bei PDFs mit eingebettetem Text auch normal, weil das Logo dort nur ein Bild ist).
     Übernommen wird nur ein bekannter Händlername, sonst nichts."""
-    from .extract import bounded, known_merchant
+    from .extract import bounded, just_a_word, known_merchant
 
     head = [l for l in bounded(text).splitlines() if l.strip()][:4]
     if known_merchant(head):
@@ -308,7 +316,7 @@ def _inverted_logo(img: Image.Image, tmp: Path, text: str, also_plain: bool = Fa
         except (subprocess.SubprocessError, OSError):
             continue
         name = known_merchant([l for l in found.splitlines() if l.strip()])
-        if name:
+        if name and not just_a_word(name, f"{name}\n{text}"):
             return name
     return None
 
