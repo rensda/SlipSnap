@@ -104,6 +104,17 @@ def _safe_member(name: str) -> bool:
     return not p.is_absolute() and ".." not in p.parts and p.parts and p.parts[0] in ("db", "keys", "files", "manifest.json")
 
 
+class _PlainTarInfo(tarfile.TarInfo):
+    """Weist Zusatzköpfe (PAX, lange Namen, Sparse) ab. SlipSnap schreibt keine, und tarfile läse sie
+    ganz in den Speicher, bevor extract() die Größe prüfen kann."""
+
+    def _proc_member(self, tar):
+        if self.type in (tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.SOLARIS_XHDTYPE, tarfile.GNUTYPE_LONGNAME,
+                         tarfile.GNUTYPE_LONGLINK, tarfile.GNUTYPE_SPARSE):
+            raise bc.BackupError("Backup ist beschädigt (unerwarteter Eintrag)")
+        return super()._proc_member(tar)
+
+
 def extract(src, passphrase: str, staging: Path) -> dict:
     """Entschlüsselt und entpackt ein Backup nach staging. Gibt das Manifest zurück."""
     salt, t, m, p, header = bc.read_header(src)
@@ -112,7 +123,8 @@ def extract(src, passphrase: str, staging: Path) -> dict:
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True)
     total = 0
-    with tarfile.open(fileobj=reader, mode="r|gz") as tar:
+    # stream: gelesene Einträge nicht merken, Millionen leerer Einträge füllten sonst den Speicher
+    with tarfile.open(fileobj=reader, mode="r|gz", tarinfo=_PlainTarInfo, stream=True) as tar:
         for member in tar:
             if not member.isfile() or not _safe_member(member.name):
                 continue

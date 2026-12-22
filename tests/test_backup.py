@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import gzip
 import io
 import json
+import tarfile
 import time
+import tracemalloc
 import zipfile
 from datetime import datetime
 
@@ -454,3 +457,36 @@ def test_backup_header_argon2_params_capped():
         head = backup_crypto.MAGIC + salt + struct.pack(">BIB", t, m, p)
         with pytest.raises(backup_crypto.BackupError):
             backup_crypto.read_header(io.BytesIO(head))
+
+
+@pytest.mark.parametrize("kind", ["x", "g", "X", "L", "K", "S", "viele"])
+def test_extract_does_not_buffer_tar_headers(tmp_path, kind):
+    """Zusatzköpfe und Millionen leerer Einträge zählen nicht zur entpackten Größe, dürfen aber den Speicher nicht füllen."""
+    def head(typ, size=0):
+        info = tarfile.TarInfo("files/a")
+        info.type, info.size = typ.encode(), size
+        return info.tobuf(tarfile.USTAR_FORMAT)
+
+    size = 16 * 1024 * 1024
+    if kind == "viele":
+        raw = head("5") * 20000
+    elif kind == "S":  # Byte 482 bzw. 504: ein weiterer Block mit Sparse-Angaben folgt
+        first = bytearray(head("S"))
+        first[482] = 1
+        first[148:156] = b"%06o\0 " % tarfile.calc_chksums(bytes(first))[0]
+        raw = bytes(first) + (b"00000000001\0" * 42 + b"\1" + bytes(7)) * 4000 + bytes(512)
+    else:
+        raw = head(kind, size) + bytes(size) + head("0")
+    salt, params = b"s" * 16, (1, 8, 1)
+    buf = io.BytesIO()
+    w = backup_crypto.EncryptingWriter(buf, backup_crypto.derive_key(PASS, salt, *params), salt, *params)
+    w.write(gzip.compress(raw + bytes(1024), 0))
+    w.close()
+    buf.seek(0)
+    tracemalloc.start()
+    try:
+        with pytest.raises(backup_crypto.BackupError):
+            backup.extract(buf, PASS, tmp_path / "staging")
+        assert tracemalloc.get_traced_memory()[1] < 6 * 1024 * 1024
+    finally:
+        tracemalloc.stop()
