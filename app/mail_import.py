@@ -29,6 +29,7 @@ MIN_IMAGE = 30 * 1024  # kleinere Bilder sind meist Logos/Signaturen
 MAX_PER_RUN = 50
 MAX_MESSAGE = 50 * 1024 * 1024  # größere Nachrichten werden nicht abgeholt (Schutz vor Speicher-Überlauf)
 SKIP_LOG = 20  # so viele nicht übernommene Nachrichten werden zur Kontrolle angezeigt
+MAX_HEADER = 2000  # Zeichen je Kopfzeile; decode_header braucht quadratisch Zeit und hält dabei alle Threads an
 # Absender schreiben PDF-Anhänge oft mit falschem oder allgemeinem Typ
 PDF_ALIASES = {"application/x-pdf", "application/acrobat", "application/vnd.pdf", "text/pdf", "text/x-pdf",
                "application/octet-stream", "binary/octet-stream", "application/download",
@@ -39,6 +40,7 @@ INTERVALS = (5, 15, 30, 60)
 def _text(value: str | None) -> str:
     if not value:
         return ""
+    value = str(value)[:MAX_HEADER]
     try:
         return str(make_header(decode_header(value)))
     except Exception:  # noqa: BLE001

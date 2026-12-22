@@ -786,3 +786,36 @@ def test_mail_text_analysis_is_linear(content):
         mail_pdf.looks_like_invoice(mail_pdf.detect_text(m))
         mail_pdf.forwarded_headers(m)
         assert time.monotonic() - t < 2
+
+
+def _file_mail(params: str) -> bytes:
+    """Mail mit einem PDF; params: Rest der Kopfzeile Content-Disposition nach „attachment“."""
+    return (b"From: a@b.c\r\nSubject: x\r\nMIME-Version: 1.0\r\nContent-Type: application/pdf\r\n"
+            b"Content-Disposition: attachment" + params.encode() + b"\r\n\r\n" + pdf_bytes())
+
+
+@pytest.mark.parametrize("params", [
+    '; filename="' + "=?x?q?a" * 30_000 + '"',
+    "".join(f';\r\n filename*{i}="{"=?x?q?a" * 100}"' for i in range(300)),  # kurze Zeilen, setzt Python zusammen
+])
+def test_unclosed_encoded_words_in_file_name_are_fast(params):
+    """Nie geschlossene „=?x?q?“ kosten beim Dekodieren quadratisch Zeit und halten dabei den ganzen Server an."""
+    import email
+    import time
+
+    from app.mail_import import parts_summary
+    msg = email.message_from_bytes(_file_mail(params))
+    t = time.monotonic()
+    assert [m for _, m, _ in attachments(msg)] == ["application/pdf"]
+    parts_summary(msg)
+    assert time.monotonic() - t < 1
+
+
+def test_unclosed_encoded_words_in_subject_and_sender_are_fast():
+    import time
+
+    from app.mail_import import _text
+    t = time.monotonic()
+    assert _text("=?x?q?a" * 30_000).startswith("=?x?q?a")
+    assert time.monotonic() - t < 1
+    assert _text("=?utf-8?q?Rechnung_f=C3=BCr?= Anna") == "Rechnung für Anna"
