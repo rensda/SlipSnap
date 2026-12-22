@@ -1,9 +1,9 @@
 """Rechnungen im Mailtext: die E-Mail selbst als PDF übernehmen.
 
 Viele Shops schicken die Rechnung nicht als Anhang, sondern direkt im Mailtext. Sieht der Text nach einer
-Rechnung aus (Betrag plus ein Wort wie „Rechnung“, „Bestellung“, „Summe“), wird die Mail mit Kopfzeilen
-(Von, Datum, Betreff) als PDF gesetzt. Bei Weiterleitungen kommt nur die Rechnung ins PDF, nie der
-Weiterleitungs-Kopf; die Kopfzeilen sind dann die der Originalnachricht.
+Rechnung aus (looks_like_invoice), wird die Mail mit Kopfzeilen (Von, Datum, Betreff) als PDF gesetzt. Bei
+Weiterleitungen kommt nur die Rechnung ins PDF, nie der Weiterleitungs-Kopf; die Kopfzeilen sind dann die der
+Originalnachricht.
 
 Sicherheit: Beim Umwandeln wird nichts aus dem Internet geladen (keine Tracking-Pixel, keine externen
 Bilder oder Schriften). Erlaubt sind nur Bilder, die in der Mail selbst stecken (cid:) und data:-Adressen.
@@ -24,23 +24,61 @@ from pathlib import Path
 log = logging.getLogger("slipsnap.mail")
 
 MAX_HTML = 2 * 1024 * 1024  # größere Mailtexte werden nicht umgewandelt
-AMOUNT = re.compile(r"(€|eur)\s*-?\d{1,6}(?:[.,]\d{3})*[.,]\d{2}(?!\d)|(?<![\d.,])\d{1,6}(?:[.,]\d{3})*[.,]\d{2}\s*(€|eur\b)", re.I)
-INVOICE_WORDS = re.compile(
-    r"rechnung|invoice|quittung|beleg|receipt|bestellung|bestellbest(ä|ae)tigung|auftragsbest(ä|ae)tigung|"
-    r"zahlungsbest(ä|ae)tigung|kaufbest(ä|ae)tigung|order|ihr einkauf|gesamtbetrag|gesamtsumme|summe|zwischensumme|"
-    r"total|mwst|ust\.?|umsatzsteuer|bezahlt", re.I)
+MAX_TEXT = 500_000  # so viele Zeichen werden auf Rechnungsmerkmale geprüft
+# Beträge: „1.234,50 €“, „€ 1.234,50“, „EUR 99“, „€ 480,--“, „45,- €“, „$24.00“
+_NUM = r"\d{1,6}(?:[.,]\d{3})*(?:[.,](?:\d{2}(?!\d)|--?|[–—]))?"
+_MONEY = rf"(?:(?:€|\beuro?|\$|\busd|\bchf) ?-?{_NUM}|(?<![\d.,]){_NUM} ?(?:€|euro?\b|\$|usd\b|chf\b))"
+_CENTS = r"(?<![\d.,])\d{1,6}(?:[.,]\d{3})*[.,]\d{2}(?![.,]*\d)"  # Betrag ohne Währung, nur mit Kommastellen
+MONEY = re.compile(_MONEY, re.I)
+DECIMAL = re.compile(_CENTS)
+_NUMBER = (r"rechnungs(?:nummer|nr|datum|betrag)|rechnung nr|"
+           r"rechnung\s*(?:(?:nr\.?|nummer|no\.?|#)\s*)?(?::\s*)?[a-z]{0,4}[-/]?\d{3,}|(?:invoice|receipt)\s*(?:no|number|date|#)")
+INVOICE_NUMBER = re.compile(_NUMBER, re.I)
 # Eindeutig Rechnung, auch wenn die Beträge ohne Währung in einer Tabelle stehen
-STRONG_INVOICE = re.compile(
-    r"rechnungs(nummer|nr|datum|betrag)|rechnung\s*(?:(?:nr\.?|nummer|no\.?|#)\s*)?(?::\s*)?[a-z]{0,4}[-/]?\d{3,}|"
-    r"invoice\s*(no\.?|number|date|#)|zahlbetrag|gesamtbetrag|endbetrag|summe brutto", re.I)
-DECIMAL = re.compile(r"(?<![\d.,])\d{1,6}(?:[.,]\d{3})*[.,]\d{2}(?![.,]*\d)")
+STRONG_INVOICE = re.compile(_NUMBER + "|zahlbetrag|gesamtbetrag|endbetrag|summe brutto", re.I)
+# Weitergeleitete Mails: ein Betrag und eines dieser Wörter genügen
+RECEIPT_WORDS = re.compile(
+    r"rechnung|invoice|quittung|beleg|receipt|bestell|order|auftrag|buchung|einkauf|gekauft|summe|gesamt|total|kosten|"
+    r"betrag|beitrag|honorar|zahl|paid|payment|charged|überweis|abgebucht|konto|mwst|ust|steuer", re.I)
+# Direkt eingegangene Mails: Werbung nennt auch Preise und „Kauf auf Rechnung“, daher zählen nur diese Merkmale
+SUBJECT_INVOICE = re.compile(
+    r"(?<!auf )rechnung(?! folgt)|honorarnote|vorschreibung|quittung|beleg\b|\binvoice\b|\breceipt\b", re.I)
+SUBJECT_CONFIRMED = re.compile(
+    r"(?:bestell|auftrags|zahlungs|kauf|buchungs)best(?:ä|ae)tigung|order confirmation|zahlung an\b|abbuchung|lastschrift|"
+    r"\b(?:zahlung|kauf|bestellung|buchung|reservierung|payment|order)\b.{0,80}"
+    r"\b(?:bestätigt|verarbeitet|gesendet|erhalten|eingegangen|abgeschlossen|received|confirmed)\b", re.I)
+SUBJECT_OTHER = re.compile(  # Versandmeldung, Angebot, Erinnerung
+    r"versandt|versendet|verschickt|unterwegs|zugestellt|zustellung|wird geliefert|abhol|\bshipped\b|on its way|angebot|"
+    r"kostenvoranschlag|gutschein|warenkorb|bewert|wie war|zufrieden|nicht|fehlgeschlagen", re.I)
+TOTAL = re.compile(  # Summe mit Betrag direkt dahinter, nicht „Gesamtpreis ab …“
+    r"\b(?:(?:gesamt(?:betrag|summe|preis|kosten)?|(?:zwischen|end|rechnungs)?summe|(?:end|rechnungs|zahl|teil)?betrag|"
+    r"endpreis|(?<!sparst )insgesamt|kosten|amount (?:paid|due|charged)|zu (?:be)?zahlen)\b"
+    r"(?:(?!\bab\b)[^\d€$]){0,40}(?:\d\d? ?%[^\d€$]{0,30})?|total(?: (?:amount|paid|due|price))?\W{0,5})"
+    rf"(?:{_MONEY}|{_CENTS})", re.I)
+PURCHASE = re.compile(
+    r"\b(?:(?<!auf )(?<!oder )rechnung(?! folgt)|honorarnote|vorschreibung|gekauft|kaufpreis|einkauf|(?:kassen|zahlungs)?beleg|"
+    r"(?<!zu ihrer )(?<!zu deiner )bestellung|bestell(?:nummer|nr|übersicht)|buchungs(?:nummer|code)|"
+    r"order (?:number|no|#|confirmation)|mwst|ust(?!-?id|-id)|umsatzsteuer|mehrwertsteuer|vat|bezahlt|zahlungen|kreditkarte)\b", re.I)
+PAID = re.compile(
+    r"transaktionscode|transaction id|\b(?:abgebucht|eingezogen|belastet|charged)\b|\bwir buchen\b.{0,100}\bab\b|"
+    r"\b(?:ihre|deine) zahlung\b.{0,60}\berhalten\b|\b(?:bezahlt (?:mit|per|am)|paid (?:with|on))\b|"
+    r"\bzahlungs(?:art|methode|mittel|weise) ?:|"
+    r"\bdank(?:e|en)? für (?:ihre|deine)n? (?:kauf|einkauf|bestellung|buchung|auftrag|zahlung)\b", re.I)
+PAYABLE = re.compile(
+    r"\bzahlbar (?:binnen|innerhalb|bis|sofort)|\bzahlungsziel\b|payment terms|\bf(?:ä|ae)llig (?:am|bis)\b|"
+    r"\biban\b|\b(?:AT\d{2}(?: ?\d{4}){4}|DE\d{2}(?: ?\d{4}){4} ?\d{2})\b", re.I)
+FORWARD_SUBJECT = re.compile(r"\s*(?:fwd?|wg|wtr|weiterleitung)\s*:", re.I)
+_INVISIBLE = dict.fromkeys(map(ord, "\u00ad\u200b\u200c\u200d\u2060\ufeff"))
 
 
 def _decode(part: Message) -> str:
     data = part.get_payload(decode=True) or b""
-    for cs in (part.get_content_charset(), "utf-8", "latin-1"):
+    declared = part.get_content_charset() or "utf-8"
+    if declared in ("iso-8859-1", "latin-1", "latin1"):
+        declared = "cp1252"  # wie im Browser: gemeint ist fast immer Windows-1252, sonst fehlt das €-Zeichen
+    for cs in (declared, "utf-8", "latin-1"):
         try:
-            return data.decode(cs or "utf-8")
+            return data.decode(cs)
         except (LookupError, UnicodeDecodeError):
             continue
     return data.decode("utf-8", "replace")
@@ -192,7 +230,7 @@ def _relevant(kind: str, parts: list[str]) -> list[str]:
     Weiterleitungs-Kopf, danach die eigentliche Rechnung. Ins PDF kommt nur der Rechnungsteil."""
     parts = [strip_forward(p)[0] for p in parts]
     parts = [p for p in parts if plain_text(kind, p)]
-    hits = [p for p in parts if looks_like_invoice(plain_text(kind, p))]
+    hits = [p for p in parts if _receipt_like(plain_text(kind, p))]
     return hits or parts
 
 
@@ -211,20 +249,50 @@ def plain_text(kind: str, content: str) -> str:
         content = _drop_blocks(content, ("script", "style", "head"))
         content = re.sub(r"<[^<>]+>", " ", content)
         content = html.unescape(content)
-    return " ".join(content.split())
+    content = " ".join(content.translate(_INVISIBLE).split())
+    return re.sub(r"(?<=\d) (?=[.,]\d{2}(?!\d))", "", content[:MAX_TEXT])  # „1.249 ,00 €“ aus getrennten <span>
+
+
+def html_parts(msg: Message) -> list[str]:
+    return _texts(msg)["html"]
 
 
 def detect_text(msg: Message) -> str:
     """Text aller Textteile (HTML und reiner Text) für die Rechnungserkennung."""
     found = _texts(msg)
-    return " ".join([plain_text("html", c) for c in found["html"]] + [plain_text("text", c) for c in found["text"]])
+    return " ".join([plain_text("html", c) for c in found["html"]] + [plain_text("text", c) for c in found["text"]])[:MAX_TEXT]
 
 
-def looks_like_invoice(text: str) -> bool:
-    """Betrag mit Währung plus Rechnungswort, oder eindeutiges Rechnungsmerkmal plus Betrag ohne Währung."""
-    if AMOUNT.search(text) and INVOICE_WORDS.search(text):
+def _receipt_like(text: str) -> bool:
+    """Lockere Regel: Betrag plus ein Wort, das zu Belegen passt, oder Rechnungsmerkmal plus Betrag ohne Währung."""
+    if MONEY.search(text) and RECEIPT_WORDS.search(text):
         return True
     return bool(STRONG_INVOICE.search(text) and DECIMAL.search(text))
+
+
+def is_forwarded(text: str, subj: str) -> bool:
+    return bool(FORWARD_SUBJECT.match(subj) or FORWARD_MARK.search(text))
+
+
+def looks_like_invoice(text: str, subj: str = "") -> bool:
+    """Ist der Mailtext selbst eine Rechnung, Quittung, Bestell- oder Zahlungsbestätigung?
+
+    Von Hand Weitergeleitetes ist fast immer ein Beleg: lockere Regel. Direkt eingegangene Mails brauchen einen
+    Betrag und ein eindeutiges Merkmal: Rechnungsnummer, Beleg oder Bestätigung im Betreff, Summe samt Kaufhinweis,
+    Zahlung oder Zahlungsaufforderung (kein Spendenaufruf)."""
+    subj = " ".join(subj.split())  # lange Betreffzeilen sind umbrochen
+    if is_forwarded(text, subj):
+        return _receipt_like(text)
+    if INVOICE_NUMBER.search(text) and (MONEY.search(text) or DECIMAL.search(text)):
+        return True
+    if SUBJECT_INVOICE.search(subj) and MONEY.search(text):
+        return True
+    if SUBJECT_OTHER.search(subj):
+        return False
+    if TOTAL.search(text) and PURCHASE.search(text):
+        return True
+    return bool(MONEY.search(text) and (SUBJECT_CONFIRMED.search(subj) or PAID.search(text)
+                                        or (PAYABLE.search(text) and not re.search("spende", text, re.I))))
 
 
 def _inline_parts(msg: Message) -> dict[str, tuple[bytes, str]]:
@@ -334,6 +402,34 @@ def _right_edge(box) -> float:
     return edge
 
 
+LONG_RUN = re.compile(r"(\S{61,})")  # Zeichenfolge ohne Leerraum, länger als jedes Wort: Adresse, Trennlinie
+
+
+def _wrap_long_runs(root) -> None:
+    """Lange sichtbare Adressen dürfen überall umbrechen, sonst wird die Seite bis zu 2,5-mal so breit und die
+    Schrift unleserlich klein. Normale Wörter bleiben auch in schmalen Tabellenspalten ganz."""
+    from xml.etree.ElementTree import Element
+
+    def split(text: str | None) -> tuple[str, list]:
+        before, *rest = LONG_RUN.split(text or "")
+        new = []
+        for run, after in zip(rest[::2], rest[1::2]):
+            new.append(Element("slipsnap-long", style="overflow-wrap: anywhere; white-space: normal"))
+            new[-1].text, new[-1].tail = run, after
+        return before, new
+
+    for el in list(root.iter()):
+        # nicht in Kommentaren, eingebettetem SVG und unsichtbarem Inhalt
+        if not isinstance(el.tag, str) or "}" in el.tag or el.tag in ("style", "script", "title", "textarea"):
+            continue
+        children = list(el)
+        for i in range(len(children) - 1, -1, -1):  # von hinten, damit die Positionen stimmen
+            children[i].tail, new = split(children[i].tail)
+            el[i + 1:i + 1] = new
+        el.text, new = split(el.text)
+        el[0:0] = new
+
+
 def _render(job: dict) -> bytes:
     """Läuft im Umwandlungsprozess: lädt nichts aus dem Netz oder vom Dateisystem."""
     from PIL import Image
@@ -359,8 +455,9 @@ def _render(job: dict) -> bytes:
 
     def render(extra: str = ""):
         sheets = [CSS(string=HEAD_CSS)] + ([CSS(string=extra)] if extra else [])
-        return HTML(string=job["html"], url_fetcher=MailOnly(), base_url="about:blank").render(
-            stylesheets=sheets, presentational_hints=True)
+        doc = HTML(string=job["html"], url_fetcher=MailOnly(), base_url="about:blank")
+        _wrap_long_runs(doc.etree_element)
+        return doc.render(stylesheets=sheets, presentational_hints=True)
 
     rendered = render()
     # Mails mit fester Breite (z. B. Tabellen mit 700 px) ragen über A4 hinaus und würden rechts abgeschnitten:

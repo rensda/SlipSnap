@@ -6,7 +6,7 @@ import pytest
 from PIL import Image
 
 from app import mail_pdf
-from app.mail_import import MailImporter, attachments
+from app.mail_import import MailImporter, attachment_lost, attachments
 
 from conftest import jpeg_bytes
 
@@ -548,6 +548,70 @@ def test_invoice_detection_without_currency_sign():
     assert not looks_like_invoice("Ihr Paket kommt am 17.09.2026, Sendungsnummer 123456")
 
 
+
+FOOTER = (" Haben Sie Fragen zu Ihrer Bestellung? Muster Handels GmbH, Auerstrasse 3, 4020 Linz, UID-Nr. ATU99999999, "
+          "USt-IdNr. DE999999999. AGB Datenschutz Impressum Newsletter abbestellen")
+
+
+@pytest.mark.parametrize("subject,text", [
+    ("Rechnung Heckenschnitt", "Heckenschnitt inkl. Entsorgung € 480,-- zahlbar binnen 14 Tagen"),
+    ("Dein Online-Skiticket", "Bestellnummer 55102 Tageskarte € 69 Tageskarte Kind € 29 Gesamt € 98"),
+    ("Auftragsbestätigung 5500123", "Esstisch Eiche 1.249 ,00 €"),
+    ("Your receipt from Example Tool", "Receipt number 2245-9917 Total $24.00"),
+    ("Honorarnote 2026/311", "für die Mundhygiene vom 1.12.2026 erlaube ich mir € 95,-- zu verrechnen."),
+    ("Mitgliedsbeitrag 2027", "Der Beitrag macht 45 Euro aus. Bitte überweisen auf AT12 3456 7890 1234 5678."),
+    ("Betriebskosten Jänner", "Die Vorschreibung lautet: Miete 720,00 Betriebskosten 184,10 Summe 904,10 EUR"),
+    # Zahlungsbestätigungen ohne Rechnungsnummer
+    ("Beleg für Ihre Zahlung an Musterladen", "Sie haben 34,00 € EUR an Musterladen gezahlt."),
+    ("Ihre Zahlung an Musterladen", "Sie haben 112,40 € EUR gesendet. Transaktionscode 1XY98765ZW"),
+    ("Danke! Ihre Buchung in Linz ist bestätigt", "Bestätigungsnummer: 3311.202.119 Preis € 212,40 Ortstaxe 21,00 €"),
+    ("Deine Mitgliedschaft", "Dein Monatsbeitrag von 29,90 € wurde am 01.12.2026 abgebucht."),
+    ("Dezember", "Wir buchen am 05.12. den Teilbetrag von 89,00 EUR für Strom von Ihrem Konto ab."),
+    # Versandmeldung mit Rechnungsnummer: ist die Rechnung
+    ("Ihre Sendung ist unterwegs", "Rechnungsnummer 2026-778812 Roman 14,40 € Gesamtbetrag 14,40 €"),
+])
+def test_direct_mail_with_invoice_is_recognised(subject, text):
+    for footer in ("", FOOTER):
+        assert mail_pdf.looks_like_invoice(mail_pdf.plain_text("text", text + footer), subject)
+
+
+@pytest.mark.parametrize("subject,text", [
+    ("Ab Montag: Winterzauber", "Lust auf Winter? Raclette-Grill statt 39,99 € 29,99 € Alle Preise inkl. MwSt."),
+    ("Nur heute: -20 % auf alles", "Pullover 63,96 € Kostenloser Versand ab 50,00 € Bestellwert. Kauf auf Rechnung."),
+    ("Raus im August", "Lissabon ab 49,99 € Gesamtpreis pro Person ab 89 € inkl. Steuern"),
+    ("Dein Warenkorb wartet", "Kaffeemaschine 129,00 €. Jetzt Bestellung abschließen!"),
+    ("Dein Paket wurde versandt!", "Bestellnr. 302-1234567 Gesamtbetrag: 54,99 € Zustellung morgen"),
+    ("Wie war Ihr Einkauf?", "Sie haben Wanderschuhe um 119,95 € gekauft. Sagen Sie uns Ihre Meinung."),
+    ("Kostenvoranschlag Bad", "Material 1.200,00 € Arbeit 1.800,00 € Summe netto 3.000,00 € zzgl. 20 % MwSt."),
+    ("Ihre Zahlung konnte nicht verarbeitet werden", "Bitte Zahlungsmethode ändern, damit wir 12,99 € abbuchen können."),
+    ("Wir passen unsere Preise an", "ab 15. Jänner kostet dein Abo 14,99 € statt 12,99 €. Eine Rechnung folgt."),
+    ("Helfen Sie mit", "Schon 20 Euro helfen. Bitte überweisen Sie auf IBAN AT12 3456 7890 1234 5678. Ihre Spende zählt."),
+    ("What's new", "In order to help you we rebuilt search. Plans start at €9.99 per month. Total control."),
+    ("Ihre Rechnung ist online", "Bitte melden Sie sich im Kundenportal an."),
+])
+def test_direct_mail_without_invoice_is_refused(subject, text):
+    for footer in ("", FOOTER):
+        assert not mail_pdf.looks_like_invoice(text + footer, subject)
+
+
+@pytest.mark.parametrize("text", [
+    "Ticket Wien Gesamtpreis € 58,90", "Rechnung für Reparatur € 204,-- zahlbar 14 Tage", "Betrag: 14,99 € Visa",
+    "Der Beitrag macht 45 Euro aus", "Dauer 1:32 h Kosten: 3,60 EUR", "Sie haben 15,00 € EUR an Musterladen gezahlt",
+])
+def test_forwarded_receipt_needs_only_amount_and_word(text):
+    assert mail_pdf.looks_like_invoice(text, "Fwd: Wien") and mail_pdf.looks_like_invoice(text, "WG: Wien")
+    assert mail_pdf.looks_like_invoice("Anfang der weitergeleiteten Nachricht: Von: Shop " + text, "Beleg")
+    assert not mail_pdf.looks_like_invoice("Sendungsnummer 123456, Zustellung am 17.09.2026", "Fwd: Ihr Paket")
+
+
+def test_euro_sign_in_mislabelled_charset():
+    """Als ISO-8859-1 bezeichnet, aber Windows-1252 gesendet: das €-Zeichen bleibt erhalten, auch im PDF."""
+    import email
+    raw = ("From: a@shop.example\nSubject: Ihre Bestellung\nContent-Type: text/plain; charset=iso-8859-1\n"
+           "Content-Transfer-Encoding: 8bit\n\nGrüner Tee 59,30 €, Summe 59,30 €").encode("cp1252")
+    assert mail_pdf.body(email.message_from_bytes(raw)) == ("text", "Grüner Tee 59,30 €, Summe 59,30 €")
+
+
 FWD_HEAD_HTML = ('<div>Anfang der weitergeleiteten Nachricht:</div><br><blockquote type="cite">'
                  '<div><span><b>Von: </b></span><span>WerksRaeder24 &lt;<a href="mailto:info@shop.example">'
                  'info@shop.example</a>&gt;</span></div>'
@@ -773,6 +837,13 @@ def test_iphone_forward_single_html_and_wide_table():
     "Begin forwarded message:\nVon: " + "<br" * 30_000,
     "1" + ",000" * 25_000 + ",00",
     "rechnung" + " " * 100_000,
+    "€" + "1" * 100_000,
+    "summe a " * 15_000,
+    "Gesamtbetrag ab " * 8_000,
+    "wir buchen " * 10_000,
+    "Ihre Zahlung an " * 8_000,
+    "AT12 1234 " * 10_000,
+    "anbei Rechnung " * 8_000,
 ])
 def test_mail_text_analysis_is_linear(content):
     """Präparierte Mailtexte dürfen die Auswertung (läuft im Serverprozess) nicht lahmlegen."""
@@ -783,6 +854,327 @@ def test_mail_text_analysis_is_linear(content):
         m.set_content(content, subtype=subtype)
         t = time.monotonic()
         mail_pdf.body(m)
-        mail_pdf.looks_like_invoice(mail_pdf.detect_text(m))
+        mail_pdf.looks_like_invoice(mail_pdf.detect_text(m), " ".join(content.split()))
         mail_pdf.forwarded_headers(m)
+        attachment_lost(m)
         assert time.monotonic() - t < 2
+
+
+class SocketLikeImap(FolderImap):
+    """Wie ein echter Server: eine nicht (mehr) vorhandene UID wird mit OK ohne Inhalt beantwortet."""
+
+    def uid(self, cmd, *args):
+        if cmd == "FETCH" and args[0] not in self.folders[self.current]:
+            return "OK", [None]
+        return super().uid(cmd, *args)
+
+    def response(self, code):
+        return code, [b"42"]
+
+
+def mailbox(app, admin, folders, **cfg):
+    fake = SocketLikeImap(folders)
+    ctx = app.state.ctx
+    ctx.mail = MailImporter(ctx, connect_fn=lambda _: fake)
+    me = next(u["id"] for u in admin.client.get("/api/users").json()["users"])
+    ctx.mail.save(owner_id=me, host="imap.example.com", username="x", password="y", enabled=True, **cfg)
+    return fake, ctx.mail
+
+
+def test_known_attachment_does_not_block_new_invoice(app, admin):
+    """Jeden Monat dasselbe Infoblatt: die neue Rechnung wird übernommen, das Infoblatt nur einmal gespeichert."""
+    info = (pdf_bytes("gray"), "application", "pdf", "Kundeninfo.pdf", False)
+    month = lambda n, color: message(f"Rechnung {n}", parts=[(pdf_bytes(color), "application", "pdf", f"Rechnung_{n}.pdf", False), info])
+    fake, mail = mailbox(app, admin, {"INBOX": {b"1": month(1, "red"), b"2": month(2, "green"), b"3": month(3, "blue")}})
+    r = mail.run()
+    assert (r["imported"], r["skipped"]) == (3, 0), r
+    docs = {d["meta"]["notes"].splitlines()[0][-1]: admin.client.get(f"/api/docs/{d['id']}").json()["meta"]
+            for d in admin.client.get("/api/docs").json()["documents"]}
+    assert docs["1"]["original_names"] == ["Rechnung_1.pdf", "Kundeninfo.pdf"]
+    assert docs["3"]["original_names"] == ["Rechnung_3.pdf"]
+    assert "Nicht übernommen: Kundeninfo.pdf (schon gespeichert)" in docs["3"]["notes"]
+    # Ganz bekannte Mails bleiben abgelehnt
+    fake.folders["INBOX"].update({b"4": fake.folders["INBOX"][b"2"], b"5": message("Info", parts=[info])})
+    r = mail.run()
+    assert (r["imported"], r["skipped"]) == (0, 2), r
+    assert all(e["reason"].startswith("Diese Datei ist schon gespeichert: ") for e in mail.config()["skipped_log"])
+
+
+def photo(width=1200, height=1600, fmt="JPEG"):
+    buf = io.BytesIO()
+    Image.effect_noise((width, height), 60).convert("RGB").save(buf, fmt)
+    return buf.getvalue()
+
+
+def photo_mail(data, name="image0.jpeg", mime="image/jpeg", subject="Bon", html=None, headers=()):
+    """Aufbau der iPhone-Mail-App: Text, eingebettetes Foto, Text."""
+    from email import encoders
+    from email.mime.base import MIMEBase
+    from email.mime.multipart import MIMEMultipart
+    from email.mime.text import MIMEText
+    m = MIMEMultipart("mixed")
+    m["From"], m["Subject"] = "Anna <anna@example.com>", subject
+    for k, v in headers:
+        m[k] = v
+    m.attach(MIMEText(html, "html") if html else MIMEText("\n\n", "plain"))
+    part = MIMEBase(*mime.split("/"), name=name)
+    part.set_payload(data)
+    encoders.encode_base64(part)
+    part.add_header("Content-Disposition", "inline", filename=name)
+    part.add_header("Content-ID", "<bild1>")
+    m.attach(part)
+    m.attach(MIMEText("\n\nVon meinem iPhone gesendet", "plain"))
+    return m.as_bytes()
+
+
+def heic_photo():
+    from pathlib import Path
+    data = (Path(__file__).parent / "fixtures" / "sample.heic").read_bytes()
+    return data + (40_000).to_bytes(4, "big") + b"free" + b"\0" * 39_992  # auf Fotogröße aufgefüllt
+
+
+def test_photo_from_iphone_mail_is_accepted():
+    """Die iPhone-Mail-App bettet Fotos ein („inline“) statt sie anzuhängen."""
+    import email
+
+    from app.mail_import import inline_photos
+    names = lambda raw: [n for _, _, n in inline_photos(email.message_from_bytes(raw))]
+    assert names(photo_mail(photo())) == ["image0.jpeg"]
+    assert names(photo_mail(photo(480, 640))) == ["image0.jpeg"]
+    assert names(photo_mail(heic_photo(), "IMG_0001.heic", "image/heic")) == ["IMG_0001.heic"]
+    assert names(photo_mail(photo(), html='<html><body dir="auto"><div>Bon<img src="cid:bild1"></div></body></html>')) == ["image0.jpeg"]
+    # Logo, Banner, zu kleines Bild, Newsletter, Shopmail und Firmensignatur
+    assert names(photo_mail(photo(800, 500, "PNG"), "logo.png", "image/png")) == []
+    assert names(photo_mail(photo(1200, 300))) == [] == names(photo_mail(photo(240, 320)))
+    assert names(photo_mail(photo(), headers=[("List-Unsubscribe", "<https://shop.example/x>")])) == []
+    assert names(photo_mail(photo(), headers=[("Precedence", "bulk")])) == []
+    assert names(photo_mail(photo(), html='<table><tr><td><img src="cid:bild1"></td></tr></table>')) == []
+    assert names(photo_mail(photo(), html='<p class="MsoNormal">Termin passt.</p><img src="cid:bild1">')) == []
+
+
+def test_inline_photo_only_without_other_content(app, admin):
+    invoice = photo_mail(photo(1300), html="<p>Rechnung Nr. 4711, Gesamtbetrag 12,00 €</p>", subject="Rechnung")
+    _, mail = mailbox(app, admin, {
+        "INBOX": {b"1": photo_mail(photo()), b"2": invoice}, "Junk": {b"1": photo_mail(photo(1250), subject="Spam-Foto")},
+    }, include_junk=True)
+    r = mail.run()
+    assert (r["imported"], r["skipped"]) == (2, 1), (r, mail.config()["skipped_log"])
+    names = sorted(admin.client.get(f"/api/docs/{d['id']}").json()["meta"]["original_names"]
+                   for d in admin.client.get("/api/docs").json()["documents"])
+    assert names == [["Rechnung.pdf", "image0.jpeg"], ["image0.jpeg"]]  # Rechnung im Mailtext: das Foto kommt dazu
+    assert mail.config()["skipped_log"][0]["subject"] == "Spam-Foto"
+
+
+def iphone_forward(subject, text, between=()):
+    """Weiterleitung aus der iPhone-Mail-App: Kopf und Text, Anhänge, leerer HTML-Teil."""
+    from email.mime.multipart import MIMEMultipart
+    from email.mime.text import MIMEText
+    m = MIMEMultipart("alternative")
+    m["From"], m["Subject"] = "Anna <anna@example.com>", "Fwd: " + subject
+    head = f"Anfang der weitergeleiteten Nachricht:\n\nVon: Shop <a@shop.example>\nBetreff: {subject}\n\n"
+    m.attach(MIMEText(head + text, "plain"))
+    mixed = MIMEMultipart("mixed")
+    mixed.attach(MIMEText((head + text).replace("\n", "<br>"), "html"))
+    for part in between:
+        mixed.attach(part)
+    mixed.attach(MIMEText("<html><body><br></body></html>", "html"))
+    m.attach(mixed)
+    return m.as_bytes()
+
+
+def test_lost_attachment_gets_its_own_reason(app, admin):
+    from email.mime.application import MIMEApplication
+
+    def file(name, subtype):
+        part = MIMEApplication(b"PK" + b"x" * 4000, subtype)
+        part.add_header("Content-Disposition", "attachment", filename=name)
+        return part
+    plain = lambda subject, text: html_mail(subject, f"<div>---------- Forwarded message ---------<br>Von: Shop<br><br>{text}</div>")
+    lost = "Der Anhang fehlt: beim Weiterleiten wurde das PDF nicht mitgeschickt"
+    other = "Kein PDF- oder Bild-Anhang, Mailtext sieht nicht nach Rechnung aus"
+    mails = [
+        (iphone_forward("Ihre Rechnung 4711", "Vielen Dank für Ihren Auftrag."), lost),
+        (iphone_forward("Dezember", "Anbei erhalten Sie Ihre Rechnung."), lost),
+        (plain("Fwd: Dezember", "Ihre Rechnung finden Sie im Anhang."), lost),
+        # Anhang ist da, nur in einem anderen Format
+        (iphone_forward("Ihre Rechnung 1", "Anbei die Rechnung.", [file("Rechnung.zip", "zip")]), other),
+        (iphone_forward("Honorarnote", "Anbei die Honorarnote.", [file("Honorarnote.docx", "msword")]), other),
+        # kein Hinweis auf eine Rechnung
+        (iphone_forward("Ihr Paket", "Ihr Paket kommt morgen."), other),
+        (plain("Fwd: Info", "Die neuen Bestimmungen finden Sie im Anhang unserer Website."), other),
+        (plain("Fwd: Paket", "Ihr Paket kommt morgen."), other),
+        # Rechnung nur im Portal, nicht weitergeleitet
+        (plain("Fwd: Rechnung online", "Ihre Rechnung steht im Kundenportal bereit."), other),
+        (message("Ihre Rechnung", parts=()), other),
+    ]
+    _, mail = mailbox(app, admin, {"INBOX": {str(i).encode(): raw for i, (raw, _) in enumerate(mails, start=1)}})
+    assert mail.run()["skipped"] == len(mails)
+    reasons = {e["uid"]: e["reason"] for e in mail.config()["skipped_log"]}
+    for i, (_, reason) in enumerate(mails, start=1):
+        assert reasons[i].startswith(reason), i
+    assert "nochmals weiterleiten" in reasons[1]
+
+
+def test_deleted_mails_leave_retry_list(app, admin):
+    """Viele vorgemerkte, dann gelöschte Mails halten neue Rechnungen nicht auf; die Liste nennt den Grund."""
+    fake, mail = mailbox(app, admin, {"INBOX": {str(i).encode(): message(f"Info {i}") for i in range(1, 121)}})
+    mail.run()
+    assert len(mail.config()["uid_state"]["INBOX"]["retry"]) == 70
+    fake.folders["INBOX"] = {b"121": message("Rechnung", parts=[(pdf_bytes(), "application", "pdf", "r.pdf", False)])}
+    assert mail.run()["imported"] == 1
+    assert mail.config()["uid_state"]["INBOX"] == {"validity": "42", "last": 121, "retry": []}
+    gone = [e for e in mail.config()["skipped_log"] if "nicht mehr im Postfach" in e["reason"]]
+    assert len(gone) == 1  # ein Eintrag, nicht 70
+    assert mail.run() == {"ok": True, "imported": 0, "skipped": 0, "error": None}
+
+
+def test_repeated_attempt_replaces_its_entry(app, admin):
+    """Gescheiterter Versuch, dann gelöscht bzw. übernommen: der alte Eintrag bleibt nicht daneben stehen."""
+    from datetime import datetime, timedelta
+
+    from app import virusscan
+    raw = lambda color: message("Rechnung " + color, parts=[(pdf_bytes(color), "application", "pdf", "r.pdf", False)])
+    fake, mail = mailbox(app, admin, {"INBOX": {b"1": raw("red"), b"2": raw("green")}})
+
+    class Scanner:
+        down = True
+        def on(self, source):
+            return True
+        def blocker(self):
+            return None
+        def check(self, files, source="app"):
+            if self.down:
+                raise virusscan.Unavailable("Virenscan nicht erreichbar (clamav:3310)")
+    app.state.ctx.virus = Scanner()
+    assert mail.run()["skipped"] == 2
+    earlier = (datetime.now() - timedelta(days=2)).isoformat(timespec="seconds")
+    mail.update_account("1", skipped_log=[{**e, "at": earlier} for e in mail.config()["skipped_log"]])
+    mail.run()  # noch immer nicht erreichbar: derselbe Eintrag, kein neuer Zeitpunkt
+    assert [e["at"] for e in mail.config()["skipped_log"]] == [earlier] * 2
+    Scanner.down = False
+    del fake.folders["INBOX"][b"1"]
+    assert mail.run()["imported"] == 1
+    log = mail.config()["skipped_log"]
+    assert [(e["subject"], e["from"], e["reason"]) for e in log] == \
+        [("Rechnung red", "rechnung@shop.example", "E-Mail nicht mehr im Postfach (gelöscht oder verschoben)")]
+    assert mail.config()["uid_state"]["INBOX"]["retry"] == []
+    # „Neu einlesen“ meldet das ebenso und behält den Eintrag
+    r = mail.retry("1", 0)
+    assert r["ok"] is False and r["error"] == "E-Mail nicht mehr im Postfach gefunden"
+    assert mail.config()["skipped_log"] == log
+    assert mail.warnings()[0]["title"] == "E-Mail nicht übernommen"  # kein Fehler des Postfachs
+
+
+def test_folder_names_with_umlauts(app, admin):
+    from app.mail_import import _quote
+    assert _quote("Rechnungen für uns") == '"Rechnungen f&APw-r uns"'
+    assert _quote("Käufe & Belege") == '"K&AOQ-ufe &- Belege"'
+    assert _quote("Strom & Gas") == '"Strom &- Gas"'
+    assert _quote("Unerw&APw-nscht") == '"Unerw&APw-nscht"'  # Name aus LIST: schon kodiert
+    raw = lambda color: message(color, parts=[(pdf_bytes(color), "application", "pdf", "r.pdf", False)])
+    fake, mail = mailbox(app, admin, {"INBOX": {}, "Belege f&APw-r uns": {b"1": raw("red")}, "Archiv": {b"1": raw("green")}},
+                         folder="INBOX, Belege für uns, Archiv")
+    assert mail.run() == {"ok": True, "imported": 2, "skipped": 0, "error": None}
+
+
+def test_junk_folder_with_umlaut_typed_by_hand_stays_junk(app, admin):
+    class JunkImap(SocketLikeImap):
+        def list(self):
+            return "OK", [b'(\\Junk) "/" "Unerw&APw-nscht"']
+    fake, mail = mailbox(app, admin, {}, folder="INBOX, Unerwünscht", include_junk=True)
+    fake = JunkImap({"INBOX": {}, "Unerw&APw-nscht": {b"1": message("X", parts=[(pdf_bytes(), "application", "pdf", "r.pdf", False)])}})
+    mail._connect = lambda _: fake
+    r = mail.run()
+    assert (r["imported"], r["skipped"]) == (0, 1), r
+    assert mail.config()["skipped_log"][0]["reason"].startswith("Spam-Ordner: ")
+
+
+def test_warnings_for_refused_invoice_mails(app, admin):
+    """Hinweis nur, wenn wahrscheinlich eine Rechnung fehlt; die id ändert sich nur bei etwas Neuem."""
+    known = (pdf_bytes(), "application", "pdf", "r.pdf", False)
+    fake, mail = mailbox(app, admin, {"INBOX": {b"1": message("Newsletter")}, "Junk": {}}, include_junk=True)
+    assert mail.warnings() == []
+    mail.run()
+    fake.folders["INBOX"][b"2"] = message("Rechnung 1", parts=[known])
+    fake.folders["INBOX"][b"3"] = message("Fwd: Rechnung 1", parts=[known])  # schon gespeichert
+    fake.folders["Junk"][b"1"] = message("Rechnung überfällig")
+    mail.run()
+    assert len(mail.config()["skipped_log"]) == 3 and mail.warnings() == []
+    fake.folders["INBOX"][b"4"] = message("Fwd: Hallo <b>")
+    mail.run()
+    (w,) = mail.warnings()
+    entry = mail.config()["skipped_log"][0]
+    assert w == {"id": f"mail-refused-1-{entry['at']}", "title": "E-Mail nicht übernommen",
+                 "text": f"Fwd: Hallo <b>: {entry['reason']}", "href": "#/email-import/1", "once": True}
+    # „Neu einlesen“ ohne Erfolg ist nichts Neues, eine weitere Mail schon
+    old = "2099-01-01T10:00:00"
+    mail.update_account("1", skipped_log=[{**entry, "at": old}])
+    assert mail.retry("1", 0)["skipped"] == 1
+    assert [x["id"] for x in mail.warnings()] == [f"mail-refused-1-{old}"]
+    mail.update_account("1", skipped_log=[{**entry, "at": "2020-01-01T10:00:00"}])
+    assert mail.warnings() == []  # alte Einträge melden sich nicht mehr
+    fake.folders["INBOX"][b"5"] = message("Ihre Honorarnote")
+    mail.run()
+    assert mail.warnings()[0]["text"].startswith("Ihre Honorarnote: ")
+    fake.folders["INBOX"][b"6"] = message("Fwd: Quittung")
+    mail.run()
+    day = mail.config()["skipped_log"][0]["at"][:10]
+    mail.update_account("1", skipped_log=[{**e, "at": f"{day}T{e['at'][11:]}"} for e in mail.config()["skipped_log"][:2]]
+                        + [{**entry, "at": "2026-01-01T10:00:00"}])
+    assert mail.warnings()[0]["title"] == "2 E-Mails nicht übernommen"  # an diesem Tag
+    mail.update_account("1", enabled=False)
+    assert mail.warnings() == []
+
+
+def test_warnings_for_failing_mailbox(app, admin):
+    import imaplib
+    fake, mail = mailbox(app, admin, {"INBOX": {}}, name="Belege")
+    error = [imaplib.IMAP4.error(b"Authentication failed")]  # imaplib reicht die Antwort als Bytes weiter
+
+    def connect(_):
+        if error:
+            raise error[0]
+        return fake
+    mail._connect = connect
+    mail.run()
+    # Falsches Passwort: sofort, bis der Abruf wieder klappt
+    assert mail.warnings() == [{"id": "mail-error-1", "title": "E-Mail-Import klappt nicht", "href": "#/email-import/1",
+                                "text": "Belege: Anmeldung oder Abruf fehlgeschlagen: Authentication failed"}]
+    error.clear()
+    mail.run()
+    assert mail.warnings() == []
+    # Kurzer Ausfall des Servers: erst nach einer Stunde
+    error.append(OSError("Zeitüberschreitung"))
+    mail.run()
+    assert mail.warnings() == []
+    since = mail.config()["failing_since"]
+    mail.run()
+    assert mail.config()["failing_since"] == since
+    mail.update_account("1", failing_since="2026-01-01T00:00:00")
+    assert mail.warnings()[0]["text"] == "Belege: Server nicht erreichbar: Zeitüberschreitung"
+    error.clear()
+    mail.run()
+    assert mail.config()["failing_since"] is None and mail.warnings() == []
+
+
+def test_long_address_does_not_shrink_the_pdf():
+    import email
+
+    from pypdf import PdfReader
+
+    from app.mail_import import _text
+    link = "https://t.shop.example/c/" + "aZ3xK9qLmP" * 25
+    text_mail = EmailMessage()
+    text_mail["From"], text_mail["Subject"] = "a@shop.example", "Bestellung"
+    text_mail.set_content(f"Summe 49,90 EUR\nBestellung verfolgen: {link}\nDanke")
+    table = lambda cell: html_mail("Bestellung", '<table width="600" border="1"><tr><td>Kundenservice</td><td><a href="x">Rechnungsübersicht</a></td>'
+                                   f'<td>{cell} Bitte bewahren Sie diese Rechnung für Ihre Unterlagen auf, Garantie nur mit Rechnung.</td><td>49,90 €</td></tr></table>')
+    for raw in (text_mail.as_bytes(), table(f"<a href='{link}'>{link}</a>"), table(link), table(f"<b>{link}</b>"),
+                table(f"<span style='white-space:nowrap'>{link}</span>"), table("Danke")):
+        msg = email.message_from_bytes(raw)
+        page = PdfReader(io.BytesIO(mail_pdf.to_pdf(msg, *mail_pdf.body(msg), _text))).pages[0]
+        assert float(page.mediabox.width) == pytest.approx(595.3, abs=1)  # A4, nicht verkleinert
+        words = page.extract_text().split()
+        assert "49,90" in words
+        if b"<table" in raw:  # kurze Wörter in schmalen Spalten bleiben ganz
+            assert {"Kundenservice", "Rechnungsübersicht", "Unterlagen"} <= set(words), words

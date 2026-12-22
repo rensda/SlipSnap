@@ -6,13 +6,15 @@ Einstellungen gewählten Benutzers. Der Besitzer kann sie danach auf „nur für
 """
 from __future__ import annotations
 
+import base64
 import email
 import imaplib
+import io
 import logging
 import re
 import ssl
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from email.header import decode_header, make_header
 from email.message import Message
 from email.utils import parseaddr
@@ -34,6 +36,8 @@ PDF_ALIASES = {"application/x-pdf", "application/acrobat", "application/vnd.pdf"
                "application/octet-stream", "binary/octet-stream", "application/download",
                "application/force-download", "application/x-download", "application/unknown"}
 INTERVALS = (5, 15, 30, 60)
+GONE = "E-Mail nicht mehr im Postfach (gelöscht oder verschoben)"
+KNOWN = "Diese Datei ist schon gespeichert"  # Anfang der Meldung aus routes_docs.find_same_file
 
 
 def _text(value: str | None) -> str:
@@ -91,6 +95,68 @@ def attachments(msg: Message) -> list[tuple[bytes, str, str]]:
     return out
 
 
+MIN_PHOTO_SIDE = 480  # kürzere Seite in Pixeln (iPhone-Größe „Mittel“); Logos und Banner sind schmäler
+BULK_HEADERS = ("List-Unsubscribe", "List-Id", "Auto-Submitted")
+# Gestaltete Mail oder Firmensignatur (Outlook, Gmail, Thunderbird): eingebettete Bilder gehören dort zum Layout
+DESIGNED = re.compile(r"<table|class=[\"']?(?:msonormal|gmail_signature|moz-signature)", re.I)
+
+
+def _is_photo(data: bytes) -> bool:
+    """HEIC (kommt nur aus der Kamera) oder ein Bild in Fotogröße; liest nur die Kopfdaten, ohne zu dekodieren."""
+    from PIL import Image
+
+    from .storage import is_heif
+    if len(data) < MIN_IMAGE:
+        return False
+    if is_heif(data):
+        return True
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            return min(im.size) >= MIN_PHOTO_SIDE
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def inline_photos(msg: Message) -> list[tuple[bytes, str, str]]:
+    """Fotos, die die iPhone-Mail-App in den Text einbettet („inline“) statt sie anzuhängen.
+
+    Nur JPEG/HEIC in Fotogröße aus schlichten, persönlichen Mails, keine Newsletter, Shopmails und Signaturen."""
+    if any(msg.get(h) for h in BULK_HEADERS) or (msg.get("Precedence") or "").strip().lower() in ("bulk", "list", "junk") \
+            or any(DESIGNED.search(p) for p in mail_pdf.html_parts(msg)):
+        return []
+    out = []
+    for part in msg.walk():
+        mime = (part.get_content_type() or "").lower()
+        if part.is_multipart() or mime not in ("image/jpeg", "image/heic", "image/heif"):
+            continue
+        data = part.get_payload(decode=True) or b""
+        if _is_photo(data):
+            out.append((data, mime, _text(part.get_filename()) or "foto"))
+    return out
+
+
+_BILL = r"(?:rechnung|honorarnote|vorschreibung|quittung|beleg|invoice|receipt)"
+_ENCLOSED = r"\b(?:anbei|beiliegend|im anhang|angehängt|als pdf|als anhang|attached|attachment)\b"
+ENCLOSED_BILL = re.compile(rf"{_ENCLOSED}.{{0,80}}{_BILL}|{_BILL}.{{0,80}}{_ENCLOSED}", re.I)
+
+
+def attachment_lost(msg: Message) -> bool:
+    """Weitergeleitete Rechnungsmail, bei der das PDF beim Weiterleiten verloren ging?
+
+    Nur wenn die Mail ausschließlich aus Text besteht und eine beigelegte Rechnung ankündigt oder eine Lücke hat:
+    Apple Mail setzt vor und nach jedem Anhang einen HTML-Teil, zwei direkt hintereinander heißen, dass dazwischen
+    etwas fehlt."""
+    parts = [p for p in msg.walk() if not p.is_multipart()]
+    kinds = [(p.get_content_type() or "").lower() for p in parts]
+    if any(k not in ("text/plain", "text/html") for k in kinds) or any(p.get_filename() for p in parts):
+        return False
+    text, subject = mail_pdf.detect_text(msg), _text(msg.get("Subject"))
+    if not mail_pdf.is_forwarded(text, subject):
+        return False
+    gap = any(a == b == "text/html" for a, b in zip(kinds, kinds[1:]))
+    return bool(ENCLOSED_BILL.search(text) or (gap and re.search(_BILL, subject, re.I)))
+
+
 # Beilagen, die mit Rechnungen mitgeschickt werden (AGB, Widerrufsbelehrung, Datenschutz …).
 # Erkannt am Dateinamen oder an der Überschrift auf Seite 1 eines PDFs.
 INVOICE_NAME = re.compile(r"rechnung|invoice|beleg|quittung|receipt|gutschrift|bestell|order|faktura|lieferschein", re.I)
@@ -112,8 +178,6 @@ EXTRA_LABELS = (("agb", "AGB"), ("bedingungen", "AGB"), ("terms", "AGB"), ("cond
 
 def _first_page_text(data: bytes) -> str:
     try:
-        import io
-
         from pypdf import PdfReader
 
         reader = PdfReader(io.BytesIO(data))
@@ -231,6 +295,35 @@ class MailImporter:
         first = self.config()
         return self.update_account(first["id"], **changes) if first else self.add_account(**changes)
 
+    # --- Hinweise für Admins -----------------------------------------------------
+    def warnings(self) -> list[dict]:
+        """Hinweise für die Startseite: Postfach lässt sich nicht abrufen, Rechnungsmail wurde nicht übernommen.
+
+        „once“: der Browser blendet den Hinweis nach dem Öffnen aus, bis sich die id ändert."""
+        out = []
+        now = datetime.now()
+        hour_ago, month_ago = ((now - d).isoformat() for d in (timedelta(hours=1), timedelta(days=30)))
+        for acc in self.accounts():
+            if not acc.get("enabled"):
+                continue
+            href = f"#/email-import/{acc['id']}"
+            last = acc.get("last_result") or {}
+            error = last.get("error") or "Fehler"
+            # Mailserver oder Virenscan kurz weg: erst melden, wenn es länger dauert
+            if last and not last.get("ok") and not (
+                    "nicht erreichbar" in error and (acc.get("failing_since") or "") > hour_ago):
+                name = acc.get("name") or acc.get("username") or acc.get("host") or "Postfach"
+                out.append({"id": f"mail-error-{acc['id']}", "title": "E-Mail-Import klappt nicht",
+                            "text": f"{name}: {error}", "href": href})
+            missed = [e for e in acc.get("skipped_log") or [] if e.get("at", "") > month_ago and _worth_a_hint(e)]
+            if missed:
+                newest = max(missed, key=lambda e: e["at"])
+                n = sum(e["at"][:10] == newest["at"][:10] for e in missed)  # am selben Tag
+                out.append({"id": f"mail-refused-{acc['id']}-{newest['at']}",
+                            "title": f"{n} E-Mails nicht übernommen" if n > 1 else "E-Mail nicht übernommen",
+                            "text": f"{newest['subject']}: {newest['reason']}", "href": href, "once": True})
+        return out
+
     # --- Zeitplan ----------------------------------------------------------------
     def start(self) -> None:
         if not self._thread:
@@ -291,6 +384,19 @@ class MailImporter:
         skipped_log = list(cfg.get("skipped_log") or [])
         cur: dict = {}  # UID und UIDVALIDITY der gerade bearbeiteten Nachricht (für „Neu einlesen“)
 
+        def begin(uid, validity, folder, old=None):
+            """Nächste Nachricht. Ein früherer Eintrag dazu (old bzw. gleiche UID) kommt weg; bleibt sie abgelehnt,
+            behält der neue Eintrag Zeitpunkt, Absender und Betreff."""
+            cur.clear()
+            where = {"folder": folder, "uid": uid, "validity": validity}
+            old = old or next((e for e in skipped_log if all(e.get(k) == v for k, v in where.items())), None)
+            if old:
+                skipped_log[:] = [e for e in skipped_log if e != old]
+                cur.update({k: old[k] for k in ("at", "from", "subject", "parts") if k in old})
+            cur.update(uid=uid, validity=validity)
+            if folder in self._junk:
+                cur["junk"] = True
+
         def note_skip(msg, reason, folder, parts=None):
             sender = parseaddr(_text(msg.get("From"))) if msg is not None else ("", "")
             result["skipped"] += 1
@@ -304,13 +410,19 @@ class MailImporter:
             skipped_log[:] = [e for e in skipped_log if any(e.get(k) != entry[k] for k in same)]
             skipped_log.insert(0, entry)
 
+        def finish(**changes):
+            now = datetime.now().isoformat(timespec="seconds")
+            if not cfg.get("_retry"):  # „Neu einlesen“ einer einzelnen Mail ist kein Abruf des Postfachs
+                changes.update(last_run=now, last_result={k: result[k] for k in ("ok", "imported", "skipped", "error")},
+                               failing_since=None if result["ok"] else cfg.get("failing_since") or now)
+            self.update_account(account_id, **changes)
+            return result
+
         blocked = self.ctx.virus.blocker()  # Anhänge werden immer zuerst auf Viren geprüft
         if blocked:
             # Ohne Virenscan wird nichts abgeholt: die E-Mails kommen beim nächsten Abruf dran.
             result.update(ok=False, error=blocked)
-            self.update_account(account_id, last_run=datetime.now().isoformat(timespec="seconds"),
-                                last_result={k: result[k] for k in ("ok", "imported", "skipped", "error")})
-            return result
+            return finish()
         state = dict(cfg.get("uid_state") or {})
         retry_entry = cfg.get("_retry")  # „Neu einlesen“ einer einzelnen Nachricht
         try:
@@ -318,9 +430,9 @@ class MailImporter:
             conn = self._connect(cfg)
             try:
                 if retry_entry:
-                    self._retry_one(conn, cfg, retry_entry, owner, result, note_skip, cur, skipped_log)
+                    self._retry_one(conn, cfg, retry_entry, owner, result, note_skip, begin)
                 else:
-                    self._new_messages(conn, cfg, state, owner, result, note_skip, cur)
+                    self._new_messages(conn, cfg, state, owner, result, note_skip, begin)
             finally:
                 try:
                     conn.logout()
@@ -329,12 +441,10 @@ class MailImporter:
         except Exception as exc:  # noqa: BLE001
             log.warning("E-Mail-Import: %s", exc)
             result.update(ok=False, error=_message(exc))
-        self.update_account(account_id, last_run=datetime.now().isoformat(timespec="seconds"),
-                            last_result={k: result[k] for k in ("ok", "imported", "skipped", "error")},
-                            skipped_log=skipped_log[:SKIP_LOG], uid_state=state)
-        return result
+        skipped_log.sort(key=lambda e: e.get("at") or "", reverse=True)
+        return finish(skipped_log=skipped_log[:SKIP_LOG], uid_state=state)
 
-    def _new_messages(self, conn, cfg, state, owner, result, note_skip, cur) -> None:
+    def _new_messages(self, conn, cfg, state, owner, result, note_skip, begin) -> None:
         """Neue Nachrichten aller Ordner verarbeiten, egal ob gelesen oder ungelesen.
 
         SlipSnap merkt sich je Ordner die höchste verarbeitete UID (samt UIDVALIDITY) und Nachrichten, die
@@ -361,21 +471,28 @@ class MailImporter:
             else:
                 typ, data = conn.uid("SEARCH", None, f"UID {int(st['last']) + 1}:*")
                 todo = [u for u in (_uids(data) if typ == "OK" else []) if u > int(st["last"])]
-                todo = sorted(set(todo) | {int(u) for u in st.get("retry") or []})
+                again = {int(u) for u in st.get("retry") or []}
+                if again:
+                    # Inzwischen gelöscht oder verschoben: vermerken und nicht weiter versuchen
+                    typ, data = conn.uid("SEARCH", None, "ALL")
+                    gone = again - set(_uids(data)) if typ == "OK" else set()
+                    for uid in sorted(gone):
+                        begin(uid, validity, folder)
+                        note_skip(None, GONE, folder)
+                    again -= gone
+                todo = sorted(set(todo) | again)
                 start_last = int(st["last"])
             todo = sorted(todo)
             run_now = todo[:budget]
             budget -= len(run_now)
             retry = []
             for uid in run_now:
-                cur.clear()
-                cur.update(uid=uid, validity=validity)
+                begin(uid, validity, folder)
                 outcome = self._one(conn, str(uid).encode(), folder, owner, result, note_skip,
                                     junk=folder in self._junk, skip_extras=cfg.get("skip_extras", True),
                                     body_pdf=cfg.get("body_pdf", True))
                 if outcome == "retry":
                     retry.append(uid)
-            cur.clear()
             # Was wegen der Höchstzahl je Abruf nicht dran kam: neuere über „last“, ältere über die Wiederholliste
             left = [u for u in todo[len(run_now):] if u <= start_last]
             state[folder] = {"validity": validity, "last": max([start_last] + run_now),
@@ -438,7 +555,7 @@ class MailImporter:
         finally:
             self._lock.release()
 
-    def _retry_one(self, conn, cfg, entry, owner, result, note_skip, cur, skipped_log) -> None:
+    def _retry_one(self, conn, cfg, entry, owner, result, note_skip, begin) -> None:
         folder = entry.get("folder") or "INBOX"
         self.folders(conn, cfg)  # Spam/Junk-Ordner erkennen
         typ, _ = conn.select(_quote(folder))
@@ -447,26 +564,24 @@ class MailImporter:
             return
         validity = _uidvalidity(conn)
         uid = entry.get("uid") if entry.get("uid") and entry.get("validity") == validity else None
-        if uid is None:
+        if uid is None or uid not in _uids(conn.uid("SEARCH", None, "ALL")[1]):
             uid = _find(conn, entry)
         if uid is None:
             result.update(ok=False, error="E-Mail nicht mehr im Postfach gefunden")
             return
-        # alten Eintrag entfernen; bleibt die Nachricht abgelehnt, legt note_skip einen neuen an
-        skipped_log[:] = [e for e in skipped_log if e is not entry and e != entry]
-        cur.update(uid=int(uid), validity=validity)
+        begin(int(uid), validity, folder, old=entry)
         self._one(conn, str(uid).encode(), folder, owner, result, note_skip, junk=folder in self._junk,
                   skip_extras=cfg.get("skip_extras", True), body_pdf=cfg.get("body_pdf", True))
-        cur.clear()
 
     def folders(self, conn, cfg: dict) -> list[str]:
         """Eingestellte Ordner (durch Komma getrennt), auf Wunsch plus Spam/Junk-Ordner des Postfachs."""
         out = [f.strip() for f in (cfg.get("folder") or "INBOX").split(",") if f.strip()] or ["INBOX"]
         self._junk = set()
         if cfg.get("include_junk"):
+            typed = {_utf7(f): f for f in out}  # LIST nennt „Unerwünscht“ als „Unerw&APw-nscht“
             for name in junk_folders(conn):
-                self._junk.add(name)
-                if name not in out:
+                self._junk.add(typed.get(name, name))
+                if name not in typed:
                     out.append(name)
         return out
 
@@ -498,12 +613,13 @@ class MailImporter:
         extras: list[str] = []
         if skip_extras and files:
             files, extras = split_extras(files)
+        photos = inline_photos(msg) if not files and not extras and not junk else []
         from_body = False
         if not files and body_pdf:
             # Rechnung im Mailtext: die Mail selbst als PDF übernehmen, wenn sie nach Rechnung aussieht.
             # Aus Spam/Junk nur mit eingeschaltetem Virenscan (wie PDF-Anhänge), Schlagwort „Spam“.
             found = mail_pdf.body(msg)
-            invoice = bool(found) and mail_pdf.looks_like_invoice(mail_pdf.detect_text(msg))
+            invoice = bool(found) and mail_pdf.looks_like_invoice(mail_pdf.detect_text(msg), _text(msg.get("Subject")))
             if invoice and junk and not self.ctx.virus.on("mail"):
                 note_skip(msg, "Spam-Ordner: wird nur mit eingeschaltetem Virenscan übernommen", folder)
                 conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
@@ -530,6 +646,8 @@ class MailImporter:
                     return
                 files = [(pdf, "application/pdf", mail_pdf.file_name(_text(msg.get("Subject"))))]
                 from_body = True
+        if photos:
+            files += photos  # neben einer Rechnung im Mailtext als weitere Seiten, damit kein Foto verloren geht
         if not files and extras:
             note_skip(msg, f"Nur Beilagen, keine Rechnung: {', '.join(extras)}", folder)
             conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
@@ -544,8 +662,17 @@ class MailImporter:
                 conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
                 return
         same = docs.find_same_file(self.ctx, files) if files else None
+        if same and len(files) > 1:
+            # Nur einzelne Dateien bekannt (z. B. jeden Monat dasselbe Infoblatt): die neuen übernehmen
+            fresh = [f for f in files if not docs.find_same_file(self.ctx, [f])]
+            if fresh:
+                extras += [f"{f[2]} (schon gespeichert)" for f in files if f not in fresh]
+                files, same = fresh, None
         if same:
             note_skip(msg, same["message"], folder)
+        elif not files and attachment_lost(msg):
+            note_skip(msg, "Der Anhang fehlt: beim Weiterleiten wurde das PDF nicht mitgeschickt. Bitte die Original-Mail "
+                           "öffnen, bis das PDF angezeigt wird, und nochmals weiterleiten", folder)
         elif not files:
             note_skip(msg, "Kein PDF- oder Bild-Anhang" + (
                 ", Mailtext sieht nicht nach Rechnung aus" if body_pdf and mail_pdf.body(msg) else ""), folder)
@@ -681,13 +808,30 @@ def _find(conn, entry: dict) -> int | None:
     return None
 
 
+def _worth_a_hint(entry: dict) -> bool:
+    """Fehlt hier wahrscheinlich eine Rechnung? Weitergeleitet oder Beleg im Betreff; nicht Spam, nicht schon gespeichert."""
+    subject = entry.get("subject") or ""
+    return (not entry.get("junk") and not entry.get("reason", "").startswith(KNOWN)
+            and bool(mail_pdf.FORWARD_SUBJECT.match(subject) or mail_pdf.SUBJECT_INVOICE.search(subject)))
+
+
+def _utf7(name: str) -> str:
+    """Ordnername für IMAP (RFC 3501, „modified UTF-7“): Umlaute und & kodiert; Namen aus LIST sind es schon."""
+    if name.isascii():
+        return re.sub(r"&(?![A-Za-z0-9+,]*-)", "&-", name)
+    return re.sub(r"[^\x20-\x7e]+|&", lambda m: "&-" if m.group() == "&" else
+                  "&" + base64.b64encode(m.group().encode("utf-16-be")).decode().rstrip("=").replace("/", ",") + "-", name)
+
+
 def _quote(folder: str) -> str:
-    return '"' + folder.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return '"' + _utf7(folder).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def _message(exc: Exception) -> str:
     if isinstance(exc, imaplib.IMAP4.error):
-        return "Anmeldung oder Abruf fehlgeschlagen: " + str(exc)[:200]
+        answer = exc.args[0] if exc.args else ""
+        return "Anmeldung oder Abruf fehlgeschlagen: " + (
+            answer.decode("utf-8", "replace") if isinstance(answer, bytes) else str(exc))[:200]
     if isinstance(exc, (OSError, ssl.SSLError)):
         return "Server nicht erreichbar: " + str(exc)[:200]
     return str(exc)[:300]
