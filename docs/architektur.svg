@@ -3,9 +3,10 @@
 <rect x="20" y="70" width="240" height="560" rx="6" fill="#dae8fc" stroke="#6c8ebf"/>
 <text x="32" y="92" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1a1a1a">Phone / PC (browser)</text>
 <rect x="40" y="110" width="200" height="70" rx="8" fill="#dae8fc" stroke="#6c8ebf"/>
-<text x="140.0" y="134.7" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">PWA (Vanilla JS)</text>
-<text x="140.0" y="148.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Service worker, installed as an</text>
-<text x="140.0" y="162.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">app on the home screen</text>
+<text x="140.0" y="127.8" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">PWA (Vanilla JS)</text>
+<text x="140.0" y="141.9" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">English/German · service worker,</text>
+<text x="140.0" y="155.7" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">installed as an app on the home</text>
+<text x="140.0" y="169.4" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">screen</text>
 <rect x="40" y="195" width="200" height="50" rx="8" fill="#dae8fc" stroke="#6c8ebf"/>
 <text x="140.0" y="216.6" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Camera / file upload</text>
 <text x="140.0" y="230.7" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Photos, PDFs, HEIC</text>
@@ -45,7 +46,7 @@
 <rect x="794" y="215" width="206" height="115" rx="8" fill="#d5e8d4" stroke="#82b366"/>
 <text x="897.0" y="262.2" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Export</text>
 <text x="897.0" y="276.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">PDF (searchable), print, ZIP with</text>
-<text x="897.0" y="290.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">PDFs + Übersicht.csv</text>
+<text x="897.0" y="290.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">PDFs + CSV overview</text>
 <rect x="340" y="350" width="206" height="130" rx="8" fill="#d5e8d4" stroke="#82b366"/>
 <text x="443.0" y="397.8" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Processing on capture</text>
 <text x="443.0" y="411.9" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Disarm PDFs · decode image, strip</text>

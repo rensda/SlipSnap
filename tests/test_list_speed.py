@@ -51,7 +51,7 @@ def test_same_file_shown_in_detail_only_if_visible(app, family):
     mine = _up(admin, (7, 8, 9), "private")["id"]
     shared = _up(anna, (7, 8, 9), "shared")["id"]
     r = admin.client.get(f"/api/docs/{mine}").json()["duplicates"]
-    assert [(d["id"], d["title"], d["same_file"]) for d in r] == [(shared, "Sonstiges", True)]
+    assert [(d["id"], d["title"], d["doc_type"], d["same_file"]) for d in r] == [(shared, "", "Sonstiges", True)]  # die App zeigt die Art in ihrer Sprache
     assert anna.client.get(f"/api/docs/{shared}").json()["duplicates"] == []
 
 
