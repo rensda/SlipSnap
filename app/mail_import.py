@@ -14,7 +14,7 @@ import logging
 import re
 import ssl
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from email.header import decode_header, make_header
 from email.message import Message
 from email.utils import parseaddr
@@ -37,6 +37,7 @@ PDF_ALIASES = {"application/x-pdf", "application/acrobat", "application/vnd.pdf"
                "application/force-download", "application/x-download", "application/unknown"}
 INTERVALS = (5, 15, 30, 60)
 GONE = "E-Mail nicht mehr im Postfach (gelöscht oder verschoben)"
+KNOWN = "Diese Datei ist schon gespeichert"  # Anfang der Meldung aus routes_docs.find_same_file
 
 
 def _text(value: str | None) -> str:
@@ -294,6 +295,35 @@ class MailImporter:
         first = self.config()
         return self.update_account(first["id"], **changes) if first else self.add_account(**changes)
 
+    # --- Hinweise für Admins -----------------------------------------------------
+    def warnings(self) -> list[dict]:
+        """Hinweise für die Startseite: Postfach lässt sich nicht abrufen, Rechnungsmail wurde nicht übernommen.
+
+        „once“: der Browser blendet den Hinweis nach dem Öffnen aus, bis sich die id ändert."""
+        out = []
+        now = datetime.now()
+        hour_ago, month_ago = ((now - d).isoformat() for d in (timedelta(hours=1), timedelta(days=30)))
+        for acc in self.accounts():
+            if not acc.get("enabled"):
+                continue
+            href = f"#/email-import/{acc['id']}"
+            last = acc.get("last_result") or {}
+            error = last.get("error") or "Fehler"
+            # Mailserver oder Virenscan kurz weg: erst melden, wenn es länger dauert
+            if last and not last.get("ok") and not (
+                    "nicht erreichbar" in error and (acc.get("failing_since") or "") > hour_ago):
+                name = acc.get("name") or acc.get("username") or acc.get("host") or "Postfach"
+                out.append({"id": f"mail-error-{acc['id']}", "title": "E-Mail-Import klappt nicht",
+                            "text": f"{name}: {error}", "href": href})
+            missed = [e for e in acc.get("skipped_log") or [] if e.get("at", "") > month_ago and _worth_a_hint(e)]
+            if missed:
+                newest = max(missed, key=lambda e: e["at"])
+                n = sum(e["at"][:10] == newest["at"][:10] for e in missed)  # am selben Tag
+                out.append({"id": f"mail-refused-{acc['id']}-{newest['at']}",
+                            "title": f"{n} E-Mails nicht übernommen" if n > 1 else "E-Mail nicht übernommen",
+                            "text": f"{newest['subject']}: {newest['reason']}", "href": href, "once": True})
+        return out
+
     # --- Zeitplan ----------------------------------------------------------------
     def start(self) -> None:
         if not self._thread:
@@ -364,6 +394,8 @@ class MailImporter:
                 skipped_log[:] = [e for e in skipped_log if e != old]
                 cur.update({k: old[k] for k in ("at", "from", "subject", "parts") if k in old})
             cur.update(uid=uid, validity=validity)
+            if folder in self._junk:
+                cur["junk"] = True
 
         def note_skip(msg, reason, folder, parts=None):
             sender = parseaddr(_text(msg.get("From"))) if msg is not None else ("", "")
@@ -378,13 +410,19 @@ class MailImporter:
             skipped_log[:] = [e for e in skipped_log if any(e.get(k) != entry[k] for k in same)]
             skipped_log.insert(0, entry)
 
+        def finish(**changes):
+            now = datetime.now().isoformat(timespec="seconds")
+            if not cfg.get("_retry"):  # „Neu einlesen“ einer einzelnen Mail ist kein Abruf des Postfachs
+                changes.update(last_run=now, last_result={k: result[k] for k in ("ok", "imported", "skipped", "error")},
+                               failing_since=None if result["ok"] else cfg.get("failing_since") or now)
+            self.update_account(account_id, **changes)
+            return result
+
         blocked = self.ctx.virus.blocker()  # Anhänge werden immer zuerst auf Viren geprüft
         if blocked:
             # Ohne Virenscan wird nichts abgeholt: die E-Mails kommen beim nächsten Abruf dran.
             result.update(ok=False, error=blocked)
-            self.update_account(account_id, last_run=datetime.now().isoformat(timespec="seconds"),
-                                last_result={k: result[k] for k in ("ok", "imported", "skipped", "error")})
-            return result
+            return finish()
         state = dict(cfg.get("uid_state") or {})
         retry_entry = cfg.get("_retry")  # „Neu einlesen“ einer einzelnen Nachricht
         try:
@@ -403,10 +441,8 @@ class MailImporter:
         except Exception as exc:  # noqa: BLE001
             log.warning("E-Mail-Import: %s", exc)
             result.update(ok=False, error=_message(exc))
-        self.update_account(account_id, last_run=datetime.now().isoformat(timespec="seconds"),
-                            last_result={k: result[k] for k in ("ok", "imported", "skipped", "error")},
-                            skipped_log=skipped_log[:SKIP_LOG], uid_state=state)
-        return result
+        skipped_log.sort(key=lambda e: e.get("at") or "", reverse=True)
+        return finish(skipped_log=skipped_log[:SKIP_LOG], uid_state=state)
 
     def _new_messages(self, conn, cfg, state, owner, result, note_skip, begin) -> None:
         """Neue Nachrichten aller Ordner verarbeiten, egal ob gelesen oder ungelesen.
@@ -772,6 +808,13 @@ def _find(conn, entry: dict) -> int | None:
     return None
 
 
+def _worth_a_hint(entry: dict) -> bool:
+    """Fehlt hier wahrscheinlich eine Rechnung? Weitergeleitet oder Beleg im Betreff; nicht Spam, nicht schon gespeichert."""
+    subject = entry.get("subject") or ""
+    return (not entry.get("junk") and not entry.get("reason", "").startswith(KNOWN)
+            and bool(mail_pdf.FORWARD_SUBJECT.match(subject) or mail_pdf.SUBJECT_INVOICE.search(subject)))
+
+
 def _utf7(name: str) -> str:
     """Ordnername für IMAP (RFC 3501, „modified UTF-7“): Umlaute und & kodiert; Namen aus LIST sind es schon."""
     if name.isascii():
@@ -786,7 +829,9 @@ def _quote(folder: str) -> str:
 
 def _message(exc: Exception) -> str:
     if isinstance(exc, imaplib.IMAP4.error):
-        return "Anmeldung oder Abruf fehlgeschlagen: " + str(exc)[:200]
+        answer = exc.args[0] if exc.args else ""
+        return "Anmeldung oder Abruf fehlgeschlagen: " + (
+            answer.decode("utf-8", "replace") if isinstance(answer, bytes) else str(exc))[:200]
     if isinstance(exc, (OSError, ssl.SSLError)):
         return "Server nicht erreichbar: " + str(exc)[:200]
     return str(exc)[:300]

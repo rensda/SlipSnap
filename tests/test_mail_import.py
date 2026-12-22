@@ -1030,6 +1030,8 @@ def test_deleted_mails_leave_retry_list(app, admin):
 
 def test_repeated_attempt_replaces_its_entry(app, admin):
     """Gescheiterter Versuch, dann gelöscht bzw. übernommen: der alte Eintrag bleibt nicht daneben stehen."""
+    from datetime import datetime, timedelta
+
     from app import virusscan
     raw = lambda color: message("Rechnung " + color, parts=[(pdf_bytes(color), "application", "pdf", "r.pdf", False)])
     fake, mail = mailbox(app, admin, {"INBOX": {b"1": raw("red"), b"2": raw("green")}})
@@ -1045,9 +1047,10 @@ def test_repeated_attempt_replaces_its_entry(app, admin):
                 raise virusscan.Unavailable("Virenscan nicht erreichbar (clamav:3310)")
     app.state.ctx.virus = Scanner()
     assert mail.run()["skipped"] == 2
-    mail.update_account("1", skipped_log=[{**e, "at": "2026-12-01T10:00:00"} for e in mail.config()["skipped_log"]])
+    earlier = (datetime.now() - timedelta(days=2)).isoformat(timespec="seconds")
+    mail.update_account("1", skipped_log=[{**e, "at": earlier} for e in mail.config()["skipped_log"]])
     mail.run()  # noch immer nicht erreichbar: derselbe Eintrag, kein neuer Zeitpunkt
-    assert [e["at"] for e in mail.config()["skipped_log"]] == ["2026-12-01T10:00:00"] * 2
+    assert [e["at"] for e in mail.config()["skipped_log"]] == [earlier] * 2
     Scanner.down = False
     del fake.folders["INBOX"][b"1"]
     assert mail.run()["imported"] == 1
@@ -1059,6 +1062,7 @@ def test_repeated_attempt_replaces_its_entry(app, admin):
     r = mail.retry("1", 0)
     assert r["ok"] is False and r["error"] == "E-Mail nicht mehr im Postfach gefunden"
     assert mail.config()["skipped_log"] == log
+    assert mail.warnings()[0]["title"] == "E-Mail nicht übernommen"  # kein Fehler des Postfachs
 
 
 def test_folder_names_with_umlauts(app, admin):
@@ -1083,6 +1087,74 @@ def test_junk_folder_with_umlaut_typed_by_hand_stays_junk(app, admin):
     r = mail.run()
     assert (r["imported"], r["skipped"]) == (0, 1), r
     assert mail.config()["skipped_log"][0]["reason"].startswith("Spam-Ordner: ")
+
+
+def test_warnings_for_refused_invoice_mails(app, admin):
+    """Hinweis nur, wenn wahrscheinlich eine Rechnung fehlt; die id ändert sich nur bei etwas Neuem."""
+    known = (pdf_bytes(), "application", "pdf", "r.pdf", False)
+    fake, mail = mailbox(app, admin, {"INBOX": {b"1": message("Newsletter")}, "Junk": {}}, include_junk=True)
+    assert mail.warnings() == []
+    mail.run()
+    fake.folders["INBOX"][b"2"] = message("Rechnung 1", parts=[known])
+    fake.folders["INBOX"][b"3"] = message("Fwd: Rechnung 1", parts=[known])  # schon gespeichert
+    fake.folders["Junk"][b"1"] = message("Rechnung überfällig")
+    mail.run()
+    assert len(mail.config()["skipped_log"]) == 3 and mail.warnings() == []
+    fake.folders["INBOX"][b"4"] = message("Fwd: Hallo <b>")
+    mail.run()
+    (w,) = mail.warnings()
+    entry = mail.config()["skipped_log"][0]
+    assert w == {"id": f"mail-refused-1-{entry['at']}", "title": "E-Mail nicht übernommen",
+                 "text": f"Fwd: Hallo <b>: {entry['reason']}", "href": "#/email-import/1", "once": True}
+    # „Neu einlesen“ ohne Erfolg ist nichts Neues, eine weitere Mail schon
+    old = "2099-01-01T10:00:00"
+    mail.update_account("1", skipped_log=[{**entry, "at": old}])
+    assert mail.retry("1", 0)["skipped"] == 1
+    assert [x["id"] for x in mail.warnings()] == [f"mail-refused-1-{old}"]
+    mail.update_account("1", skipped_log=[{**entry, "at": "2020-01-01T10:00:00"}])
+    assert mail.warnings() == []  # alte Einträge melden sich nicht mehr
+    fake.folders["INBOX"][b"5"] = message("Ihre Honorarnote")
+    mail.run()
+    assert mail.warnings()[0]["text"].startswith("Ihre Honorarnote: ")
+    fake.folders["INBOX"][b"6"] = message("Fwd: Quittung")
+    mail.run()
+    day = mail.config()["skipped_log"][0]["at"][:10]
+    mail.update_account("1", skipped_log=[{**e, "at": f"{day}T{e['at'][11:]}"} for e in mail.config()["skipped_log"][:2]]
+                        + [{**entry, "at": "2026-01-01T10:00:00"}])
+    assert mail.warnings()[0]["title"] == "2 E-Mails nicht übernommen"  # an diesem Tag
+    mail.update_account("1", enabled=False)
+    assert mail.warnings() == []
+
+
+def test_warnings_for_failing_mailbox(app, admin):
+    import imaplib
+    fake, mail = mailbox(app, admin, {"INBOX": {}}, name="Belege")
+    error = [imaplib.IMAP4.error(b"Authentication failed")]  # imaplib reicht die Antwort als Bytes weiter
+
+    def connect(_):
+        if error:
+            raise error[0]
+        return fake
+    mail._connect = connect
+    mail.run()
+    # Falsches Passwort: sofort, bis der Abruf wieder klappt
+    assert mail.warnings() == [{"id": "mail-error-1", "title": "E-Mail-Import klappt nicht", "href": "#/email-import/1",
+                                "text": "Belege: Anmeldung oder Abruf fehlgeschlagen: Authentication failed"}]
+    error.clear()
+    mail.run()
+    assert mail.warnings() == []
+    # Kurzer Ausfall des Servers: erst nach einer Stunde
+    error.append(OSError("Zeitüberschreitung"))
+    mail.run()
+    assert mail.warnings() == []
+    since = mail.config()["failing_since"]
+    mail.run()
+    assert mail.config()["failing_since"] == since
+    mail.update_account("1", failing_since="2026-01-01T00:00:00")
+    assert mail.warnings()[0]["text"] == "Belege: Server nicht erreichbar: Zeitüberschreitung"
+    error.clear()
+    mail.run()
+    assert mail.config()["failing_since"] is None and mail.warnings() == []
 
 
 def test_long_address_does_not_shrink_the_pdf():
