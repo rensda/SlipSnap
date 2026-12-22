@@ -16,9 +16,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import FormData, UploadFile as StarletteUploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
@@ -28,7 +26,7 @@ from . import audit, pdfsafe, smart_search, virusscan
 from . import trash as trash_mod
 from . import routes_doc_types as dt
 from .context import AppContext
-from .deps import CurrentUser, ctx, current_user
+from .deps import CurrentUser, TempFileResponse, ctx, current_user
 from .storage import UnsupportedFile, normalize_upload, open_image
 
 router = APIRouter(prefix="/api/docs")
@@ -418,8 +416,7 @@ def export_zip(f: Filters = Depends(), c: AppContext = Depends(ctx), user: Curre
         raise
     tmp.close()
     label = "-".join(str(x) for x in (f.year, f"{f.month:02d}" if f.month else None) if x) or "alle"
-    return FileResponse(tmp.name, media_type="application/zip", filename=f"SlipSnap-{label}.zip",
-                        background=BackgroundTask(os.unlink, tmp.name))
+    return TempFileResponse(tmp.name, tmp.name, media_type="application/zip", filename=f"SlipSnap-{label}.zip")
 
 
 @router.get("/overview")

@@ -339,3 +339,15 @@ def test_export_zip_removes_temp_file_on_error(admin, monkeypatch):
     with pytest.raises(FileNotFoundError):
         admin.client.get("/api/docs/export.zip")
     assert not list(tmpdir.glob("slipsnap-export-*"))
+
+
+@pytest.mark.parametrize("range_,status", [(None, 200), ("bytes=0-10", 206), ("bytes=99999999999-", 416), ("bytes=x", 400)])
+def test_export_zip_removes_temp_file_for_any_range(admin, monkeypatch, tmp_path, range_, status):
+    """Auch bei ungültiger oder unerfüllbarer Range-Angabe bleibt keine entschlüsselte ZIP liegen."""
+    import tempfile
+    tmp = tmp_path / "tmp"
+    tmp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp))
+    r = admin.client.get("/api/docs/export.zip", headers={"Range": range_} if range_ else {})
+    assert r.status_code == status
+    assert not list(tmp.glob("slipsnap-export-*"))

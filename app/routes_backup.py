@@ -12,16 +12,15 @@ from typing import Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
-from starlette.background import BackgroundTask
 from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
 from . import backup, backup_crypto, cloud
 from .backup_service import SERVER, all_ids
 from .context import AppContext
-from .deps import CurrentUser, admin_user, ctx
+from .deps import CurrentUser, TempFileResponse, admin_user, ctx
 from .sessions import COOKIE
 
 router = APIRouter(prefix="/api/backup")
@@ -117,8 +116,7 @@ def download(c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user))
         raise HTTPException(400, "Bitte zuerst eine Backup-Passphrase festlegen")
     tmpdir = Path(tempfile.mkdtemp(prefix="slipsnap-dl-", dir=c.settings.data_dir))
     path = backup.create_backup(c, tmpdir)
-    return FileResponse(path, media_type="application/octet-stream", filename=path.name,
-                        background=BackgroundTask(shutil.rmtree, tmpdir, True))
+    return TempFileResponse(path, tmpdir, media_type="application/octet-stream", filename=path.name)
 
 
 # --- Cloud-Ziele ---------------------------------------------------------------

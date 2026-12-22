@@ -177,6 +177,24 @@ def test_restore_restarts_background_services(settings, monkeypatch, scheduler):
                 service.stop()
 
 
+def test_backup_download_leaves_nothing_behind(admin, settings):
+    admin.client.post("/api/backup/passphrase", json={"passphrase": PASS})
+    for range_, status in ((None, 200), ("bytes=0-10", 206), ("bytes=99999999999-", 416), ("bytes=x", 400)):
+        r = admin.client.get("/api/backup/download", headers={"Range": range_} if range_ else {})
+        assert r.status_code == status
+        assert not list(settings.data_dir.glob("slipsnap-dl-*")), range_
+
+
+def test_start_removes_leftover_transfer_files(settings):
+    from app.main import create_app
+    (settings.data_dir / "slipsnap-dl-alt").mkdir(parents=True)
+    (settings.data_dir / "slipsnap-dl-alt" / "b.slipsnap").write_bytes(b"x")
+    (settings.data_dir / "slipsnap-restore-alt").write_bytes(b"x")
+    create_app(settings, start_scheduler=False)
+    assert not list(settings.data_dir.glob("slipsnap-dl-*")) and not list(settings.data_dir.glob("slipsnap-restore-*"))
+    assert settings.db_path.exists()
+
+
 class FakeDrive:
     """Minimaler Google-Drive- und Token-Server für httpx.MockTransport."""
 
