@@ -51,10 +51,12 @@ PAYABLE = re.compile(r"noch\s*(?:offen\b|zu\s*(?:be)?zahlen)|zu\s*(?:be)?zahlend
 SKONTO = re.compile(r"skonto|bei\s*zahlung\s*(?:bis|binnen|innerhalb)", re.I)
 # Summen, die nie der Rechnungsbetrag sind
 NO_TOTAL = re.compile(r"(versicherungs|deckungs|bau)summe|versicherungswert|gutschrift aus|vormonat|vorperiode|"
-                      r"nach\s*(?:dieser\s*)?zahlung\b|\bbrutto-?\s?gewicht|\bbrutto\W*\d[\d.,]*\s*(?:kg|to?)\b|"
+                      r"(?:restbetrag|offen).*nach\s*(?:dieser\s*)?zahlung\b|\bbrutto-?\s?gewicht|\bbrutto\W*\d[\d.,]*\s*(?:kg|to?)\b|"
                       r"^(?=.*(?:gutschein|geschenk|guthaben|\brate|raten|finanzierung)).*restbetrag", re.I)
 # „Brutto 1.200,00“ ist eine Summe, „UVP brutto 180,00“ und „Brutto-Listenpreis 180,00“ nur ein Preis
-GROSS = re.compile(r"\W*brutto\W*(?:eur\W*)?(?:\d|$)", re.I)
+GROSS = re.compile(r"\W*brutto\W*(?:(?:in\W+)?eur\W*|\(?ink?c?l\D*(?:\d{1,2}\s*%\D*)?)?(?:\d|$)", re.I)
+# solche Zeilen kommen auch nach der Bruttosumme noch, ohne sie zu ersetzen
+NO_GROSS = re.compile(r"steuer|enthalten|ersparnis|sparen|\d\s*(?:kg|h|std|stk)\b", re.I)
 PAYMENT_WORDS = re.compile(r"(bankomat|kreditkarte|maestro|visa|mastercard|debitkarte|kartenzahlung|ec-karte|girocard)", re.I)
 # höchstens drei Tausendergruppen, sonst quadratische Laufzeit bei „111 111 111 …“
 AMOUNT = re.compile(r"(?<![\d.,])(\d{1,3}(?:[.\s]\d{3}){1,3}|\d{1,3}(?:[,'’]\d{3}){1,3}(?=\.)|\d+)[,.](\d{2})"
@@ -169,6 +171,8 @@ def find_amount(text: str) -> Decimal | None:
                 amounts = _amounts(nxt)
         if not amounts:
             continue
+        if not any(amounts) and re.search(r"offen|restbetrag", line, re.I):
+            continue  # „Offener Betrag 0,00“: schon bezahlt
         skonto = SKONTO.search(line)
         if payable and any(amounts) and not skonto:
             weight = 4
@@ -193,13 +197,14 @@ def find_amount(text: str) -> Decimal | None:
         if weight == 4 and "restbetrag" in line.lower():
             rests.append(max(amounts))
             continue
-        if weight > 1 and not skonto and "steuer" not in line.lower():
+        if weight > 1 and any(amounts) and not skonto and not NO_GROSS.search(line):
             gross.clear()
         candidates.append((weight, max(amounts)))
     # ein Rest gilt nur nach schon bezahlter Anzahlung und ist nie höher als die Rechnung (sonst gehört er zu einem Ratenplan)
     bill = max((a for w, a in candidates if w > 2), default=MAX_AMOUNT)
-    if rests and any(re.search(r"anzahlung(?!.*restbetrag).*(?:fällig|zahlbar)", l, re.I) for l in lines):
-        bill = Decimal(0)
+    if rests and any(re.search(r"anzahlung(?!.*restbetrag).*(?:fällig|zahlbar)", l, re.I) and _amounts(l)
+                     and not re.search(r"abzgl|abzüglich|bezahlt|erhalten|\bwar\b|[-−]\s?\d", l, re.I) for l in lines):
+        bill = Decimal(0)  # Anzahlung noch offen
     candidates += gross + [(4 if a <= bill else 2, a) for a in rests]
     if any(w for w, _ in candidates):
         # Gasthaus: Bankomat 80,00 = Gesamt 74,80 + Trinkgeld 5,20 -> bezahlt wurden 80,00
@@ -263,12 +268,12 @@ def is_refund(text: str, amount: Decimal) -> bool:
     if minus:
         total = [l for l in minus if TOTAL_WORDS.search(l)]  # „-54,30 €“ allein ist keine Summe, so zeigen Bank-Apps Ausgaben
         positive = {a for l, s in signed for a in _amounts(l) if a not in s}
-        if titles and (total or amount not in positive):
+        if titles and (total or not any(TOTAL_WORDS.search(l) for l, s in signed if amount in set(_amounts(l)) - s)):
             return True
         if total and not titles and not BANK.search(text):
             above = lines[:lines.index(total[0])]  # die Summenzeile selbst ist kein Artikel („Gesamtbetrag -54,30“)
             paid = sum(Decimal(i["price"]) for i in find_items("\n".join(above)))
-            if paid == -amount:
+            if paid == -amount or sum(a for l, s in signed[:len(above)] for a in s) == amount and not positive:
                 return True
             # ohne Überschrift darf nichts dagegensprechen (weder die Artikel noch ein gleicher oder höherer Betrag ohne Minus),
             # und das Minus muss mehr sein als ein Strich vor der Summe: direkt am €-Zeichen, auch an der Auszahlung oder „Storno“
@@ -366,17 +371,21 @@ def find_date(text: str) -> date | None:
     lines = [(text[a:text.index("\n", a)].lower(), dt) for a, dt in first.items()]
     plain = [(l, dt) for l, dt in lines if not OTHER_DATE.search(l)]
     labelled = [dt for l, dt in plain if ("datum" in l or PLACE_DATE.search(l)) and not re.search(r"bestell|auftrag", l)]
-    at = {} if re.search(r"mahnung|zahlungserinnerung", text, re.I) else dict(found)
+    at = {} if OTHER_DOC.search(text) else dict(found)
     titled = [at[m.end()] for m in INVOICE_OF.finditer(text) if m.end() in at]
-    weak = [dt for l, dt in lines if re.search(r"datum|\bgekauft", l) and not re.search(r"fällig|zahlbar|liefer|geburt|abbuch", l)]
+    weak = [dt for l, dt in lines if re.search(r"datum|\bgekauft", l)
+            and not re.search(r"fällig|zahlbar|liefer|geburt|abbuch|gültig|zulassung|reise|beginn|einzug", l)]
     return (labelled or titled or weak or [dt for _, dt in plain] or [found[0][1]])[0]
 
 
 DATE_LABEL = re.compile(r"(?:rechnungs|ausstellungs|gutschrifts)-?datum|invoice\s*date|date\s*paid|datum\s*der\s*rechnung", re.I)
 # nur am Zeilen- oder Spaltenanfang und ohne Betrag dahinter: „Teilrechnung 2 vom …“, „unsere Rechnung 7 vom …“ und
 # „Rechnung 5 vom … -4.800,00“ nennen eine andere Rechnung
-INVOICE_OF = re.compile(r"(?:^[^\S\n]*|[^\S\n]{3})rechnung[^\S\n](?:nr\.?[^\S\n]{0,20})?[\w/-]{0,30}[^\S\n]{0,20}vom[^\S\n]{1,20}"
-                        rf"(?=\d)(?!.*{AMOUNT.pattern})", re.I | re.M)
+INVOICE_OF = re.compile(r"(?:^[^\S\n]*|[^\S\n]{3})rechnung:?[^\S\n](?:nr\.?:?[^\S\n]{0,20})?[\w/-]{0,30}[^\S\n]{0,20}"
+                        rf"vom[^\S\n]{{1,20}}(?=\d)(?!.*{AMOUNT.pattern})", re.I | re.M)
+# Überschrift eines anderen Belegs: „Rechnung 12 vom …“ meint darin die ursprüngliche Rechnung
+OTHER_DOC = re.compile(r"^[^\S\n]*(?:\d\.[^\S\n]?)?(?:mahnung|zahlungserinnerung|zahlungsbestätigung|gutschrift\b(?!.*,\d\d\b))",
+                       re.I | re.M)
 OTHER_DATE = re.compile(r"fällig|zahlbar|liefer|geb(urt|oren|\.)|gültig|beginn|leistung|zulassung|(\b|an|ab)reise|"
                         r"einzug|abbuch|abgebucht|zahlungs(termin|ziel|frist)|zeitraum|^\s*zu[rm]?\s+(bon|rechnung)")
 PLACE_DATE = re.compile(r"(^|\s{2})[a-zäöüß][a-zäöüß./ -]{2,30},\s*(am\s*)?\d{1,2}\.\s?(\d|[a-zä])")  # „Wien, am 14. April 2026“
@@ -390,11 +399,9 @@ SHOP_WORDS = {
 
 
 def just_a_word(name: str, text: str) -> bool:
-    """„Netto“ allein in einer Zeile ist nicht die Kette, wenn das Wort im Text noch einmal steht (Preisspalte). Auf einem
-    Kassenbon ist es die Steuertabelle, dort bleibt es die Kette."""
+    """„Netto“ allein in einer Zeile ist nicht die Kette, wenn das Wort im Text noch einmal steht (Preisspalte)."""
     return name in SHOP_WORDS and not re.search(SHOP_WORDS[name][1], text, re.I) \
-        and len(re.findall(rf"\b{name}", text, re.I)) > 1 \
-        and (not is_receipt(text) or any(map(MAIL_FROM.fullmatch, bounded(text).splitlines()[:3])))
+        and len(re.findall(rf"\b{name}", text, re.I)) > 1
 
 
 def known_merchant(lines: list[str]) -> str | None:
@@ -428,7 +435,8 @@ SENTENCE = re.compile(r"\b(wir|sie|ihr|ihre|ihnen|für|und|bei|um|die|der|das|uh
                       r"rückfragen|herrn?|frau|sehr|geehrte[rn]?|vielen|dank)\b", re.I)
 # … und auch „Deine Bestellung von Zalando“ und „Hallo Zalando“ nicht: ein kleingeschriebenes Wort mitten in der Zeile
 # oder ein typischer Anfang von Bestellmails
-GREETING = re.compile(r"(?<!\S)[a-zäöüß]+\s|(?i:bestell|bestätigung|newsletter|konto\b|\b(?:dein|mein|euer|unser)\w*|\b(?:von|hallo|danke|"
+GREETING = re.compile(r"(?<!\S)(?!(?:zum|zur|am|im|da|de|di|la|le|van)\s)[a-zäöüß]+\s|(?i:bestell|bestätigung|newsletter|konto\b|"
+                      r"lieferschein|rücksend|information|neuigkeit|auftrag|angebot|\b(?:dein|mein|euer|unser)\w*|\b(?:von|hallo|danke|"
                       r"willkommen|shop|team)\b)")
 GENERIC_DOMAINS = {"gmail", "gmx", "yahoo", "outlook", "hotmail", "icloud", "live", "aon", "chello", "google",
                    "apple", "microsoft", "facebook", "instagram", "youtube", "wko", "help", "post", "gv", "or"}
@@ -553,8 +561,8 @@ def _mail_merchant(lines: list[str], people: tuple[str, ...]) -> str | None:
 def find_merchant(text: str, people: tuple[str, ...] = ()) -> str | None:
     all_lines = [l for l in text.splitlines() if l.strip()]
     words = {name for name in SHOP_WORDS if just_a_word(name, text)}
-    if any(map(ADDRESS.search, all_lines[1:3])):
-        words.discard(all_lines[0].strip().upper())  # ganz oben, darunter die Anschrift: der Laden selbst
+    if any(map(ADDRESS.search, all_lines[1:2])):
+        words.discard(all_lines[0].strip().upper())  # ganz oben, gleich darunter die Anschrift: der Laden selbst
     all_lines = [l for l in all_lines if l.strip().upper() not in words]
     if all_lines and MAIL_FROM.fullmatch(all_lines[0]):
         return _mail_merchant(all_lines, people)
@@ -633,7 +641,7 @@ def guess_type(text: str) -> str | None:
         return "Behörde"
     # eine Rechnung kann die Polizze auch nur erwähnen (Arzt, Werkstatt)
     if "prämienvorschreibung" in t or "polizze" in t and not re.search(
-            r"\bhonorarnote|\brechnung(?:s-?|\s)\s?(?:nr|nummer|datum|\d)", t):
+            r"\bhonorarnote|\brechnung(?:s?-?|:?\s)\s?(?:nr|nummer|datum|vom|\d)", t):
         return "Versicherung"
     if INVOICE_WORD.search(t):
         return "Kassenbon" if is_receipt(text) else "Rechnung"

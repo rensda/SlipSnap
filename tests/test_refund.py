@@ -30,6 +30,8 @@ def amount(text):
     ("IKEA\nRÜCKGABE\n-49,99 €", "-49.99"),
     ("Modehaus\nGesamt EUR -29,99\nKarte -29,99", "-29.99"),
     ("Café Muster\nStorno\nKuchen 12,50-\nSumme 12,50-", "-12.50"),
+    ("IKEA\nRETOURE\nVase 49,99\n-49,99 €", "-49.99"),  # Artikelpreis ohne Minus
+    ("Modehaus\nHose 20,00-\nShirt 10,00-\nTotal 30,00-", "-30.00"),
 ])
 def test_certain_refunds_are_negative(text, want):
     assert amount(text) == want
@@ -77,6 +79,7 @@ def test_certain_refunds_are_negative(text, want):
     # nur ein Strich vor der Summe
     ("Friseur Muster\nHerrenhaarschnitt\nGesamt EUR -42,00\nVielen Dank für Ihren Besuch", "42.00"),
     ("Friseur Muster\nHerrenhaarschnitt\nGesamt EUR 42,00-", "42.00"),
+    ("Haushaltsgeräte\nGutschrift\nUrsprünglicher Betrag 120,00\n-120,00 EUR", "120.00"),
     # Teilgutschrift: das Minus steht am Abzug, nicht an der Summe
     ("Skischule\nGutschrift\nKurs 40,00\n-20,00\nGesamt 20,00", "20.00"),
 ])

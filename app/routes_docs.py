@@ -343,12 +343,11 @@ def leave_out_known(c: AppContext, raw: list[tuple[bytes, str, str]], user_id: i
     return new, old
 
 
-def left_out_note(c: AppContext, files: list[tuple[bytes, str, str]], visibility: str) -> str:
-    """Notiz wie beim E-Mail-Import. Bei „für alle“ nur Dateien, die auch in einem Beleg „für alle“ stecken: Sonst
-    erführe die Familie von einem Beleg „Nur für mich“."""
-    if visibility == "shared":
-        shown = known_files(c, files)
-        files = [f for f in files if hashlib.sha256(f[0]).hexdigest() in shown]
+def left_out_note(c: AppContext, files: list[tuple[bytes, str, str]]) -> str:
+    """Notiz wie beim E-Mail-Import, aber nur mit Dateien, die auch in einem Beleg „für alle“ stecken: Sonst erführe die
+    Familie von einem Beleg „Nur für mich“, auch wenn dieser hier erst später „für alle“ wird."""
+    shown = known_files(c, files)
+    files = [f for f in files if hashlib.sha256(f[0]).hexdigest() in shown]
     names = ", ".join(f"{textsafe.clean(name[:200])} (schon gespeichert)" for _, _, name in files)
     return f"Nicht übernommen: {names}" if names else ""
 
@@ -807,7 +806,7 @@ def _store_new(c: AppContext, user_id: int, user_key: bytes, raw: list, known: l
     with _store_lock:
         new, late = leave_out_known(c, raw, user_id, user_key)
         if known := known + late:
-            meta["notes"] = "\n".join(x for x in (meta["notes"], left_out_note(c, known, visibility)) if x)[:5000]
+            meta["notes"] = "\n".join(x for x in (meta["notes"], left_out_note(c, known)) if x)[:5000]
         doc_id, dek = store_document(c, user_id, visibility, c.family_key if visibility == "shared" else user_key,
                                      [p for p, f in zip(pages, raw) if f in new], meta, quick=True, **options)
     return doc_id, dek, known

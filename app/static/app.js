@@ -382,7 +382,7 @@ async function resume() {
   if (document.visibilityState !== "visible") return;
   shownAt = Date.now();
   const again = () => { const b = $("#retry"); if (b) b.click(); };
-  if (!state.user) return again();
+  if (!state.user || location.hash.startsWith("#/einladung/")) return again(); // Einladung: hier wechselt gleich der Benutzer
   if ((state.picking && $("#camIn")) || state.last !== state.user.id || $("#sheet-root [data-keep]")) return;
   const was = state.user.id;
   try {
@@ -1372,7 +1372,7 @@ async function viewDoc(id) {
   const fields = Object.entries(DOC_FIELDS).map(([k, [sel, from, to]]) => ({ k, el: $(sel), from, to: to || ((v) => v) })).filter((f) => f.el);
   const saved = Object.fromEntries(fields.map((f) => [f.k, readField(f.el)])); // Stand am Server, wie ihn das Feld zeigt
   const mine = () => Object.fromEntries(fields.map((f) => [f.k, readField(f.el)]).filter(([k, v]) => v !== saved[k]));
-  viewDoc.mine = () => (view.isConnected ? mine() : {});
+  viewDoc.mine = () => (view.isConnected ? { ...mine(), ...(mine().amount && { beside: readField($("#cu")) }) } : {});
   // Selbst eingetippter Betrag, der nicht der aufgedruckte ist (etwa in Euro umgerechnet)? Zahl wie am Server lesen: „1.234,56“
   const converted = () => {
     const a = mine().amount, n = a && a.replace(/[\s€]|\.(?=\d{3}(\D|$))/g, "").replace("−", "-").replace(",", ".");
@@ -1381,6 +1381,7 @@ async function viewDoc(id) {
   if (state.draft && state.draft.id === id) {
     // Sitzung war beim Bearbeiten abgelaufen
     for (const f of fields) if (f.k in state.draft.mine) setField(f.el, state.draft.mine[f.k]);
+    if (state.draft.mine.beside && converted()) setField($("#cu"), state.draft.mine.beside); // Währung neben dem eigenen Betrag
     toast("Nicht gesicherte Eingaben sind wieder da");
   }
   state.draft = null;
@@ -1446,11 +1447,14 @@ async function viewDoc(id) {
       for (const c of [d.meta.currency, (d.meta.extracted || {}).currency]) needOption($("#cu"), c, c);
       if (d.category) needOption($("#ca"), d.category.id, d.category.name);
       for (const f of fields) {
-        const v = f.from(d);
+        const v = f.from(d), was = saved[f.k];
         const fill = () => {
           // Neben einem umgerechneten Betrag bleibt die Währung stehen und wird mitgesichert, sonst gilt die erkannte
-          if (f.k === "currency" && converted()) saved.currency = v;
-          else if (readField(f.el) === saved[f.k]) { setField(f.el, v); saved[f.k] = readField(f.el); }
+          if (f.k === "currency" && converted()) {
+            saved.currency = v;
+            // Betrag danach doch noch geändert: neu entscheiden
+            $("#am").addEventListener("blur", () => { if (!converted() && readField(f.el) === was) saved.currency = was; fill(); }, { once: true });
+          } else if (readField(f.el) === saved[f.k]) { setField(f.el, v); saved[f.k] = readField(f.el); }
         };
         // gerade angetippt: nichts unter dem Finger ändern, erst beim Verlassen des Feldes (Währung: auch des Betrags)
         const act = [f.el, f.k === "currency" && $("#am")].find((el) => el === document.activeElement);
@@ -1559,7 +1563,7 @@ function suggestionChips(d) {
     ["doc_date", ex.date, d.meta.doc_date, fmtDate(ex.date)],
     ["amount", ex.amount, d.meta.amount, fmtAmount(ex.amount, ex.currency)],
     ["doc_type", ex.doc_type, d.meta.doc_type, ex.doc_type],
-  ].filter(([, v, cur]) => v && v !== cur).forEach(([f, v, , shown]) => {
+  ].filter(([f, v, cur]) => v && (v !== cur || (f === "amount" && (ex.currency || "EUR") !== (d.meta.currency || "EUR")))).forEach(([f, v, , shown]) => {
     out[f] = `<div class="sugg-row"><button class="chip sugg" data-apply="${f}" data-value="${esc(v)}">${icon("check")}<span>Erkannt: <b>${esc(shown)}</b></span></button></div>`;
   });
   return out;

@@ -37,6 +37,7 @@ MAX_RESTORE_TOTAL = 50 * GIB  # höchstens so viele Bytes werden beim Wiederhers
 CHECKSUMS = "checksums.json"
 SMALL_FILES = {Path("manifest.json"), Path("keys/master.key")}  # werden ganz in den Speicher gelesen
 MAX_SMALL_FILE = 1024 * 1024
+MAX_CHECKSUMS = 64 * 1024 * 1024  # rund 500.000 Seiten
 
 
 def backup_config(ctx) -> dict:
@@ -114,9 +115,9 @@ def create_backup(ctx, dest_dir: Path) -> Path:
     if not cfg.get("key"):
         raise ValueError("Bitte zuerst eine Backup-Passphrase festlegen")
     dest_dir.mkdir(parents=True, exist_ok=True)
-    # Auch das letzte Backup halten: Eines aus der Zukunft (die Uhr ging vor) sähe nach dem Namen neuer aus
-    _make_room(ctx.settings, dest_dir, [*held(ctx), _last_check(ctx.settings).get("backup", "")])
     final = dest_dir / backup_name()
+    # Auch das neueste bis jetzt halten: Eines aus der Zukunft (die Uhr ging vor) sähe nach dem Namen neuer aus
+    _make_room(ctx.settings, dest_dir, [*held(ctx), final.name])
     tmp = final.with_suffix(".part")
     try:
         for _ in range(3):
@@ -194,9 +195,10 @@ def _checksum_file(settings) -> Path:
 def _last_check(settings) -> dict:
     """Ergebnis von _check_files beim letzten Backup."""
     try:
-        return json.loads(_checksum_file(settings).read_text())
+        last = json.loads(_checksum_file(settings).read_text())
     except (OSError, ValueError):
         return {}
+    return last if isinstance(last, dict) else {}
 
 
 def _damaged(ctx, last: dict) -> dict:
@@ -334,7 +336,8 @@ def extract(src, passphrase: str, staging: Path) -> dict:
                 continue
             if member.size < 0 or total + member.size > MAX_RESTORE_TOTAL:
                 raise bc.BackupError(f"Backup ist zu groß (höchstens {MAX_RESTORE_TOTAL // GIB} GB entpackt)")
-            if Path(member.name) in SMALL_FILES and member.size > MAX_SMALL_FILE:
+            limit = MAX_CHECKSUMS if Path(member.name) == Path(CHECKSUMS) else MAX_SMALL_FILE
+            if Path(member.name) in {*SMALL_FILES, Path(CHECKSUMS)} and member.size > limit:
                 raise bc.BackupError("Backup ist beschädigt (unerwarteter Eintrag)")
             target = staging / member.name
             target.parent.mkdir(parents=True, exist_ok=True)

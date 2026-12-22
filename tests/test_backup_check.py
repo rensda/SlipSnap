@@ -149,6 +149,17 @@ def test_backup_without_checksums_keeps_the_present_ones(app, admin, settings, t
     assert "1 Beleg fehlt" in app.state.ctx.backup.run(["folder"])["error"] and _days(share) == [1, 2, 3]
 
 
+def test_strange_checksums_are_ignored_or_rejected(app, admin, settings, tmp_path, names, monkeypatch):
+    c, share = _setup(app, admin, tmp_path)
+    admin.upload("shared")
+    settings.backups_dir.mkdir(parents=True, exist_ok=True)
+    (settings.backups_dir / "checksums.json").write_text("[1]")
+    assert c.backup.run(["folder"])["ok"]
+    monkeypatch.setattr(backup, "MAX_CHECKSUMS", 10)
+    with open(max(share.iterdir()), "rb") as f, pytest.raises(backup.bc.BackupError, match="unerwarteter Eintrag"):
+        backup.extract(f, PASS, tmp_path / "staging")
+
+
 def test_title_disappears_when_a_receipt_becomes_private(app, admin):
     c = app.state.ctx
     d = admin.upload("shared", title="Kaffeemaschine").json()["id"]

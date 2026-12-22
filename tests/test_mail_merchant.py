@@ -67,6 +67,9 @@ def test_payment_service_names_the_merchant():
     # Kassenbon mit Steuertabelle
     ("NETTO\nHauptstraße 5\n12345 Musterstadt\nMilch 1,19 B\nSumme 1,19\nBar 2,00\nRückgeld 0,81\nNetto MwSt Brutto\n1,11 0,08 1,19\n", "NETTO"),
     ("NETTO\nHauptstraße 5\n12345 Musterstadt\nMilch 1,19\nSumme 1,19\nVisa 1,19\nNetto MwSt Brutto\n1,11 0,08 1,19\n", "NETTO"),
+    # Steuertabelle auf dem Bon eines anderen Ladens, auch wenn „NETTO“ schon als Logo davorgesetzt wurde
+    ("Muster Handel GmbH\nMusterweg 5\nPreis\nNetto\nNetto 5,00\nBar 10,00\nRückgeld 5,00\n", "Muster Handel GmbH"),
+    ("NETTO\nMuster Handel GmbH\nMusterweg 5\n5020 Musterstadt\nRechnung Nr. 7\nPreis netto 5,00\n", "Muster Handel GmbH"),
     ("Hutchison Drei Austria GmbH\nRechnung\n", "DREI"),
     ("Drei\nwww.drei.at\nRechnung netto 20,00\n", "DREI"),
 ])

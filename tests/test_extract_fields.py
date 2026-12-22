@@ -60,6 +60,18 @@ def test_discount_taken_at_the_till_counts():
     # … und als Rechnungssumme
     ("Nettobetrag 1.000,00\nUSt 200,00\nBrutto 1.200,00", "1200.00"),
     ("Summe 1.000,00\nUSt 200,00\nBrutto: 1.200,00 €\nUmsatzsteuer gesamt 200,00", "1200.00"),
+    ("Nettobetrag 83,33 €\nUSt 20 % 16,67 €\nBrutto 100,00 €\nbezahlt mit PayPal\nOffener Betrag 0,00 €", "100.00"),
+    ("Zwischensumme 83,33 €\nUSt 20 % 16,67 €\nBrutto 100,00 €\nGesamtgewicht 12,50 kg", "100.00"),
+    ("Netto gesamt 83,33 €\nBrutto 100,00 €\nIhre Ersparnis gesamt 30,00 €", "100.00"),
+    ("Nettobetrag 83,33 €\nBrutto 100,00 €\nIm Betrag enthaltene Arbeitskosten 60,00 €", "100.00"),
+    ("Nettosumme 83,33 €\nUSt 16,67\nBrutto in EUR 100,00", "100.00"),
+    ("Fahrpreis 23,40\nBarzahlung 23,40\nOffener Betrag 0,00", "23.40"),
+    ("Zwischensumme 84,00 €\nVersand 5,90 €\nRechnungsbetrag 89,90 € - Versand nach Zahlung", "89.90"),
+    # Anzahlung schon bezahlt: Der Rest gilt, auch wenn irgendwo „fällig“ steht
+    ("Gesamtbetrag 500,00\nBereits bezahlte Anzahlung 200,00\nRestbetrag 300,00\nDie Anzahlung ist bei Auftragserteilung fällig.",
+     "300.00"),
+    ("Gesamtbetrag 500,00\nIhre Anzahlung 200,00 (war fällig am 01.03.2026)\nRestbetrag 300,00", "300.00"),
+    ("Gesamtbetrag 500,00\nabzgl. Anzahlung (zahlbar bei Auftrag) 200,00\nnoch zu zahlender Restbetrag 300,00", "300.00"),
     # die einzige Summe des Belegs, ohne Euro-Zeichen
     ("Auftragsbestätigung\nAuftragssumme 1.234,00", "1234.00"),
     ("Der Rechnungsbetrag von 89,90 wurde bereits bezahlt.", "89.90"),
@@ -106,6 +118,14 @@ def test_invoice_date_beats_order_delivery_and_due_date():
     ("Angebot vom 12.03.2026\nDatum / Leistungsdatum: 05.12.2026", "2026-12-05"),
     ("Vorstellung 20.12.2026 15:00\nGekauft: 18.12.2026 20:14", "2026-12-18"),
     ("Reparatur\nDatum: 02.11.2026\nGerät gekauft am 12.03.2026", "2026-11-02"),
+    ("20.12.2026\nReisedatum 12.07.2027", "2026-12-20"),
+    ("20.12.2026\nGültigkeitsdatum 31.12.2027", "2026-12-20"),
+    ("20.12.2026\nDatum Erstzulassung 03.04.2019", "2026-12-20"),
+    ("Rechnung Nr.: 4711 vom 02.11.2026\nBestelldatum 28.10.2026", "2026-11-02"),
+    ("Rechnung Nr. 4711 vom 02.11.2026\nBestelldatum 28.10.2026\nBei Mahnung 10,- Spesen", "2026-11-02"),
+    ("20.12.2026\nGutschrift Nr. 3\nRechnung 12 vom 12.10.2026", "2026-12-20"),
+    ("20.12.2026\nZahlungsbestätigung\nRechnung Nr. 12 vom 12.10.2026", "2026-12-20"),
+    ("Angebot vom 01.09.2026\nRechnung Nr. 12 vom 02.11.2026\nGutschrift Bonus 3,00", "2026-11-02"),
 ])
 def test_other_dates_do_not_replace_the_document_date(text, want):
     assert extract.find_date("Muster GmbH\n" + text + "\nBetrag 50,00\n").isoformat() == want
@@ -133,6 +153,9 @@ def test_types():
     ("Dr. Muster\nRechnung Nr. 5\nEinreichung bei Ihrer Versicherung (Polizze) möglich", "Rechnung"),
     ("Dr. Muster\nHonorarnote\nEinreichung bei Ihrer Versicherung (Polizze) möglich", "Rechnung"),
     ("Autohaus Muster\nRechnungsnummer: 55\nKasko Polizzennummer 12/34", "Rechnung"),
+    ("Autohaus Muster\nRechnung-Nr. 55\nPolizze: 55", "Rechnung"),
+    ("Autohaus Muster\nRechnung: 55\nPolizze: 55", "Rechnung"),
+    ("Autohaus Muster\nRechnung vom 5.5.2026\nPolizze: 55", "Rechnung"),
     ("Muster Versicherung AG\nPrämienvorschreibung\nRechnungsnummer 5\nPolizze 12/34", "Versicherung"),
 ])
 def test_invoice_that_mentions_a_policy(text, want):
@@ -162,7 +185,10 @@ def test_hotel_and_printed_name():
     ("Online-Shop Schuhwelt", "Schuhwelt"),
     ("Neues auf Schuhwelt", "Schuhwelt"),
     ("Rechnungsadresse\nEva Schuhwelt", "Schuhwelt"),  # Empfänger
+    ("Lieferschein Schuhwelt", "Schuhwelt"),
+    ("Kundeninformation Schuhwelt", "Schuhwelt"),
     ("Tischlerei Schuhwelt", "Tischlerei Schuhwelt"),
+    ("Haus zur Schuhwelt", "Haus zur Schuhwelt"),
 ])
 def test_sentence_ending_with_the_domain_is_not_the_name(line, want):
     assert extract.find_merchant(f"{line}\nwww.schuhwelt.at\nservice@schuhwelt.at\nSumme 50,00\n") == want

@@ -408,7 +408,7 @@ def test_new_backup_survives_one_from_the_future(app, admin, tmp_path, monkeypat
     cl.post("/api/backup/targets/folder/settings", json={"path": str(share)})
     for pid in ("folder", "server"):
         cl.post(f"/api/backup/targets/{pid}/schedule", json={"enabled": True, "hour": 3, "keep": 1})
-    names = [f"SlipSnap-Backup-{day}_030000.slipsnap" for day in ("2030-01-01", "2026-03-01", "2026-03-02")]
+    names = [f"SlipSnap-Backup-{day}_030000.slipsnap" for day in ("2030-01-01", "2026-03-01", "2026-03-02", "2026-03-03")]
     made = iter(names)
     monkeypatch.setattr(backup, "backup_name", lambda now=None: next(made))
     for n in range(3):

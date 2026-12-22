@@ -115,7 +115,8 @@ def test_left_out_private_files_are_not_revealed(family):
     assert "geheim" not in json.dumps([admin.client.get(u).json() for u in ("/api/docs", "/api/audit")]
                                       + [_detail(admin, r.json()["id"])])
     r = _send(anna, "geheim.jpg", "noch.jpg", visibility="private")
-    assert r.json()["meta"]["notes"] == "Nicht übernommen: geheim.jpg (schon gespeichert)"
+    assert r.json()["left_out"].startswith("Gesichert ohne „geheim.jpg“")
+    assert r.json()["meta"]["notes"] == ""  # auch dieser Beleg kann später „für alle“ werden
     # Der Admin darf Annas Datei anlegen, ohne davon zu erfahren
     r = _send(admin, "geheim.jpg", "xyz.jpg")
     assert "left_out" not in r.json() and len(r.json()["pages"]) == 2
