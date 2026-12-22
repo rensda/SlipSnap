@@ -65,7 +65,8 @@ def create_backup(ctx, dest_dir: Path) -> Path:
     with open(tmp, "wb") as raw:
         t, m, p = cfg["params"]
         enc = bc.EncryptingWriter(raw, bytes.fromhex(cfg["key"]), bytes.fromhex(cfg["salt"]), t, m, p)
-        with tarfile.open(fileobj=enc, mode="w|gz") as tar:
+        # ohne gzip: Datenbank und Belege sind verschlüsselt und lassen sich nicht weiter verkleinern
+        with tarfile.open(fileobj=enc, mode="w|") as tar:
             # Datenbank konsistent kopieren: Schreibsperre halten, Hauptdatei + WAL sichern
             with ctx.db.transaction() as conn:
                 version = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
@@ -112,7 +113,8 @@ def extract(src, passphrase: str, staging: Path) -> dict:
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True)
     total = 0
-    with tarfile.open(fileobj=reader, mode="r|gz") as tar:
+    gz = reader.peek(2)[:2] == b"\x1f\x8b"  # ältere Backups sind zusätzlich mit gzip gepackt
+    with tarfile.open(fileobj=reader, mode="r|gz" if gz else "r|") as tar:
         for member in tar:
             if not member.isfile() or not _safe_member(member.name):
                 continue
@@ -130,6 +132,8 @@ def extract(src, passphrase: str, staging: Path) -> dict:
             if written != member.size:
                 raise bc.BackupError("Backup ist beschädigt (Datei unvollständig)")
             total += written
+    while reader.read(bc.CHUNK):  # Füllmaterial nach dem Ende des Archivs
+        pass
     if not reader.raw.done:
         raise bc.BackupError("Backup-Datei ist unvollständig")
     manifest_path = staging / "manifest.json"

@@ -381,3 +381,56 @@ def test_backup_header_argon2_params_capped():
         head = backup_crypto.MAGIC + salt + struct.pack(">BIB", t, m, p)
         with pytest.raises(backup_crypto.BackupError):
             backup_crypto.read_header(io.BytesIO(head))
+
+
+def test_backup_is_not_compressed_and_old_gzip_backups_still_restore(app, admin, monkeypatch, tmp_path):
+    """Datenbank und Belege sind schon verschlüsselt, gzip kostet nur Zeit. Ältere Backups sind noch damit gepackt."""
+    admin.upload("private", title="Alt")
+    admin.client.post("/api/backup/passphrase", json={"passphrase": PASS})
+    modes = []
+    real = backup.tarfile.open
+
+    def spy(*a, mode, **k):
+        modes.append(mode)
+        return real(*a, mode=mode, **k)
+
+    def old_format(*a, mode, **k):
+        return real(*a, mode="w|gz", **k)
+
+    monkeypatch.setattr(backup.tarfile, "open", spy)
+    new = admin.client.get("/api/backup/download").content
+    assert modes == ["w|"]
+    monkeypatch.setattr(backup.tarfile, "open", old_format)
+    old = admin.client.get("/api/backup/download").content
+    monkeypatch.undo()
+    for i, blob in enumerate((new, old)):
+        staging = tmp_path / f"staging{i}"
+        assert backup.extract(io.BytesIO(blob), PASS, staging)["documents"] == 1
+        assert len(list(staging.rglob("*.bin"))) == 2  # Seite und Vorschaubild
+    r = admin.client.post("/api/backup/restore", data={"passphrase": PASS},
+                          files={"file": ("alt.slipsnap", old, "application/octet-stream")})
+    assert r.status_code == 200, r.text
+
+
+def test_restore_when_archive_ends_at_block_boundary(app, admin, tmp_path):
+    """Hinter dem Ende-Zeichen des Archivs steht noch Füllmaterial. Liegt es allein im letzten verschlüsselten
+    Block, darf das Backup trotzdem nicht als unvollständig gelten."""
+    admin.client.post("/api/backup/passphrase", json={"passphrase": PASS})
+    first = tmp_path / "first"
+    backup.extract(io.BytesIO(admin.client.get("/api/backup/download").content), PASS, first)
+    parts = {p.relative_to(first).as_posix(): p.read_bytes() for p in first.rglob("*") if p.is_file()}
+    used = sum(512 + -(-len(d) // 512) * 512 for d in parts.values()) + 512
+    record, chunk = backup.tarfile.RECORDSIZE, backup_crypto.CHUNK
+    # Füllgröße: Ende-Zeichen am Schluss eines tar-Satzes, Grenze der Verschlüsselung im Satz danach
+    fill = next(n for n in range(0, 20 * chunk, 512)
+                if (used + n + 512) % record == 0 and -(used + n + 512) % chunk < record)
+    parts["files/ab/x.bin"] = b"x" * fill
+    salt, out = b"s" * 16, io.BytesIO()
+    enc = backup_crypto.EncryptingWriter(out, backup_crypto.derive_key(PASS, salt), salt)
+    with backup.tarfile.open(fileobj=enc, mode="w|") as tar:
+        for name, data in parts.items():
+            backup._add_bytes(tar, name, data)
+    enc.close()
+    assert "documents" in backup.extract(io.BytesIO(out.getvalue()), PASS, tmp_path / "second")
+    with pytest.raises(backup_crypto.BackupError):  # wirklich abgeschnitten fällt weiterhin auf
+        backup.extract(io.BytesIO(out.getvalue()[:-100]), PASS, tmp_path / "third")
