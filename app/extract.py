@@ -449,17 +449,28 @@ def guess_type(text: str) -> str | None:
 
 
 # --- Einzelposten (Kassenbon) -------------------------------------------------
-ITEM_END = re.compile(r"\b(summe|zu\s*zahlen|gesamt|total|zwischensumme)\b", re.I)
+ITEM_END = re.compile(r"\b(summe|zu\s*zahlen|gesamt|(?:sub-?)?totale?|zwischensumme|celkem|összesen|ukupno|skupaj)\b", re.I)
 ITEM_SKIP = re.compile(
     r"\b(uid|atu\d|filiale|tel\.?|telefon|fax|www|mwst|ust|steuer|netto|brutto|bar|rückgeld|retour|gegeben|"
     r"karte|bankomat|kassa|kasse|bon\s*nr|beleg|datum|uhrzeit|danke|öffnungszeit|eur\s*$)",
     re.I,
 )
-ITEM_PRICE = re.compile(r"^(.*?[A-Za-zÄÖÜäöüß].*?)\s+(-?\d{1,4}(?:\.\d{3})*,\d{2})\s*(?:[A-H]|\*|€|EUR)?\s*$")
-ITEM_QTY = re.compile(r"^\s*(\d+(?:,\d+)?)\s*(?:stk\.?|st\.?|kg)?\s*[x×*]\s*(-?\d+,\d{2})(?:\s+(-?\d+,\d{2}))?", re.I)
+# Preis mit Komma oder Punkt (BILLA druckt „2.79“), dahinter das Steuerkennzeichen: Buchstabe (SPAR „K“ für 4,9 %)
+# oder Ziffer (dm „1“), auch ohne Leerzeichen gelesen („5,12K“)
+_P = r"-?\d{1,4}(?:\.\d{3})*[.,]\d{2}"
+ITEM_PRICE = re.compile(rf"^(.*?[A-Za-zÄÖÜäöüß].*?)\s+[€£$]?({_P})\s*([A-Z]|\b\d|\*|€|EUR)?\s*$")
+ITEM_QTY = re.compile(rf"^\s*(\d+(?:[.,]\d+)?)\s*(?:stk\.?|st\.?|kg|l)?\s*[x×*]\s*({_P}\d?)(?:\s*(?:EUR|€)?\s*/\s*(?:kg|l|stk?)\b)?"
+                      rf"(?:\s+({_P}))?\s*[A-Z\d*]?\s*$", re.I)
+# Mengenzeile, bei der die Texterkennung das „x“ verschluckt hat („2 2,19 4,38 B“): gilt nur, wenn die Rechnung aufgeht
+ITEM_QTY_NO_X = re.compile(rf"^\s*(\d+(?:,\d+)?)\s+({_P})\s+({_P})\s*[A-Z\d*]?\s*$")
+# „2x 1,65 Babylove 3,30“ (dm): Menge und Einzelpreis vor dem Namen
+ITEM_QTY_FIRST = re.compile(rf"^(\d+)\s*(?:stk?\.?\s*)?[x×*]\s*({_P})\s+(.*[A-Za-zÄÖÜäöüß].*)$", re.I)
+# Menge/Einzelpreis am Ende des Namens: „4x 0,39“, „0,85 x 3“, „x 0,59“, oder nur der Einzelpreis
+NAME_QTY_END = re.compile(rf"\s+(?:(\d+(?:,\d+)?)\s*(?:kg|l|stk?)?\s*[x×*]\s*|[x×*]\s*)?({_P}\d?)(?:\s*[x×*]\s*(\d+))?$", re.I)
+PRICE_ONLY = re.compile(rf"^({_P})\s*[A-Z*]?$")
 MAX_ITEMS = 150
 # Hinweis auf den Preis vor der Aktion – niemals ein eigener Artikel
-OLD_PRICE = re.compile(r"\balt(?:er|\.)?\s*preis\b", re.I)
+OLD_PRICE = re.compile(r"\balt(?:er|\.)?\s*preis\b|^statt\b", re.I)
 
 
 # Rabatte bleiben als Einzelposten (damit die Summe stimmt), immer negativ, und zählen nie als Produkt.
@@ -478,7 +489,7 @@ NOT_ITEM_WHOLE = re.compile(  # nur als ganze Zeile, damit „Barilla“ oder �
 )
 NOT_ITEM_START = re.compile(
     r"^(zu\s*zahlen|mwst|m\.w\.st|ust\b|bankomat|kredit\s*karte|debit|visa\b|master\s*card|maestro|v\s*pay|"
-    r"apple\s*pay|google\s*pay|gutschein|trinkgeld|jö\b|joe\b)",
+    r"apple\s*pay|google\s*pay|gutschein(?!rabatt)|trinkgeld|jö\b|joe\b)",
     re.I,
 )
 
@@ -503,67 +514,112 @@ def clean_items(items: list) -> list:
 
 
 def _dec(s: str) -> Decimal:
-    return Decimal(s.replace(".", "").replace(",", "."))
+    s = s.replace(",", ".")
+    whole, _, cents = s.rpartition(".")  # letzter Punkt trennt die Nachkommastellen
+    return Decimal(whole.replace(".", "") + "." + cents) if whole else Decimal(s)
+
+
+def _fits(qty: Decimal, unit: Decimal, total: Decimal) -> bool:
+    return abs(qty * unit - total) <= Decimal("0.02")
+
+
+def _prefixes(items: list[dict]) -> list[dict]:
+    """Führende Menge („1 Puzzle“, „2x Schnitzel“) und Steuerkennzeichen vor dem Preis („Saft B“) vom Namen
+    trennen – ohne „x“ nur, wenn die meisten Zeilen so aussehen („7 Days Croissant“ bleibt)."""
+    lead = [re.match(r"([1-9]\d?)\s*([x×*]?)\s*(?=[A-Za-zÄÖÜäöü])(?!(?:k?g|[mc]?l|[mc]?m|er)\b)(.{2,})$", i["name"], re.I)
+            for i in items]
+    tax = [re.match(r"(.*\S)\s+[A-E]$", i["name"]) for i in items]
+    many = max(2, len(items) * 0.6)
+    lead_all = sum(m is not None for m in lead) >= many
+    tax_all = sum(m is not None for m in tax) >= many
+    for it, l, t in zip(items, lead, tax):
+        if l and (l[2] or lead_all or it["qty"] == int(l[1]) or len(items) == 1 and l[1] == "1"):
+            it["name"] = l[3]
+            if it["qty"] == 1:
+                it["qty"] = float(l[1])
+        if t and tax_all:
+            it["name"] = it["name"][:-1].strip()
+    return items
 
 
 def find_items(text: str) -> list[dict]:
     """Artikelzeilen eines Kassenbons: Name, Menge, Preis (Gesamtpreis der Zeile)."""
     items: list[dict] = []
     qty_pending = None
-    name_only = None  # Artikelname ohne Preis (z. B. Obst, Preis folgt in der Gewichtszeile)
-    last_text = None  # letzte Zeile ohne Preis, für „alter Preis“-Zeilen
+    last_text = None  # letzte Zeile ohne Preis: Artikelname, dessen Preis in einer der nächsten Zeilen steht
+    subtotal = False  # nach der Zwischensumme zählen nur noch Rabatte
+    comma = re.search(r"\d,\d{2}\b", text)
     for raw in text.splitlines():
         line = re.sub(r"\s+", " ", raw).strip()
         if not line:
             continue
         if ITEM_END.search(line) and items:
-            break
+            if not re.search(r"zwischensumme|sub-?total", line, re.I):
+                break
+            subtotal = True
+            continue
         q = ITEM_QTY.match(line)
+        if not q and (q := ITEM_QTY_NO_X.match(line)) and not _fits(_dec(q[1]), _dec(q[2]), _dec(q[3])):
+            q = None
         if q:
-            qty, unit = _dec(q.group(1)), _dec(q.group(2))
-            total = _dec(q.group(3)) if q.group(3) else qty * unit
+            qty, unit = Decimal(q.group(1).replace(",", ".")), _dec(q.group(2))
+            total = _dec(q.group(3)) if q.group(3) else (qty * unit).quantize(Decimal("0.01"))
             prev = items[-1] if items else None
-            if name_only and q.group(3):
-                items.append({"name": name_only[:80], "qty": float(qty), "price": f"{total:.2f}"})
+            if last_text and q.group(3):
+                items.append({"name": last_text[:80], "qty": float(qty), "price": f"{total:.2f}"})
+                last_text = None
             elif prev and prev["qty"] == 1 and Decimal(prev["price"]) == total:
                 prev["qty"] = float(qty)  # Mengenzeile unter dem Artikel
             else:
-                qty_pending = (qty, total)  # Mengenzeile über dem Artikel
-            name_only = last_text = None
+                qty_pending = (qty, total)  # Mengenzeile über dem Artikel (oder vor „alter Preis“)
             continue
         m = ITEM_PRICE.match(line)
+        if m and comma and "," not in m[2] and not m[3]:
+            m = None  # „Tisch 4 18.30“, „Lieferung am 12.05“: Uhrzeit oder Datum
         if OLD_PRICE.search(line):
             # „alter Preis: 20,25   15,19“: der letzte Betrag ist der neue Preis des Artikels darüber
             if m and last_text and re.search(r"\d,\d{2}.*\d,\d{2}", line):
-                items.append({"name": last_text[:80], "qty": 1.0, "price": f"{_dec(m.group(2)):.2f}"})
-            name_only = last_text = None
+                items.append({"name": last_text[:80], "qty": float(qty_pending[0]) if qty_pending else 1.0,
+                              "price": f"{_dec(m.group(2)):.2f}"})
+            last_text = qty_pending = None
             continue
-        if not m or ITEM_SKIP.search(m.group(1)):
-            last_text = line.strip(" .:-*") if re.fullmatch(r"[A-Za-zÄÖÜäöüß][\w ÄÖÜäöüß.,%/&'-]{1,60}", line) \
+        # Preis allein in der Zeile unter dem Namen; vor dem ersten Artikel nur mit Menge („1 Bausteine“), sonst Kopfzeile
+        if last_text and (items or last_text[0].isdigit()) and (p := PRICE_ONLY.match(line)):
+            m = re.match(r"(.*)()", last_text)
+            price = _dec(p[1])
+        elif not m or ITEM_SKIP.search(m.group(1)):
+            last_text = line.strip(" .:-*") if re.fullmatch(r"\*?\d{0,2} ?[A-Za-zÄÖÜäöüß][\w ÄÖÜäöüß.,%/&'-]{1,60}", line) \
                 and not ITEM_SKIP.search(line) else None
-            name_only = line.strip(" .:-*") if (items or qty_pending) and re.fullmatch(r"[A-Za-zÄÖÜäöüß][\w ÄÖÜäöüß.,%/&'-]{1,60}", line) \
-                and not ITEM_SKIP.search(line) else None
             continue
-        name_only = last_text = None
-        name = re.sub(r"\s+\d+(?:,\d+)?\s*[x×*]\s*\d+,\d{2}$", "", m.group(1)).strip(" .:-*")
-        if len(re.sub(r"[^A-Za-zÄÖÜäöüß]", "", name)) < 2:
+        else:
+            price = _dec(m.group(2))
+        last_text = None
+        name, qty = m.group(1).strip(), Decimal(1)
+        if (f := ITEM_QTY_FIRST.match(name)) and _fits(Decimal(f[1]), _dec(f[2]), price):
+            name, qty = f[3], Decimal(f[1])
+        elif e := NAME_QTY_END.search(name):
+            n = e[1] or e[3] or ((h := re.match(r"\d{1,3}(?=\s*[x×*]?\s+\D)", name)) and h[0])  # „2 Kaffee 3,50 7,00“
+            if n and _fits(n := Decimal(n.replace(",", ".")), _dec(e[2]), price):
+                name, qty = name[:e.start()], n
+        name = name.strip(" .:-*")
+        if len(re.sub(r"[^A-Za-zÄÖÜäöüß]", "", name)) < 2 or not is_item_name(name):
             continue
-        if not is_item_name(name):
-            continue
-        price = _dec(m.group(2))
         if DISCOUNT.search(name) and price > 0:
             price = -price
-        qty = qty_pending[0] if qty_pending and qty_pending[1] == price else 1
+        if subtotal and price > 0:
+            continue
+        if qty == 1 and qty_pending and qty_pending[1] == price:
+            qty = qty_pending[0]
         items.append({"name": name[:80], "qty": float(qty), "price": f"{price:.2f}"})
         qty_pending = None
         if len(items) >= MAX_ITEMS:
             break
-    return items
+    return _prefixes(items)
 
 
 def extract(text: str, people: tuple[str, ...] = ()) -> dict:
     """people: Namen der SlipSnap-Benutzer – sie stehen als Empfänger auf Rechnungen, sind aber nie der Händler."""
-    text = "\n".join(_fix_total_words(l) for l in text.splitlines())
+    text = "\n".join(_fix_total_words(l[:500]) for l in text.splitlines())
     amount = find_amount(text)
     dt = find_date(text)
     doc_type = guess_type(text)

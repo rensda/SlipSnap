@@ -66,7 +66,7 @@ darf bleiben, keine Adresse, kein Slogan), sonst null,
   "total": tatsächlich bezahlter Endbetrag als Text mit Dezimalpunkt, z. B. "123.45", sonst null,
   "currency": Währung als ISO-Code, z. B. "EUR",
   "doc_type": eine dieser Arten, falls eindeutig: {types}; sonst null,
-  "items": Liste der Einzelposten [{{"name": Text, "qty": Zahl, "price": Gesamtpreis der Zeile als "1.23"}}], \
+  "items": Liste der Einzelposten [{{"name": Text, "qty": Zahl, "price": Gesamtpreis der Zeile als "1.23", Rabatte negativ}}], \
 leer wenn keine,
   "text": der vollständige aufgedruckte Text, Zeile für Zeile, mit \\n getrennt
 }}
@@ -182,7 +182,7 @@ def _str(v, cap: int) -> str | None:
     return v[:cap] if v and v.lower() not in {"null", "none", "unbekannt", "n/a"} else None
 
 
-def parse_amount(v) -> Decimal | None:
+def parse_amount(v, negative: bool = False) -> Decimal | None:
     if isinstance(v, bool) or v is None:
         return None
     if isinstance(v, (int, float)):
@@ -201,9 +201,9 @@ def parse_amount(v) -> Decimal | None:
         d = Decimal(s)
     except (InvalidOperation, ValueError):
         return None
-    if not d.is_finite() or d < 0 or d >= Decimal(10) ** 9:
+    if not d.is_finite() or (d < 0 and not negative) or abs(d) >= Decimal(10) ** 9:
         return None
-    return d.quantize(Decimal("0.01"))
+    return d.quantize(Decimal("0.01")) + 0  # aus -0.00 wird 0.00
 
 
 def parse_date(v, today: date | None = None) -> str | None:
@@ -232,7 +232,7 @@ def validate(raw: dict, doc_types: list[str] | None = None, today: date | None =
     for it in raw_items:
         if not isinstance(it, dict):
             continue
-        name, price = _str(it.get("name"), 80), parse_amount(it.get("price"))
+        name, price = _str(it.get("name"), 80), parse_amount(it.get("price"), negative=True)  # Rabatte
         if not name or price is None:
             continue
         qty = it.get("qty")
