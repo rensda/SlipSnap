@@ -1,144 +1,135 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="970" viewBox="0 0 1360 970"><rect width="1360" height="970" fill="#ffffff"/><text x="20.0" y="28.8" font-family="Helvetica, Arial, sans-serif" font-size="20" text-anchor="start" font-weight="bold" fill="#1a1a1a">SlipSnap – Architektur</text>
-<text x="20.0" y="52.5" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="start" fill="#555555">Ein Docker-Container im Heimnetz. Alles läuft lokal; Internet nur für optionale Backups (OneDrive, Google Drive), den E-Mail-Import und die KI-Erkennung.</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="970" viewBox="0 0 1360 970"><rect width="1360" height="970" fill="#ffffff"/><text x="20.0" y="28.8" font-family="Helvetica, Arial, sans-serif" font-size="20" text-anchor="start" font-weight="bold" fill="#1a1a1a">SlipSnap – Architecture</text>
+<text x="20.0" y="52.5" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="start" fill="#555555">One Docker container in the home network. Everything runs locally; internet only for optional backups (OneDrive, Google Drive), email import and AI recognition.</text>
 <rect x="20" y="70" width="240" height="560" rx="6" fill="#dae8fc" stroke="#6c8ebf"/>
-<text x="32" y="92" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1a1a1a">Handy / PC (Browser)</text>
+<text x="32" y="92" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1a1a1a">Phone / PC (browser)</text>
 <rect x="40" y="110" width="200" height="70" rx="8" fill="#dae8fc" stroke="#6c8ebf"/>
 <text x="140.0" y="134.7" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">PWA (Vanilla JS)</text>
-<text x="140.0" y="148.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Service Worker, als App auf dem</text>
-<text x="140.0" y="162.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Home-Bildschirm</text>
+<text x="140.0" y="148.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Service worker, installed as an</text>
+<text x="140.0" y="162.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">app on the home screen</text>
 <rect x="40" y="195" width="200" height="50" rx="8" fill="#dae8fc" stroke="#6c8ebf"/>
-<text x="140.0" y="216.6" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Kamera / Datei-Upload</text>
-<text x="140.0" y="230.7" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Fotos, PDFs, HEIC</text>
+<text x="140.0" y="216.6" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Camera / file upload</text>
+<text x="140.0" y="230.7" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Photos, PDFs, HEIC</text>
 <rect x="40" y="260" width="200" height="70" rx="8" fill="#dae8fc" stroke="#6c8ebf"/>
-<text x="140.0" y="277.8" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Teilen-Menü</text>
-<text x="140.0" y="291.9" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Share Target (Android) ·</text>
-<text x="140.0" y="305.7" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">iOS-Kurzbefehl mit</text>
-<text x="140.0" y="319.4" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Upload-Schlüssel</text>
+<text x="140.0" y="284.7" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Share menu</text>
+<text x="140.0" y="298.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Share target (Android) · iOS</text>
+<text x="140.0" y="312.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">shortcut with upload key</text>
 <rect x="40" y="345" width="200" height="70" rx="8" fill="#dae8fc" stroke="#6c8ebf"/>
 <text x="140.0" y="369.7" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Passkey (WebAuthn + PRF)</text>
-<text x="140.0" y="383.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Face ID / Fingerabdruck, liefert</text>
-<text x="140.0" y="397.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">den Benutzerschlüssel</text>
+<text x="140.0" y="383.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Face ID / fingerprint, provides</text>
+<text x="140.0" y="397.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">the user key</text>
 <rect x="40" y="430" width="200" height="60" rx="8" fill="#dae8fc" stroke="#6c8ebf"/>
-<text x="140.0" y="456.6" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Drucken / Als PDF</text>
-<text x="140.0" y="470.7" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">über das Teilen-Menü</text>
+<text x="140.0" y="456.6" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Print / save as PDF</text>
+<text x="140.0" y="470.7" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">via the share menu</text>
 <rect x="40" y="505" width="200" height="105" rx="8" fill="#dae8fc" stroke="#6c8ebf"/>
-<text x="140.0" y="533.5" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">iCloud Drive</text>
-<text x="140.0" y="547.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Backup am Handy herunterladen</text>
-<text x="140.0" y="561.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">und in der Dateien-App sichern</text>
-<text x="140.0" y="575.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">(Apple hat keine</text>
-<text x="140.0" y="588.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Server-Schnittstelle)</text>
+<text x="140.0" y="540.3" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">iCloud Drive</text>
+<text x="140.0" y="554.4" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Download the backup on the phone</text>
+<text x="140.0" y="568.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">and save it in the Files app</text>
+<text x="140.0" y="581.9" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">(Apple offers no server API)</text>
 <rect x="300" y="70" width="740" height="880" rx="6" fill="#f5f5f5" stroke="#666666"/>
-<text x="312" y="92" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1a1a1a">Unraid-Server (Heimnetz)</text>
+<text x="312" y="92" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1a1a1a">Unraid server (home network)</text>
 <rect x="320" y="105" width="700" height="575" rx="6" fill="#d5e8d4" stroke="#82b366"/>
-<text x="332" y="127" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1a1a1a">Container SlipSnap · ghcr.io/rensda/slipsnap · Python 3.14 · läuft als 99:100 · read-only</text>
+<text x="332" y="127" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1a1a1a">SlipSnap container · ghcr.io/rensda/slipsnap · Python 3.14 · runs as 99:100 · read-only</text>
 <rect x="340" y="145" width="660" height="50" rx="8" fill="#d5e8d4" stroke="#82b366"/>
-<text x="670.0" y="159.7" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Uvicorn + FastAPI · HTTPS :8443</text>
-<text x="670.0" y="173.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">CSP · Origin-Prüfung bei schreibenden Aufrufen · Sitzungen nur im Arbeitsspeicher · Hinweise für Admins</text>
-<text x="670.0" y="187.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">(Zertifikat, Backup, Platz)</text>
+<text x="670.0" y="166.6" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Uvicorn + FastAPI · HTTPS :8443</text>
+<text x="670.0" y="180.7" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">CSP · origin check on write requests · sessions in memory only · notices for admins (certificate, backup, disk)</text>
 <rect x="340" y="215" width="206" height="115" rx="8" fill="#d5e8d4" stroke="#82b366"/>
-<text x="443.0" y="255.3" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Anmeldung</text>
-<text x="443.0" y="269.4" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Passkeys, Benutzer und Admin,</text>
-<text x="443.0" y="283.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Wiederherstellungsschlüssel,</text>
-<text x="443.0" y="296.9" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Upload-Schlüssel</text>
+<text x="443.0" y="262.2" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Sign-in</text>
+<text x="443.0" y="276.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Passkeys, users and admin,</text>
+<text x="443.0" y="290.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">recovery key, upload key</text>
 <rect x="567" y="215" width="206" height="115" rx="8" fill="#d5e8d4" stroke="#82b366"/>
-<text x="670.0" y="248.4" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Dokumente</text>
-<text x="670.0" y="262.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Erfassen, Kategorien, Arten,</text>
-<text x="670.0" y="276.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Jahr/Monat, smarte Suche,</text>
-<text x="670.0" y="290.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Favoriten, Trends, Papierkorb,</text>
-<text x="670.0" y="303.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Protokoll</text>
+<text x="670.0" y="248.4" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Documents</text>
+<text x="670.0" y="262.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Capture, categories, types,</text>
+<text x="670.0" y="276.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">year/month, smart search,</text>
+<text x="670.0" y="290.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">favorites, trends, trash, audit</text>
+<text x="670.0" y="303.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">log</text>
 <rect x="794" y="215" width="206" height="115" rx="8" fill="#d5e8d4" stroke="#82b366"/>
 <text x="897.0" y="262.2" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Export</text>
-<text x="897.0" y="276.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">PDF (durchsuchbar), Drucken, ZIP</text>
-<text x="897.0" y="290.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">mit PDFs + Übersicht.csv</text>
+<text x="897.0" y="276.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">PDF (searchable), print, ZIP with</text>
+<text x="897.0" y="290.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">PDFs + Übersicht.csv</text>
 <rect x="340" y="350" width="206" height="130" rx="8" fill="#d5e8d4" stroke="#82b366"/>
-<text x="443.0" y="390.9" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Aufbereitung beim Erfassen</text>
-<text x="443.0" y="405.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">PDF entschärfen · Bild</text>
-<text x="443.0" y="418.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">dekodieren, EXIF/GPS entfernen ·</text>
-<text x="443.0" y="432.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Duplikate per SHA-256 · sofort</text>
-<text x="443.0" y="446.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">verschlüsselt ablegen</text>
+<text x="443.0" y="397.8" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Processing on capture</text>
+<text x="443.0" y="411.9" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Disarm PDFs · decode image, strip</text>
+<text x="443.0" y="425.7" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">EXIF/GPS · duplicates via SHA-256</text>
+<text x="443.0" y="439.4" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">· stored encrypted right away</text>
 <rect x="567" y="350" width="206" height="130" rx="8" fill="#d5e8d4" stroke="#82b366"/>
-<text x="670.0" y="370.3" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">OCR-Worker</text>
-<text x="670.0" y="384.4" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Foto drehen, begradigen,</text>
-<text x="670.0" y="398.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">zuschneiden ohne Textverlust,</text>
-<text x="670.0" y="411.9" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">max. 3000 px · RapidOCR (ONNX) +</text>
-<text x="670.0" y="425.7" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Tesseract, Poppler · Händler,</text>
-<text x="670.0" y="439.4" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Datum, Betrag, Art, Kategorie ·</text>
-<text x="670.0" y="453.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">RKSV-Code (zxing-cpp) · optional</text>
-<text x="670.0" y="466.9" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">KI</text>
+<text x="670.0" y="377.2" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">OCR worker</text>
+<text x="670.0" y="391.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Rotate, deskew and crop photo</text>
+<text x="670.0" y="405.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">without losing text, max. 3000 px</text>
+<text x="670.0" y="418.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">· RapidOCR (ONNX) + Tesseract,</text>
+<text x="670.0" y="432.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Poppler · merchant, date, amount,</text>
+<text x="670.0" y="446.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">type, category · RKSV code</text>
+<text x="670.0" y="460.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">(zxing-cpp) · optional AI</text>
 <rect x="794" y="350" width="206" height="130" rx="8" fill="#d5e8d4" stroke="#82b366"/>
-<text x="897.0" y="377.2" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Hintergrunddienste</text>
-<text x="897.0" y="391.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">E-Mail-Import (IMAP): AGB &amp; Co.</text>
-<text x="897.0" y="405.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">weglassen, Rechnung im Mailtext →</text>
-<text x="897.0" y="418.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">PDF (WeasyPrint, lädt nichts</text>
-<text x="897.0" y="432.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">nach) · Backups nach Zeitplan,</text>
-<text x="897.0" y="446.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">mit Nachholen und Belegprüfung ·</text>
-<text x="897.0" y="460.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Papierkorb (30 Tage)</text>
+<text x="897.0" y="377.2" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Background services</text>
+<text x="897.0" y="391.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Email import (IMAP): skip T&amp;Cs</text>
+<text x="897.0" y="405.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">etc., invoice in mail body → PDF</text>
+<text x="897.0" y="418.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">(WeasyPrint, loads nothing</text>
+<text x="897.0" y="432.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">remote) · scheduled backups with</text>
+<text x="897.0" y="446.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">catch-up and receipt check ·</text>
+<text x="897.0" y="460.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">trash (30 days)</text>
 <rect x="340" y="500" width="660" height="136" rx="8" fill="#ffe6cc" stroke="#d79b00"/>
-<text x="670.0" y="519.0" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Verschlüsselung (AES-256-GCM · HKDF · Argon2id)</text>
-<text x="354.0" y="541.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="start" fill="#1a1a1a">• Master-Schlüssel (/keys) → Datenbank-Schlüssel (SQLCipher) und Familienschlüssel</text>
-<text x="354.0" y="554.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="start" fill="#1a1a1a">• Benutzerschlüssel pro Person, nur im Arbeitsspeicher: per Passkey, Passphrase, Wiederherstellungs- oder Upload-Schlüssel</text>
-<text x="354.0" y="568.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="start" fill="#1a1a1a">• Dokumentschlüssel pro Dokument: verschlüsselt Dateien, Metadaten und erkannten Text</text>
-<text x="354.0" y="582.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="start" fill="#1a1a1a">   – „für alle“: eingepackt mit dem Familienschlüssel</text>
-<text x="354.0" y="596.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="start" fill="#1a1a1a">   – „nur für mich“: eingepackt mit dem Benutzerschlüssel (auch Admins können es nicht lesen)</text>
-<text x="354.0" y="609.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="start" fill="#1a1a1a">• Backups: als Ganzes mit der Backup-Passphrase verschlüsselt (Argon2id), enthalten auch den Master-Schlüssel</text>
+<text x="670.0" y="519.0" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Encryption (AES-256-GCM · HKDF · Argon2id)</text>
+<text x="354.0" y="541.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="start" fill="#1a1a1a">• Master key (/keys) → database key (SQLCipher) and family key</text>
+<text x="354.0" y="554.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="start" fill="#1a1a1a">• User key per person, in memory only: via passkey, passphrase, recovery key or upload key</text>
+<text x="354.0" y="568.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="start" fill="#1a1a1a">• Document key per document: encrypts files, metadata and recognized text</text>
+<text x="354.0" y="582.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="start" fill="#1a1a1a">   – “everyone”: wrapped with the family key</text>
+<text x="354.0" y="596.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="start" fill="#1a1a1a">   – “only me”: wrapped with the user key (not even admins can read it)</text>
+<text x="354.0" y="609.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="start" fill="#1a1a1a">• Backups: encrypted as a whole with the backup passphrase (Argon2id), also contain the master key</text>
 <path d="M340,715 A110.0,10 0 0 1 560,715 L560,785 A110.0,10 0 0 1 340,785 Z" fill="#fff2cc" stroke="#d6b656"/>
 <path d="M340,715 A110.0,10 0 0 0 560,715" fill="none" stroke="#d6b656"/>
 <text x="450.0" y="744.7" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">/data</text>
 <text x="450.0" y="758.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">slipsnap.db (SQLCipher) · files/</text>
-<text x="450.0" y="772.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">(verschlüsselt) · backups/</text>
+<text x="450.0" y="772.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">(encrypted) · backups/</text>
 <path d="M575,715 A62.5,10 0 0 1 700,715 L700,785 A62.5,10 0 0 1 575,785 Z" fill="#fff2cc" stroke="#d6b656"/>
 <path d="M575,715 A62.5,10 0 0 0 700,715" fill="none" stroke="#d6b656"/>
 <text x="637.5" y="744.7" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">/keys</text>
-<text x="637.5" y="758.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">master.key (separat</text>
-<text x="637.5" y="772.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">sichern!)</text>
+<text x="637.5" y="758.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">master.key (back up</text>
+<text x="637.5" y="772.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">separately!)</text>
 <path d="M715,715 A67.5,10 0 0 1 850,715 L850,785 A67.5,10 0 0 1 715,785 Z" fill="#fff2cc" stroke="#d6b656"/>
 <path d="M715,715 A67.5,10 0 0 0 850,715" fill="none" stroke="#d6b656"/>
-<text x="782.5" y="737.2" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">/certs (nur</text>
-<text x="782.5" y="752.2" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">lesen)</text>
-<text x="782.5" y="766.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">fullchain.pem,</text>
-<text x="782.5" y="780.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">privkey.pem</text>
+<text x="782.5" y="744.7" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">/certs (ro)</text>
+<text x="782.5" y="758.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">fullchain.pem,</text>
+<text x="782.5" y="772.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">privkey.pem</text>
 <path d="M865,715 A77.5,10 0 0 1 1020,715 L1020,785 A77.5,10 0 0 1 865,785 Z" fill="#fff2cc" stroke="#d6b656"/>
 <path d="M865,715 A77.5,10 0 0 0 1020,715" fill="none" stroke="#d6b656"/>
 <text x="942.5" y="744.7" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">/backup (optional)</text>
-<text x="942.5" y="758.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Ordner / NFS-Freigabe,</text>
-<text x="942.5" y="772.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">in Unraid eingebunden</text>
+<text x="942.5" y="758.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Folder / NFS share,</text>
+<text x="942.5" y="772.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">mounted in Unraid</text>
 <rect x="340" y="845" width="260" height="80" rx="8" fill="#f8cecc" stroke="#b85450"/>
-<text x="470.0" y="881.6" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Container ClamAV (optional)</text>
+<text x="470.0" y="881.6" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">ClamAV container (optional)</text>
 <text x="470.0" y="895.7" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">clamav/clamav · clamd TCP 3310</text>
 <rect x="1080" y="70" width="260" height="130" rx="6" fill="#f5f5f5" stroke="#666666" stroke-dasharray="6 4"/>
-<text x="1092" y="92" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1a1a1a">Heimnetz</text>
+<text x="1092" y="92" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1a1a1a">Home network</text>
 <rect x="1100" y="105" width="220" height="75" rx="8" fill="#f5f5f5" stroke="#666666"/>
-<text x="1210.0" y="132.2" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Backup-Ziele im Netz</text>
-<text x="1210.0" y="146.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">SMB 2/3 · SFTP (Host-Schlüssel wird</text>
-<text x="1210.0" y="160.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">gemerkt)</text>
+<text x="1210.0" y="132.2" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">LAN backup destinations</text>
+<text x="1210.0" y="146.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">SMB 2/3 · SFTP (host key is</text>
+<text x="1210.0" y="160.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">remembered)</text>
 <rect x="1080" y="230" width="260" height="345" rx="6" fill="#f5f5f5" stroke="#666666" stroke-dasharray="6 4"/>
 <text x="1092" y="252" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1a1a1a">Internet (optional)</text>
 <rect x="1100" y="265" width="220" height="60" rx="8" fill="#f5f5f5" stroke="#666666"/>
-<text x="1210.0" y="284.7" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">E-Mail-Postfächer</text>
-<text x="1210.0" y="298.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">IMAP, ein oder mehrere Konten, neue</text>
-<text x="1210.0" y="312.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Mails</text>
+<text x="1210.0" y="284.7" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Mailboxes</text>
+<text x="1210.0" y="298.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">IMAP, one or more accounts, new</text>
+<text x="1210.0" y="312.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">mail</text>
 <rect x="1100" y="340" width="220" height="60" rx="8" fill="#f5f5f5" stroke="#666666"/>
 <text x="1210.0" y="359.7" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">OneDrive</text>
-<text x="1210.0" y="373.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Microsoft Graph, OAuth (eigene</text>
-<text x="1210.0" y="387.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">App-Registrierung)</text>
+<text x="1210.0" y="373.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Microsoft Graph, OAuth (your own</text>
+<text x="1210.0" y="387.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">app registration)</text>
 <rect x="1100" y="415" width="220" height="60" rx="8" fill="#f5f5f5" stroke="#666666"/>
 <text x="1210.0" y="434.7" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Google Drive</text>
-<text x="1210.0" y="448.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Drive API, OAuth (nur eigene</text>
-<text x="1210.0" y="462.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Dateien)</text>
+<text x="1210.0" y="448.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Drive API, OAuth (only its own</text>
+<text x="1210.0" y="462.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">files)</text>
 <rect x="1100" y="490" width="220" height="70" rx="8" fill="#f5f5f5" stroke="#666666"/>
-<text x="1210.0" y="500.9" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">KI-Anbieter</text>
-<text x="1210.0" y="515.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Belegbild bzw. PDF-Seiten an</text>
-<text x="1210.0" y="528.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">OVHcloud, Mistral oder eigenen</text>
-<text x="1210.0" y="542.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Anbieter · auch bei „Text neu“ ·</text>
-<text x="1210.0" y="556.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">standardmäßig aus</text>
+<text x="1210.0" y="507.8" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">AI provider</text>
+<text x="1210.0" y="521.9" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Image or PDF pages to OVHcloud,</text>
+<text x="1210.0" y="535.7" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Mistral or own provider · also on</text>
+<text x="1210.0" y="549.4" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">re-read · off by default</text>
 <rect x="1080" y="595" width="260" height="280" rx="6" fill="#e1d5e7" stroke="#9673a6" stroke-dasharray="6 4"/>
 <text x="1092" y="617" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1a1a1a">GitHub</text>
 <rect x="1100" y="630" width="220" height="105" rx="8" fill="#e1d5e7" stroke="#9673a6"/>
-<text x="1210.0" y="658.5" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">GitHub Actions</text>
-<text x="1210.0" y="672.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Tests · pip-audit · Trivy · CodeQL</text>
-<text x="1210.0" y="686.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">bei jedem Push und täglich (Neubau</text>
-<text x="1210.0" y="700.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">mit Sicherheitsupdates) ·</text>
-<text x="1210.0" y="713.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Dependabot</text>
+<text x="1210.0" y="665.3" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">GitHub Actions</text>
+<text x="1210.0" y="679.4" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Tests · pip-audit · Trivy · CodeQL</text>
+<text x="1210.0" y="693.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">on every push and daily (rebuild</text>
+<text x="1210.0" y="706.9" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">with security updates) · Dependabot</text>
 <rect x="1100" y="755" width="220" height="85" rx="8" fill="#e1d5e7" stroke="#9673a6"/>
 <text x="1210.0" y="794.1" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">ghcr.io</text>
 <text x="1210.0" y="808.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Image rensda/slipsnap:latest</text>
@@ -146,8 +137,8 @@
 <path d="M340.0,170.0 L331.0,174.5 L331.0,165.5 Z" fill="#555555"/>
 <rect x="257.9" y="131.2" width="70.1" height="13.8" fill="#ffffff"/>
 <text x="293.0" y="140.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#333333">HTTPS :8443</text>
-<rect x="252.1" y="145.0" width="81.8" height="13.8" fill="#ffffff"/>
-<text x="293.0" y="154.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#333333">eigene Domain</text>
+<rect x="257.9" y="145.0" width="70.1" height="13.8" fill="#ffffff"/>
+<text x="293.0" y="154.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#333333">your domain</text>
 <path d="M1000.0,360.0 L1050.0,360.0 L1050.0,142.5 L1091.0,142.5" fill="none" stroke="#555555" stroke-width="1.3"/>
 <path d="M1100.0,142.5 L1091.0,147.0 L1091.0,138.0 Z" fill="#555555"/>
 <path d="M1000.0,390.0 L1060.0,390.0 L1060.0,295.0 L1091.0,295.0" fill="none" stroke="#555555" stroke-width="1.3"/>
@@ -162,7 +153,7 @@
 <path d="M942.5,705.0 L938.0,696.0 L947.0,696.0 Z" fill="#555555"/>
 <path d="M340.0,415.0 L330.0,415.0 L330.0,885.0 L331.0,885.0" fill="none" stroke="#555555" stroke-width="1.3"/>
 <path d="M340.0,885.0 L331.0,889.5 L331.0,880.5 Z" fill="#555555"/>
-<text x="345.0" y="821.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="start" fill="#333333">Virenscan: Erfassen, E-Mail, Bestand (INSTREAM)</text>
+<text x="345.0" y="821.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="start" fill="#333333">Virus scan: capture, email, stored documents (INSTREAM)</text>
 <path d="M450.0,636.0 L450.0,696.0" fill="none" stroke="#555555" stroke-width="1.3"/>
 <path d="M450.0,705.0 L445.5,696.0 L454.5,696.0 Z" fill="#555555"/>
 <path d="M637.5,636.0 L637.5,696.0" fill="none" stroke="#555555" stroke-width="1.3"/>
@@ -171,4 +162,4 @@
 <path d="M1210.0,755.0 L1205.5,746.0 L1214.5,746.0 Z" fill="#555555"/>
 <path d="M1100.0,797.5 L1060.0,797.5 L1060.0,640.0 L1029.0,640.0" fill="none" stroke="#555555" stroke-width="1.3" stroke-dasharray="6 4"/>
 <path d="M1020.0,640.0 L1029.0,635.5 L1029.0,644.5 Z" fill="#555555"/>
-<text x="1210.0" y="859.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#333333">Update: Unraid holt das neue Image</text></svg>
+<text x="1210.0" y="859.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#333333">Update: Unraid pulls the new image</text></svg>

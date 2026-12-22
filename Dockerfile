@@ -31,7 +31,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
 COPY app ./app
 
 LABEL org.opencontainers.image.title="SlipSnap" \
-      org.opencontainers.image.description="Belege und Dokumente verschlüsselt archivieren" \
+      org.opencontainers.image.description="Archive receipts and documents encrypted" \
       org.opencontainers.image.version="${VERSION}"
 
 VOLUME ["/data", "/keys"]
