@@ -118,7 +118,7 @@ The redirect URI is shown in the app, e.g. `https://receipts.example.com:8443/ap
 ### Setting up OneDrive
 
 1. [portal.azure.com](https://portal.azure.com) → "App registrations" → "New registration".
-2. Supported account types: the option that covers any organizational directory **and** personal Microsoft accounts. SlipSnap signs in through Microsoft's `/common` endpoint, which does not work with "personal accounts only".
+2. Supported account types: "Any Entra ID Tenant + Personal Microsoft accounts". SlipSnap signs in through Microsoft's `/common` endpoint, which is not meant for "Personal accounts only".
 3. Redirect URI: platform **Web**, address from the app.
 4. "Certificates & secrets" → "New client secret" (copy the *Value*, not the ID).
 5. "API permissions": Microsoft Graph, delegated: `Files.ReadWrite.AppFolder`, `User.Read`, `offline_access`.
