@@ -21,6 +21,10 @@ def money(text):
     ("Invoice\nHosting Example Inc.\nSubtotal $1,060.00\nAmount due $1,060.00 USD\n", ("1060.00", "USD")),
     ("Sklep\nSuma PLN 12,48\nKarta 12,48\n", ("12.48", "PLN")),
     ("Butik\nAtt betala SEK 47,40\n", ("47.40", "SEK")),
+    # die Währung steht nur einmal und nicht in der Summenzeile
+    ("Kiosk\nTotal 3.50\nBar CHF 10.00\nRückgeld 6.50\n", ("3.50", "CHF")),
+    ("Potraviny\nCelkem 692,00\nHotove 1000 Kč\n", ("692.00", "CZK")),
+    ("Diner\nCoffee $4.50\n", ("4.50", "USD")),
 ])
 def test_foreign_currency(text, want):
     assert money(text) == want
@@ -33,6 +37,10 @@ def test_foreign_currency(text, want):
     # keine Währungen: Kilometerstand, Sekunden, Namen, englische Wörter
     "Autohaus Muster\nkm 48.210 KM\nGesamtbetrag 12,34\n",
     "Telefon Muster\nTaktung 30 Sek\nGesamt 12,34\nPLEASE TRY AGAIN\n",
+    # ein verlesenes Kürzel oder ein Produktname
+    "Café Muster\nCappuccino 12,34\nSumme 12,34\nFilterkaffee 2 Ft\n",
+    "Buchhandlung\nBuch \"A $1,00 Story\" 12,34\nSumme 12,34\n",
+    "Shop Muster\nSumme 12,34\nUSD 13,50\n",
 ])
 def test_euro_stays_euro(text):
     assert money(text) == ("12.34", "EUR")

@@ -30,6 +30,11 @@ def test_sender_is_the_merchant(sender, name):
     assert extract.find_merchant("NETTO\n" + text, PEOPLE) == name
 
 
+def test_parking_receipt_by_mail_is_no_netto_receipt():
+    body = "Beleg\nParkdauer 2 h\nPreis netto 2,33\nBezahlt mit Visa 2,79 €\n"
+    assert extract.find_merchant("NETTO\n" + mail("Parkfix <beleg@parkfix.net>", body), PEOPLE) == "Parkfix"
+
+
 def test_family_member_in_the_header_is_skipped():
     body = "Musikschule Sonnberg\nRechnung Nr. 881 vom 01.12.2026\nGesamtbetrag 240,00 €\n"
     assert extract.find_merchant(mail("Anna Muster <anna@muster-familie.at>", body), PEOPLE) == "Musikschule Sonnberg"
@@ -59,6 +64,9 @@ def test_payment_service_names_the_merchant():
     ("NETTO\nFiliale 12\nMilch 1,19\nSUMME 1,19\n", "NETTO"),
     ("NETTO Marken-Discount\nMilch 1,19 B\nNetto 1,11 MwSt 0,08\n", "NETTO"),
     ("NETTO\nMarken-Discount AG & Co. KG\nMilch 1,19 B\nNetto 1,11 MwSt 0,08\n", "NETTO"),
+    # Kassenbon mit Steuertabelle
+    ("NETTO\nHauptstraße 5\n12345 Musterstadt\nMilch 1,19 B\nSumme 1,19\nBar 2,00\nRückgeld 0,81\nNetto MwSt Brutto\n1,11 0,08 1,19\n", "NETTO"),
+    ("NETTO\nHauptstraße 5\n12345 Musterstadt\nMilch 1,19\nSumme 1,19\nVisa 1,19\nNetto MwSt Brutto\n1,11 0,08 1,19\n", "NETTO"),
     ("Hutchison Drei Austria GmbH\nRechnung\n", "DREI"),
     ("Drei\nwww.drei.at\nRechnung netto 20,00\n", "DREI"),
 ])

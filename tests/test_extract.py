@@ -314,6 +314,29 @@ def test_overlong_text_is_evaluated_quickly(text):
     assert cpu_seconds(extract.extract, text) < 1
 
 
+def filled(*lines: str) -> str:
+    """Text in der größten erlaubten Länge, zu gleichen Teilen aus den Zeilen."""
+    share = extract.MAX_TEXT // len(lines)
+    return "\n".join((line * (share // len(line) + 1))[:share - 1] for line in lines)
+
+
+@pytest.mark.parametrize("text", [
+    "Summe -1,00\n" + filled("-1,00 " * 83 + "\n"), filled("NETTO\n"), filled("netto\ndrei\n"),
+    filled("summe 1,11\n", "tip 1,12\n"), filled("1.1.26\n", "rechnungsdatum\n"),
+    "Zahlbetrag 0,11\n" + filled("summe 1,11\n", "skonto 3 % 2,22\n"), filled("1.1.26 " * 71 + "\n"),
+    "1.1.26\n" + filled("rechnung nr" + " " * 480 + "\n"), filled("brutto" + "." * 490 + "\n"),
+], ids=["Minus", "NETTO", "netto und drei", "Trinkgeld", "Rechnungsdatum", "Skonto", "viele Daten", "Rechnung vom", "Brutto"])
+def test_repeated_lines_are_evaluated_quickly(text):
+    """Je Zeile darf nicht noch einmal der ganze Text durchsucht werden."""
+    assert cpu_seconds(extract.extract, text) < 1
+
+
+def test_ai_text_in_one_line_is_evaluated_quickly():
+    from app import ai_vision
+
+    assert cpu_seconds(ai_vision.validate, {"total": "1.00", "text": "Summe " + "-1,00 " * 3300}) < 1
+
+
 def test_overlong_readings_are_compared_quickly():
     from app import ocr
 
