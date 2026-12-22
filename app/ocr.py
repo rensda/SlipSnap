@@ -57,9 +57,9 @@ def _tesseract(path: Path, psm: str) -> str:
 
 
 def _amount_count(text: str) -> int:
-    from .extract import AMOUNT
+    from .extract import AMOUNT, bounded
 
-    return len(AMOUNT.findall(text))
+    return len(AMOUNT.findall(bounded(text)))
 
 
 def _score(text: str) -> tuple[int, int]:
@@ -77,11 +77,11 @@ def _vote_date(readings: list[str]) -> str:
     Lesart wird bei Bedarf durch die der Mehrheit ersetzt."""
     from collections import Counter
 
-    from .extract import find_date
+    from .extract import bounded, find_date
 
     def date_line(text: str):
         for line in text.splitlines():
-            if d := find_date(line):
+            if d := find_date(bounded(line)):
                 return line, d
         return None, None
 
@@ -102,18 +102,18 @@ def _complete(text: str, other: str) -> str:
     """Felder, die nur die andere Lesart erkannt hat, aus ihr ergänzen: deren Zeile wird
     angehängt (Händler vorangestellt). Bei schwierigen Fotos liest oft jede Lesart einen
     anderen Teil richtig („Bon 19-12-2026“ hier, „Gesamt 90,36“ dort)."""
-    from .extract import extract, find_amount, find_date, find_merchant
+    from .extract import bounded, extract, find_amount, find_date, find_merchant
 
     have, alt = extract(text), extract(other)
     lines = [l for l in other.splitlines() if l.strip()]
     head, tail = [], []
     if not have["merchant"] and alt["merchant"]:
-        head = [l for l in lines[:8] if find_merchant(l) == alt["merchant"]][:1]
+        head = [l for l in lines[:8] if find_merchant(bounded(l)) == alt["merchant"]][:1]
     if not have["date"] and alt["date"]:
-        tail += [l for l in lines if (d := find_date(l)) and d.isoformat() == alt["date"]][:1]
+        tail += [l for l in lines if (d := find_date(bounded(l))) and d.isoformat() == alt["date"]][:1]
     if not have["amount"] and alt["amount"]:
         for i in range(len(lines)):
-            pair = "\n".join(lines[i:i + 2])
+            pair = bounded("\n".join(lines[i:i + 2]))
             if (a := find_amount(pair)) is not None and f"{a:.2f}" == alt["amount"]:
                 tail += lines[i:i + 2]
                 break
@@ -292,9 +292,9 @@ def _inverted_logo(img: Image.Image, tmp: Path, text: str, also_plain: bool = Fa
     Fehlt oben eine bekannte Kette, wird der obere Teil invertiert noch einmal gelesen
     (bei PDFs mit eingebettetem Text auch normal, weil das Logo dort nur ein Bild ist).
     Übernommen wird nur ein bekannter Händlername, sonst nichts."""
-    from .extract import known_merchant
+    from .extract import bounded, known_merchant
 
-    head = [l for l in text.splitlines() if l.strip()][:4]
+    head = [l for l in bounded(text).splitlines() if l.strip()][:4]
     if known_merchant(head):
         return None
     top = img.crop((0, 0, img.width, max(1, int(img.height * 0.3))))

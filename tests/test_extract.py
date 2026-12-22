@@ -1,3 +1,7 @@
+import time
+
+import pytest
+
 from app import extract
 
 BILLA = """BILLA AG
@@ -291,3 +295,35 @@ Vorwerk Home & Co. KmG | Verenastr. 39 | Postfach 685 | CH-8832 Wollerau | EU276
     # Benutzername ganz oben (ohne Überschrift) wird übersprungen
     assert find_merchant("Rene Leitner\nMuster Handel GmbH\nWien", ("Rene Leitner",)) == "Muster Handel GmbH"
     assert find_merchant("Rene Leitner\nMuster Handel GmbH\nWien", ("Rene",)) == "Muster Handel GmbH"
+
+
+def cpu_seconds(fn, *args) -> float:
+    start = time.thread_time()
+    fn(*args)
+    return time.thread_time() - start
+
+
+@pytest.mark.parametrize("text", [
+    "111 " * 10000, "www." * 10000, "a b " * 10000 + "ab", "a" + "|" * 40000 + "a", "1.1.26 " * 6000,
+    "Summe 1,00\n" + "a " * 20000,  # Kassenbon: Suche nach Einzelposten
+    "Summe 1,00\n" + ("a " * 249 + "\n") * 5000,  # viele Zeilen statt einer langen
+], ids=["Beträge", "Domain", "Buchstaben", "Rahmen", "Datum", "Posten", "Zeilen"])
+def test_overlong_text_is_evaluated_quickly(text):
+    """pdftotext liefert beliebig lange Zeilen, und ein einzelner Regex-Treffer hält den ganzen Server an."""
+    assert cpu_seconds(extract.extract, text) < 1
+
+
+def test_overlong_readings_are_compared_quickly():
+    from app import ocr
+
+    assert cpu_seconds(ocr._amount_count, "111\n" * 12000) < 1
+    assert cpu_seconds(ocr._vote_date, ["1.1.26 " * 6000] * 2) < 1
+    assert cpu_seconds(ocr._complete, "Brot", "Summe 5,00\n" + "1.1.26 " * 6000) < 1
+
+
+def test_overlong_text_keeps_amount_at_the_edge_and_last_page():
+    # breite Tabelle: mit Leerzeichen aufgefüllt, der Betrag steht ganz rechts
+    assert extract.extract("Rechnung\nGesamtbetrag" + " " * 3000 + "119,49")["amount"] == "119.49"
+    page = "Leistung laut Vertrag 12,00\n" * 20000
+    found = extract.extract("Tischlerei Huber GmbH\nRechnung\n" + page + "Gesamtbetrag 119,49 am 01.12.2026")
+    assert (found["merchant"], found["amount"], found["date"]) == ("Tischlerei Huber GmbH", "119.49", "2026-12-01")
