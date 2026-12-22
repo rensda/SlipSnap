@@ -162,3 +162,27 @@ def test_complete_takes_missing_fields_from_other_reading():
 def test_vote_date_prefers_majority():
     readings = ["A\nDatum 14.12.2020", "A\nDatum 14.12.2026", "A\nDatum: 14.12.2026"]
     assert "14.12.2026" in ocr._vote_date(readings)
+
+
+def test_short_amounts_are_not_turned_upside_down(monkeypatch):
+    """Die Lagekorrektur je Zeile dreht kurze Beträge auf den Kopf – sie läuft nur, wenn gar kein Betrag lesbar ist."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    upright = {}
+
+    def engine(img, use_det, use_cls, use_rec):
+        lines = upright[use_cls]
+        boxes = np.array([[[10, 40 * i], [300, 40 * i], [300, 40 * i + 30], [10, 40 * i + 30]] for i in range(len(lines))])
+        return SimpleNamespace(boxes=boxes if lines else None, txts=lines)
+    monkeypatch.setattr(ocr, "_rapid", lambda: engine)
+    page = Image.new("RGB", (400, 400), "white")
+    upright.update({True: ("Eisdiele", "66'0"), False: ("Eisdiele", "0,99 €")})
+    assert ocr.rapid_text(page) == "Eisdiele\n0,99 €"
+    # kopfstehende Seite: ohne Korrektur kaum etwas lesbar
+    upright.update({True: ("Milch 1,29", "Summe 1,29"), False: ("6Z'L",)})
+    assert ocr.rapid_text(page) == "Milch 1,29\nSumme 1,29"
+    # Brief ohne Beträge: die erste Lesart bleibt
+    upright.update({True: ("Sehr geehrte Damen",), False: ("Sehr geehrte Damen und Herren",)})
+    assert ocr.rapid_text(page) == "Sehr geehrte Damen und Herren"
