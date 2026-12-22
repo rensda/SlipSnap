@@ -426,7 +426,7 @@ function docDate(d) { return d.meta.doc_date || d.created_at.slice(0, 10); }
 
 function thumbHtml(d) {
   const p = d.pages[0];
-  if (p && p.has_thumb) return `<img class="thumb" loading="lazy" alt="" src="/api/docs/${d.id}/pages/1?thumb=true&v=${encodeURIComponent(d.updated_at || "")}">`;
+  if (p && p.has_thumb) return `<img class="thumb" loading="lazy" alt="" src="/api/docs/${d.id}/pages/1?thumb=true&v=${encodeURIComponent(d.updated_at || "")}-${p.size}">`;
   return `<span class="thumb">${icon(p && p.mime === "application/pdf" ? "pdf" : "doc")}</span>`;
 }
 
@@ -1208,6 +1208,9 @@ async function viewDoc(id) {
       if (location.hash !== `#/dokument/${id}`) return;
       try {
         const n = await api(`/api/docs/${id}`);
+        // Foto inzwischen gedreht und zugeschnitten: nur das Bild tauschen, Eingaben bleiben stehen
+        n.pages.forEach((p, i) => { if (p.size !== d.pages[i].size) showPage(p, i, n.updated_at); });
+        d.pages = n.pages;
         if (n.ocr_status !== "pending") viewDoc(id); else viewDoc._t = setTimeout(poll, 3000);
       } catch { /* */ }
     };
@@ -1220,7 +1223,7 @@ async function viewDoc(id) {
   // Seiten laden (bei mehreren Dateien je Karte: Kopfzeile oben, Inhalt darunter)
   const pages = $$("#pages .page-body");
   const heads = $$("#pages .page-head .cnt");
-  d.pages.forEach(async (p, i) => {
+  const showPage = async (p, i, version) => {
     try {
       if (p.mime === "application/pdf") {
         // PDFs als Bilder anzeigen – iOS Safari stellt PDFs in iframes nicht zuverlässig dar
@@ -1245,14 +1248,17 @@ async function viewDoc(id) {
         if (!heads[i] || count > 30) pages[i].insertAdjacentHTML("beforeend", open);
         return;
       }
-      // v: nach dem Drehen („Text neu“) nicht das zwischengespeicherte alte Bild zeigen
-      const res = await fetch(`/api/docs/${encodeURIComponent(id)}/pages/${p.page_no}?v=${encodeURIComponent(d.updated_at || "")}`, { credentials: "same-origin" });
+      // v: nach dem Drehen und Zuschneiden nicht das zwischengespeicherte alte Bild zeigen
+      const res = await fetch(`/api/docs/${encodeURIComponent(id)}/pages/${p.page_no}?v=${encodeURIComponent(version || "")}-${p.size}`, { credentials: "same-origin" });
       if (!res.ok) throw new Error();
-      const url = URL.createObjectURL(await res.blob());
+      const blob = await res.blob();
+      if (p.size !== d.pages[i].size) return; // inzwischen durch das fertige Bild ersetzt
+      const url = URL.createObjectURL(blob);
       blobUrls.push(url);
       pages[i].innerHTML = `<img src="${url}" alt="Seite ${p.page_no}">`;
     } catch { pages[i].textContent = "Seite konnte nicht geladen werden"; }
-  });
+  };
+  d.pages.forEach((p, i) => showPage(p, i, d.updated_at));
 }
 
 // Vorschau: eine Karte je Datei. Bei mehreren Dateien (z. B. Mail-Anhänge) trägt jede Karte

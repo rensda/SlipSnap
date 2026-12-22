@@ -162,7 +162,25 @@ def normalize_upload(data: bytes, mime: str) -> tuple[bytes, str, bytes | None]:
     """
     if data[:5] == b"%PDF-":
         return data, PDF_MIME, None
+    return _finish(open_image(data))
+
+
+def quick_store(data: bytes) -> tuple[bytes, str, bytes | None]:
+    """Wie normalize_upload, aber ohne die langsamen Schritte (Lage, Zuschnitt, Verkleinern): die macht
+    der Hintergrundauftrag mit finish_page, damit beim Sichern niemand darauf wartet."""
+    if data[:5] == b"%PDF-":
+        return data, PDF_MIME, None
     img = open_image(data)
+    return _store(img if img.mode in ("RGB", "L") else img.convert("RGB"), quality=95)
+
+
+def finish_page(data: bytes) -> tuple[bytes, bytes]:
+    """Zweiter Teil zu quick_store: (Bild, Vorschaubild)."""
+    content, _, thumb = _finish(open_image(data))
+    return content, thumb
+
+
+def _finish(img: Image.Image) -> tuple[bytes, str, bytes]:
     if img.mode not in ("RGB", "L"):
         img = img.convert("RGB")
     try:
@@ -183,14 +201,18 @@ def normalize_upload(data: bytes, mime: str) -> tuple[bytes, str, bytes | None]:
     return _store(img)
 
 
-def _store(img: Image.Image) -> tuple[bytes, str, bytes]:
+def _store(img: Image.Image, quality: int = STORE_QUALITY) -> tuple[bytes, str, bytes]:
     out = io.BytesIO()
-    img.save(out, "JPEG", quality=STORE_QUALITY, optimize=True)
+    img.save(out, "JPEG", quality=quality, optimize=True)
+    return out.getvalue(), "image/jpeg", make_thumb(img)
+
+
+def make_thumb(img: Image.Image) -> bytes:
     thumb = img.copy()
     thumb.thumbnail(THUMB_SIZE)
-    tout = io.BytesIO()
-    thumb.save(tout, "JPEG", quality=80)
-    return out.getvalue(), "image/jpeg", tout.getvalue()
+    out = io.BytesIO()
+    thumb.save(out, "JPEG", quality=80)
+    return out.getvalue()
 
 
 def turn_upright(data: bytes) -> tuple[bytes, bytes] | None:

@@ -29,7 +29,7 @@ from . import trash as trash_mod
 from . import routes_doc_types as dt
 from .context import AppContext
 from .deps import CurrentUser, ctx, current_user
-from .storage import UnsupportedFile, normalize_upload, open_image
+from .storage import PDF_MIME, UnsupportedFile, finish_page, normalize_upload, open_image, quick_store
 
 router = APIRouter(prefix="/api/docs")
 
@@ -93,6 +93,7 @@ def _serialize(conn, row, dek: bytes, user: CurrentUser, with_text: bool = False
                types: dict | None = None) -> dict:
     meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(row["id"], "meta")))
     meta.pop("doc_type_auto", None)
+    meta.pop("unfinished", None)
     if meta.get("items"):  # ältere Erkennung hielt „alter Preis: …“ für einen Artikel
         meta["items"] = extract.clean_items(meta["items"])
     meta.pop("category_auto", None)
@@ -358,6 +359,9 @@ def _doc_pdf(c: AppContext, conn, row, dek, doc) -> bytes:
         "SELECT page_no, mime FROM document_pages WHERE document_id=? ORDER BY page_no", (row["id"],)
     ).fetchall()
     contents = [(p["mime"], c.files.read_page(row["id"], p["page_no"], dek, gen=row["file_gen"])) for p in pages]
+    if row["ocr_status"] != "done":  # gleich nach dem Sichern geteilt: Foto noch nicht gedreht und zugeschnitten
+        todo = json.loads(crypto.decrypt(dek, row["meta"], _aad(row["id"], "meta"))).get("unfinished") or []
+        contents = [(mime, finish_page(data)[0] if p["page_no"] in todo else data) for p, (mime, data) in zip(pages, contents)]
     m = doc["meta"]
     return export.build_pdf(
         contents, title=m.get("title") or m.get("doc_type") or "Dokument",
@@ -666,7 +670,7 @@ def _create_doc(c: AppContext, user: CurrentUser, raw: list, visibility: str, fi
     notes = fields.get("notes", "")
     reject_same_file(c, raw, user.id, user.key)
     removed: list[str] = []
-    pages = prepare_pages(raw, c, removed, source="app")
+    pages = prepare_pages(raw, c, removed, source="app", quick=True)
     if removed:
         notes = "\n".join(x for x in (notes.strip(), security_note(removed)) if x)
 
@@ -680,7 +684,7 @@ def _create_doc(c: AppContext, user: CurrentUser, raw: list, visibility: str, fi
     wrap_key = c.family_key if visibility == "shared" else user.key
     doc_id, dek = store_document(c, user.id, visibility, wrap_key, pages, meta,
                                  auto_type=not doc_type.strip(), auto_category=not category_id.strip(),
-                                 origin=_app_origin(fields.get("origin", ""), pages))
+                                 origin=_app_origin(fields.get("origin", ""), pages), quick=True)
     with c.db.connect() as conn:
         row = conn.execute("SELECT * FROM documents WHERE id=?", (doc_id,)).fetchone()
         result = _serialize(conn, row, dek, user)
@@ -716,21 +720,25 @@ def _inbox_store(c: AppContext, user_id: int, user_key: bytes, raw: list, visibi
     if find_same_file(c, raw, user_id, user_key):
         raise HTTPException(409, {"message": "Diese Datei ist schon gespeichert"})
     removed: list[str] = []
-    pages = prepare_pages(raw, c, removed, source="share")
+    pages = prepare_pages(raw, c, removed, source="share", quick=True)
     meta = _clean_meta({"tags": [], "notes": security_note(removed)})
     wrap_key = c.family_key if visibility == "shared" else user_key
-    doc_id, _ = store_document(c, user_id, visibility, wrap_key, pages, meta, source="share", origin="share")
+    doc_id, _ = store_document(c, user_id, visibility, wrap_key, pages, meta, source="share", origin="share",
+                               quick=True)
     return doc_id
 
 
 def prepare_pages(raw: list[tuple[bytes, str, str]], c: AppContext | None = None,
-                  removed: list[str] | None = None, source: str = "app") -> list:
+                  removed: list[str] | None = None, source: str = "app", quick: bool = False) -> list:
     """(Daten, MIME, Dateiname) → geprüfte, normalisierte Seiten mit Prüfsumme des Originals.
 
     Sicherheit (nur hier, also nur beim Erfassen und Importieren):
     - Virenscan aller Dateien, wenn eingerichtet und für diese Quelle (app/share/mail) eingeschaltet
       (422 bei Fund, 503 wenn der Dienst fehlt)
     - PDFs werden entschärft; was entfernt wurde, landet in `removed`
+
+    quick: Fotos nur dekodieren und ablegen, weil jemand auf die Antwort wartet; Lage und Zuschnitt macht dann
+    der OCR-Auftrag (store_document muss dafür ebenfalls quick bekommen).
     """
     if c is not None:
         try:
@@ -750,7 +758,8 @@ def prepare_pages(raw: list[tuple[bytes, str, str]], c: AppContext | None = None
             if removed is not None:
                 removed.extend(f for f in found if f not in removed)
         try:
-            pages.append((normalize_upload(content, mime), name, hashlib.sha256(data).hexdigest()))
+            page = quick_store(content) if quick else normalize_upload(content, mime)
+            pages.append((page, name, hashlib.sha256(data).hexdigest()))
         except UnsupportedFile as exc:
             raise HTTPException(415, str(exc)) from exc
     return pages
@@ -762,7 +771,7 @@ def security_note(removed: list[str]) -> str:
 
 def store_document(c: AppContext, owner_id: int, visibility: str, wrap_key: bytes, pages: list, meta: dict,
                    auto_type: bool = True, auto_category: bool = True, source: str = "app",
-                   actor_id: int | None = -1, origin: str | None = None) -> tuple[str, bytes]:
+                   actor_id: int | None = -1, origin: str | None = None, quick: bool = False) -> tuple[str, bytes]:
     """Speichert ein neues Dokument verschlüsselt und stellt es in die Texterkennung."""
     if not pages or len(pages) > MAX_PAGES:
         raise HTTPException(400, f"Bitte 1 bis {MAX_PAGES} Dateien auswählen")
@@ -772,6 +781,8 @@ def store_document(c: AppContext, owner_id: int, visibility: str, wrap_key: byte
         meta["doc_type_auto"] = True  # Art wird nach der Texterkennung vorgeschlagen
     meta["original_names"] = [name[:200] for _, name, _ in pages]
     meta["hashes"] = [h for _, _, h in pages]
+    if quick:  # diese Seiten muss der OCR-Auftrag noch drehen und zuschneiden
+        meta["unfinished"] = [i for i, ((_, mime, _), _, _) in enumerate(pages, start=1) if mime != PDF_MIME]
     doc_id = secrets.token_hex(16)
     dek = crypto.random_key()
 
