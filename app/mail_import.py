@@ -47,7 +47,7 @@ PDF_ALIASES = {"application/x-pdf", "application/acrobat", "application/vnd.pdf"
                "application/force-download", "application/x-download", "application/unknown"}
 INTERVALS = (5, 15, 30, 60)
 GONE = "E-Mail nicht mehr im Postfach (gelöscht oder verschoben)"
-KNOWN = "Diese Datei ist schon gespeichert"  # Anfang der Meldung aus routes_docs.find_same_file
+KNOWN = "Diese Datei ist schon gespeichert"  # Anfang der Meldung aus routes_docs.known_files
 
 
 def _text(value: str | None) -> str:
@@ -358,10 +358,11 @@ class MailImporter:
             if missed:
                 newest = max(missed, key=lambda e: e["at"])
                 n = sum(e["at"][:10] == newest["at"][:10] for e in missed)  # am selben Tag
-                out.append({"id": f"mail-refused-{acc['id']}-{newest['at']}",
+                # mit UID statt Zeitpunkt: gleichnamige Mails verdrängen sich in der Liste, „at“ wäre jedes Mal neu
+                out.append({"id": f"mail-refused-{acc['id']}-{newest['folder']}-{newest.get('uid') or newest['at']}",
                             "title": f"{n} E-Mails nicht übernommen" if n > 1 else "E-Mail nicht übernommen",
                             "text": f"{newest['subject']}: {newest['reason']}", "href": href, "once": True})
-        return out
+        return textsafe.clean_all(out)  # Einträge älterer Versionen sind nicht gesäubert
 
     # --- Zeitplan ----------------------------------------------------------------
     def start(self) -> None:
@@ -438,7 +439,7 @@ class MailImporter:
             open_[:] = [old, result["imported"] + result["skipped"]]
             if old:
                 skipped_log[:] = [e for e in skipped_log if e != old]
-                cur.update({k: old[k] for k in ("at", "from", "subject", "parts") if k in old})
+                cur.update({k: old[k] for k in ("at", "from", "subject", "parts") if old.get(k)})
             cur.update(uid=uid, validity=validity)
             if folder in self._junk:
                 cur["junk"] = True
@@ -722,6 +723,10 @@ class MailImporter:
                 from_body = True
         if photos:
             files += photos  # neben einer Rechnung im Mailtext als weitere Seiten, damit kein Foto verloren geht
+            if len(files) > docs.MAX_PAGES:
+                note_skip(msg, f"Zu viele Anhänge ({len(files)}, höchstens {docs.MAX_PAGES})", folder)
+                conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
+                return
         if not files and extras:
             note_skip(msg, f"Nur Beilagen, keine Rechnung: {', '.join(extras)}", folder)
             conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
@@ -909,6 +914,8 @@ def _quote(folder: str) -> str:
 
 
 def _message(exc: Exception) -> str:
+    if isinstance(exc, imaplib.IMAP4.abort):  # Verbindung abgerissen, keine Antwort des Servers
+        return "Server nicht erreichbar: " + str(exc)[:200]
     if isinstance(exc, imaplib.IMAP4.error):
         answer = exc.args[0] if exc.args else ""
         return "Anmeldung oder Abruf fehlgeschlagen: " + (

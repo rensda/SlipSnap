@@ -112,7 +112,7 @@ class BackupService:
             path = self.local_dir() / reuse if reuse else backup.create_backup(self.ctx, self.local_dir())
             result["file"] = path.name
             result["size"] = path.stat().st_size
-            hold = backup.held(self.ctx)
+            hold = [*backup.held(self.ctx), path.name]  # das neue nie löschen, auch wenn die Uhr früher vorging
             for pid in all_ids() if targets_ is None else targets_:
                 prov = self.provider(pid)
                 if not prov.status()["connected"]:
@@ -139,10 +139,12 @@ class BackupService:
             log.exception("Backup fehlgeschlagen")
             result.update(ok=False, error=str(exc)[:300])
         finally:
-            result["ok_at"] = started if "file" in result and not reuse \
-                else last_ok(backup.backup_config(self.ctx).get("last_run"))
-            self.running = False
-            self.lock.release()
+            try:
+                result["ok_at"] = started if "file" in result and not reuse \
+                    else last_ok(backup.backup_config(self.ctx).get("last_run"))
+            finally:  # auch wenn sich die Datenbank nicht lesen lässt (Platte voll)
+                self.running = False
+                self.lock.release()
             self.ctx.settings_store.update(backup.SETTINGS_KEY, last_run=result)
         return result
 

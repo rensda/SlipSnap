@@ -1,7 +1,7 @@
 """Backup erstellen und wiederherstellen.
 
-Ein Backup enthält Master-Schlüssel, Datenbank und alle (bereits
-verschlüsselten) Dokumentdateien. Das Ganze wird zusätzlich mit einem aus
+Ein Backup enthält Master-Schlüssel, Datenbank, alle (bereits
+verschlüsselten) Dokumentdateien und deren Prüfsummen. Das Ganze wird zusätzlich mit einem aus
 der Backup-Passphrase abgeleiteten Schlüssel verschlüsselt. Private
 Dokumente bleiben darin weiterhin mit den Benutzerschlüsseln geschützt.
 """
@@ -34,6 +34,7 @@ RESERVE = GIB  # so viel bleibt im Datenordner immer frei: auf einer vollen Plat
 MAX_HELD = 3  # so viele Backups bleiben zusätzlich zur Aufbewahrung, solange nur sie beschädigte Belege heil enthalten
 MAX_RESTORE_UPLOAD = 20 * GIB  # größte hochladbare Backup-Datei
 MAX_RESTORE_TOTAL = 50 * GIB  # höchstens so viele Bytes werden beim Wiederherstellen entpackt
+CHECKSUMS = "checksums.json"
 SMALL_FILES = {Path("manifest.json"), Path("keys/master.key")}  # werden ganz in den Speicher gelesen
 MAX_SMALL_FILE = 1024 * 1024
 
@@ -113,14 +114,15 @@ def create_backup(ctx, dest_dir: Path) -> Path:
     if not cfg.get("key"):
         raise ValueError("Bitte zuerst eine Backup-Passphrase festlegen")
     dest_dir.mkdir(parents=True, exist_ok=True)
-    _make_room(ctx.settings, dest_dir, held(ctx))
+    # Auch das letzte Backup halten: Eines aus der Zukunft (die Uhr ging vor) sähe nach dem Namen neuer aus
+    _make_room(ctx.settings, dest_dir, [*held(ctx), _last_check(ctx.settings).get("backup", "")])
     final = dest_dir / backup_name()
     tmp = final.with_suffix(".part")
     try:
         for _ in range(3):
-            pages, seen = _write_archive(ctx, cfg, tmp)
+            pages, seen, checks = _write_archive(ctx, cfg, tmp, final.name)
             if not _changed_meanwhile(ctx, pages, seen):
-                _check_files(ctx, final.name, pages, seen)
+                _remember(ctx, checks)
                 break
         os.replace(tmp, final)
     except BaseException:
@@ -129,9 +131,9 @@ def create_backup(ctx, dest_dir: Path) -> Path:
     return final
 
 
-def _write_archive(ctx, cfg: dict, tmp: Path) -> tuple[dict, dict]:
+def _write_archive(ctx, cfg: dict, tmp: Path, own_name: str) -> tuple[dict, dict, dict]:
     """Schreibt das Backup. Gibt zurück, welche Belegseiten laut Datenbank da sein müssen (Datei → Dokument,
-    Dateigeneration), und Änderungszeit und Prüfsumme der tatsächlich gelesenen."""
+    Dateigeneration), Änderungszeit und Prüfsumme der tatsächlich gelesenen und das Ergebnis von _check_files."""
     s = ctx.settings
     seen: dict[str, tuple[int, str]] = {}
     master = s.master_key_file.read_bytes()
@@ -170,8 +172,10 @@ def _write_archive(ctx, cfg: dict, tmp: Path) -> tuple[dict, dict]:
                     if data and name in pages:
                         seen[name] = (mtime, hashlib.sha256(data).hexdigest())
                     _add_bytes(tar, "files/" + name, data)
+            checks = _check_files(ctx, own_name, pages, seen)
+            _add_bytes(tar, CHECKSUMS, json.dumps(checks).encode())
         enc.close()
-    return pages, seen
+    return pages, seen, checks
 
 
 def _database_ok(conn) -> bool:
@@ -184,7 +188,21 @@ def _database_ok(conn) -> bool:
 # --- Fehlende und beschädigte Belege ------------------------------------------
 
 def _checksum_file(settings) -> Path:
-    return settings.backups_dir / "checksums.json"
+    return settings.backups_dir / CHECKSUMS
+
+
+def _last_check(settings) -> dict:
+    """Ergebnis von _check_files beim letzten Backup."""
+    try:
+        return json.loads(_checksum_file(settings).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _damaged(ctx, last: dict) -> dict:
+    """Beschädigte Dokumente und das Backup, das sie zuletzt heil enthielt. Wurde das Backup eingespielt, das den Schaden
+    entdeckt hat, steht er noch nicht in dessen Datenbank, nur in den Prüfsummen."""
+    return {**last.get("damaged", {}), **(backup_config(ctx).get("damaged") or {})}
 
 
 def _changed_meanwhile(ctx, pages: dict, seen: dict) -> bool:
@@ -198,21 +216,21 @@ def _changed_meanwhile(ctx, pages: dict, seen: dict) -> bool:
     return not missing <= now
 
 
-def _check_files(ctx, name: str, pages: dict, seen: dict) -> None:
-    """Vergleicht die Belegseiten mit dem letzten Backup und merkt sich, welche Dokumente betroffen sind und welches
-    Backup sie zuletzt heil enthielt. Geht auch bei privaten Dokumenten, weil kein Schlüssel nötig ist: SlipSnap
-    ersetzt Dateien immer ganz, anderer Inhalt bei gleicher Änderungszeit ist also ein Schaden."""
-    path = _checksum_file(ctx.settings)
-    try:
-        last = json.loads(path.read_text())
-    except (OSError, ValueError):
-        last = {}
+def _check_files(ctx, name: str, pages: dict, seen: dict) -> dict:
+    """Vergleicht die Belegseiten mit dem letzten Backup: welche Dokumente betroffen sind und welches Backup sie zuletzt
+    heil enthielt. Geht auch bei privaten Dokumenten, weil kein Schlüssel nötig ist: SlipSnap ersetzt Dateien immer
+    ganz, anderer Inhalt bei gleicher Änderungszeit ist also ein Schaden.
+
+    Das Ergebnis steht auch im Backup selbst: Nach dem Einspielen, auch auf einem neuen Server, sind bekannte Schäden
+    sonst vergessen, der kaputte Inhalt gilt als heil und die Aufbewahrung löscht die letzte heile Kopie."""
+    last = _last_check(ctx.settings)
     known = last.get("files", {})
     now, damaged = {}, {}
-    before = backup_config(ctx).get("damaged") or {}
+    before = _damaged(ctx, last)
     for n, (doc_id, _gen) in pages.items():
         mtime, digest = seen.get(n, (None, None))
-        old_mtime, old_digest = known.get(n) or (None, None)
+        # „?“: Prüfsummen fehlen ganz, ein bekannter Schaden bleibt gemeldet
+        old_mtime, old_digest = known.get(n) or (None, "?" if not known and doc_id in before else None)
         # Änderungszeit None: war schon beschädigt, dann zählt nur noch der ursprüngliche Inhalt
         if digest is None or old_digest and digest != old_digest and old_mtime in (None, mtime):
             good = before.get(doc_id) or (last.get("backup") if old_digest else None)
@@ -220,13 +238,16 @@ def _check_files(ctx, name: str, pages: dict, seen: dict) -> None:
             now[n] = (None, old_digest)
         else:
             now[n] = (mtime, digest)
+    return {"backup": name, "files": now, "damaged": damaged}
+
+
+def _remember(ctx, checks: dict) -> None:
+    path, damaged = _checksum_file(ctx.settings), checks["damaged"]
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"backup": name, "files": now}))
-    os.replace(tmp, path)
+    ctx.files._atomic(path, json.dumps(checks).encode())
     if damaged:
         log.error("Belegdateien fehlen oder sind beschädigt: %s", ", ".join(sorted(damaged)[:50]))
-    if damaged != before:
+    if damaged != (backup_config(ctx).get("damaged") or {}):
         ctx.settings_store.update(SETTINGS_KEY, damaged=damaged)
 
 
@@ -257,7 +278,7 @@ def _title(ctx, row) -> str:
 
 def held(ctx) -> list[str]:
     """Backups, die beschädigte Belege zuletzt heil enthielten (höchstens MAX_HELD, die mit den meisten Belegen)."""
-    good = (backup_config(ctx).get("damaged") or {}).values()
+    good = _damaged(ctx, _last_check(ctx.settings)).values()
     return [name for name, _ in Counter(g for g in good if g).most_common(MAX_HELD)]
 
 
@@ -282,7 +303,8 @@ def prune_local(dest_dir: Path, keep: int, hold=()) -> None:
 
 def _safe_member(name: str) -> bool:
     p = Path(name)
-    return not p.is_absolute() and ".." not in p.parts and p.parts and p.parts[0] in ("db", "keys", "files", "manifest.json")
+    return not p.is_absolute() and ".." not in p.parts and p.parts and p.parts[0] in (
+        "db", "keys", "files", "manifest.json", CHECKSUMS)
 
 
 class _PlainTarInfo(tarfile.TarInfo):
@@ -373,5 +395,6 @@ def apply(settings, staging: Path, aside: Path) -> None:
     else:
         settings.files_dir.mkdir(parents=True, exist_ok=True)
     os.replace(settings.master_key_file.with_suffix(".tmp"), settings.master_key_file)
-    _checksum_file(settings).unlink(missing_ok=True)  # gehören zu den bisherigen Dateien
+    if (staging / CHECKSUMS).is_file():  # ältere Backups enthalten keine: dann gelten die bisherigen weiter
+        os.replace(staging / CHECKSUMS, _checksum_file(settings))
     shutil.rmtree(staging, ignore_errors=True)

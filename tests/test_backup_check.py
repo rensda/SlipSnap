@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from itertools import count
+from types import SimpleNamespace
 
 import pytest
 
@@ -92,6 +93,62 @@ def test_damaged_receipts_are_named_and_the_last_good_copy_is_kept(app, family, 
     assert _days(share) == _days(c.backup.local_dir()) == [10, 11]
 
 
+def _restore(admin, path):
+    with open(path, "rb") as f:
+        r = admin.client.post("/api/backup/restore", data={"passphrase": PASS}, files={"file": ("b", f)})
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.parametrize("case", ["later", "same run", "no checksums", "new server"])
+def test_restoring_a_damaged_backup_does_not_forget_the_damage(app, admin, settings, tmp_path, names, case):
+    """Aus einem anderen Grund das neueste Backup eingespielt: Es enthält den kaputten Beleg, die letzte heile Kopie muss
+    trotzdem bleiben."""
+    c, share = _setup(app, admin, tmp_path)
+    d = admin.upload("shared", title="Kaffeemaschine").json()["id"]
+    original = _page(c, d).read_bytes()
+    assert c.backup.run(["folder"])["ok"]
+    _flip(_page(c, d))
+    for _ in range(3 if case == "later" else 1):  # beim ersten Mal steht der Schaden noch nicht in der gesicherten Datenbank
+        assert not c.backup.run(["folder"])["ok"]
+    if case == "no checksums":
+        assert not c.backup.run(["folder"])["ok"]
+        (settings.backups_dir / "checksums.json").unlink()
+    elif case == "new server":
+        (settings.backups_dir / "checksums.json").unlink()
+        c.settings_store.update(backup.SETTINGS_KEY, damaged={})
+    good, newest = min(share.iterdir()), max(share.iterdir())
+    if case != "no checksums":
+        _restore(admin, newest)
+    assert admin.login().status_code == 200
+    c = app.state.ctx
+    assert backup.held(c) == [good.name]  # auch schon beim Platzschaffen vor dem ersten neuen Backup
+    for _ in range(4):
+        assert "1 Beleg fehlt" in c.backup.run(["folder"])["error"]
+        assert _days(share)[0] == _days(c.backup.local_dir())[0] == 1 and len(_days(share)) == 3
+    assert "„Kaffeemaschine“" in backup.damaged_text(c)
+
+    # Heiles Backup eingespielt: Hinweis weg, wieder normale Aufbewahrung
+    _restore(admin, good)
+    assert admin.login().status_code == 200
+    c = app.state.ctx
+    assert _page(c, d).read_bytes() == original
+    assert c.backup.run(["folder"])["ok"] and backup.damaged_text(c) is None
+    assert len(_days(share)) == 2 and 1 not in _days(share)
+
+
+def test_backup_without_checksums_keeps_the_present_ones(app, admin, settings, tmp_path, names, monkeypatch):
+    """Backups älterer Versionen enthalten keine Prüfsummen: Dann gelten die bisherigen weiter."""
+    c, share = _setup(app, admin, tmp_path)
+    d = admin.upload("shared").json()["id"]
+    assert c.backup.run(["folder"])["ok"]
+    _flip(_page(c, d))
+    real = backup._add_bytes
+    monkeypatch.setattr(backup, "_add_bytes", lambda tar, name, data: name == "checksums.json" or real(tar, name, data))
+    assert not c.backup.run(["folder"])["ok"]
+    _restore(admin, max(share.iterdir()))
+    assert "1 Beleg fehlt" in app.state.ctx.backup.run(["folder"])["error"] and _days(share) == [1, 2, 3]
+
+
 def test_title_disappears_when_a_receipt_becomes_private(app, admin):
     c = app.state.ctx
     d = admin.upload("shared", title="Kaffeemaschine").json()["id"]
@@ -101,7 +158,7 @@ def test_title_disappears_when_a_receipt_becomes_private(app, admin):
     assert backup.damaged_text(c).startswith("1 privates Dokument von ")
 
 
-def test_retention_with_held_copies_stays_bounded():
+def test_retention_with_held_copies_stays_bounded(tmp_path):
     all_ = [f"b{i:02d}" for i in range(20)]
     assert backup.outdated(all_, 3) == all_[:17]
     assert backup.outdated(all_, 3, ["b05"]) == [n for n in all_[:17] if n != "b05"]
@@ -110,6 +167,8 @@ def test_retention_with_held_copies_stays_bounded():
     assert backup.outdated(all_, 0, ["b05"]) == []  # „behalten“ 0 löscht wie bisher nichts
 
     class Ctx:
+        settings = SimpleNamespace(backups_dir=tmp_path)
+
         class settings_store:
             @staticmethod
             def get(*_):
@@ -147,7 +206,8 @@ def test_change_during_the_backup_repeats_it(app, admin, settings, tmp_path, mon
     with open(c.backup.local_dir() / res["file"], "rb") as f:
         r = admin.client.post("/api/backup/restore", data={"passphrase": PASS}, files={"file": ("b", f)})
     assert r.status_code == 200, r.text
-    assert not (settings.backups_dir / "checksums.json").exists()  # galt für die bisherigen Dateien
+    checks = json.loads((settings.backups_dir / "checksums.json").read_text())
+    assert checks["backup"] == res["file"]  # gehören zu den eingespielten Dateien
     assert admin.login().status_code == 200
     assert [admin.client.get(f"/api/docs/{i}/pages/1").status_code for i in ids] == [200, 200]
 

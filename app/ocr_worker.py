@@ -267,7 +267,8 @@ class OcrWorker:
                 if untouched("currency", "currency"):  # selbst korrigierte Währung bleibt
                     meta["currency"] = found["currency"]
                 meta["amount"] = found["amount"]
-            auto_type = meta.get("doc_type_auto") or (before.get("doc_type") and meta.get("doc_type") == before["doc_type"])
+            auto_type = not meta.get("doc_type_set") and (
+                meta.get("doc_type_auto") or (before.get("doc_type") and meta.get("doc_type") == before["doc_type"]))
             if auto_type and found["doc_type"] and conn.execute(
                     "SELECT 1 FROM doc_types WHERE key=?", (found["doc_type"],)).fetchone():
                 meta["doc_type"] = found["doc_type"]

@@ -5,8 +5,10 @@ import os
 import shutil
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+import sqlcipher3
 
 from app import backup, backup_crypto, targets
 from app.backup_service import BackupService
@@ -391,10 +393,50 @@ def test_smb_target_with_fake_server(app, admin, tmp_path, monkeypatch):
     for i in range(2):
         assert c.backup.run(["smb"])["ok"]
         for f in (root / "slipsnap").iterdir():
-            if not f.name.startswith("SlipSnap-Backup-x"):
-                f.rename(f.with_name(f.name.replace("SlipSnap-Backup-", f"SlipSnap-Backup-x{i}-")))
-    assert c.backup.run(["smb"])["ok"]
-    assert len(list((root / "slipsnap").iterdir())) == 1  # Aufbewahrung 1
+            if not f.name.startswith("SlipSnap-Backup-2020-"):
+                f.rename(f.with_name(f"SlipSnap-Backup-2020-01-0{i + 1}_030000.slipsnap"))
+    res = c.backup.run(["smb"])
+    assert [f.name for f in (root / "slipsnap").iterdir()] == [res["file"]]  # Aufbewahrung 1: nur das neue
+
+
+def test_new_backup_survives_one_from_the_future(app, admin, tmp_path, monkeypatch):
+    """Die Uhr ging einmal vor: Nach Namen sortiert ist jedes neue Backup „älter“, gelöscht werden darf es trotzdem nicht."""
+    c, cl = app.state.ctx, admin.client
+    share = tmp_path / "share"
+    share.mkdir()
+    _setup(admin)
+    cl.post("/api/backup/targets/folder/settings", json={"path": str(share)})
+    for pid in ("folder", "server"):
+        cl.post(f"/api/backup/targets/{pid}/schedule", json={"enabled": True, "hour": 3, "keep": 1})
+    names = [f"SlipSnap-Backup-{day}_030000.slipsnap" for day in ("2030-01-01", "2026-03-01", "2026-03-02")]
+    made = iter(names)
+    monkeypatch.setattr(backup, "backup_name", lambda now=None: next(made))
+    for n in range(3):
+        res = c.backup.run(["folder"])
+        assert res["ok"] and res["targets"]["folder"]["removed"] == (n == 2)
+        for folder in (share, c.backup.local_dir()):
+            assert {f.name for f in folder.iterdir()} == {names[0], names[n]}
+
+    # Auch wenn der Platz knapp ist, bleibt vor dem nächsten Backup das jüngste echte liegen
+    free = lambda _: SimpleNamespace(free=backup._space_needed(c.settings) - 1)  # noqa: E731
+    monkeypatch.setattr(backup.shutil, "disk_usage", free)
+    assert "Zu wenig Speicherplatz" in c.backup.run(["folder"])["error"]
+    assert {f.name for f in c.backup.local_dir().iterdir()} == {names[0], names[2]}
+
+
+def test_database_error_at_the_end_does_not_block_further_backups(app, admin, monkeypatch):
+    c = app.state.ctx
+    _setup(admin)
+
+    def full(*_):
+        raise sqlcipher3.OperationalError("disk I/O error")
+    with monkeypatch.context() as m:
+        m.setattr(backup, "create_backup", full)
+        m.setattr(backup, "backup_config", full)
+        with pytest.raises(sqlcipher3.OperationalError):
+            c.backup.run([])
+    assert not c.backup.running and not c.backup.lock.locked()
+    assert c.backup.run([])["ok"]
 
 
 def test_partial_copies_are_removed_from_targets(app, admin, tmp_path, monkeypatch):

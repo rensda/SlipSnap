@@ -1121,18 +1121,18 @@ def test_warnings_for_refused_invoice_mails(app, admin):
     mail.run()
     (w,) = mail.warnings()
     entry = mail.config()["skipped_log"][0]
-    assert w == {"id": f"mail-refused-1-{entry['at']}", "title": "E-Mail nicht übernommen",
+    assert w == {"id": "mail-refused-1-INBOX-4", "title": "E-Mail nicht übernommen",
                  "text": f"Fwd: Hallo <b>: {entry['reason']}", "href": "#/email-import/1", "once": True}
     # „Neu einlesen“ ohne Erfolg ist nichts Neues, eine weitere Mail schon
     old = "2099-01-01T10:00:00"
     mail.update_account("1", skipped_log=[{**entry, "at": old}])
     assert mail.retry("1", 0)["skipped"] == 1
-    assert [x["id"] for x in mail.warnings()] == [f"mail-refused-1-{old}"]
+    assert mail.config()["skipped_log"][0]["at"] == old and [x["id"] for x in mail.warnings()] == [w["id"]]
     mail.update_account("1", skipped_log=[{**entry, "at": "2020-01-01T10:00:00"}])
     assert mail.warnings() == []  # alte Einträge melden sich nicht mehr
     fake.folders["INBOX"][b"5"] = message("Ihre Honorarnote")
     mail.run()
-    assert mail.warnings()[0]["text"].startswith("Ihre Honorarnote: ")
+    assert mail.warnings()[0]["text"].startswith("Ihre Honorarnote: ") and mail.warnings()[0]["id"] != w["id"]
     fake.folders["INBOX"][b"6"] = message("Fwd: Quittung")
     mail.run()
     day = mail.config()["skipped_log"][0]["at"][:10]
@@ -1161,7 +1161,10 @@ def test_warnings_for_failing_mailbox(app, admin):
     mail.run()
     assert mail.warnings() == []
     # Kurzer Ausfall des Servers: erst nach einer Stunde
-    error.append(OSError("Zeitüberschreitung"))
+    error.append(imaplib.IMAP4.abort("socket error: EOF"))
+    mail.run()
+    assert mail.config()["last_result"]["error"] == "Server nicht erreichbar: socket error: EOF" and mail.warnings() == []
+    error[:] = [OSError("Zeitüberschreitung")]
     mail.run()
     assert mail.warnings() == []
     since = mail.config()["failing_since"]
@@ -1172,6 +1175,61 @@ def test_warnings_for_failing_mailbox(app, admin):
     error.clear()
     mail.run()
     assert mail.config()["failing_since"] is None and mail.warnings() == []
+
+
+class RefusingImap(SocketLikeImap):
+    """Beantwortet jeden Abruf mit NO, solange refuse gesetzt ist („body“: nur den des Inhalts)."""
+    refuse = "all"
+
+    def uid(self, cmd, *args):
+        if cmd == "FETCH" and (self.refuse == "all" or self.refuse == "body" and args[1] == "(BODY.PEEK[])"):
+            return "NO", [b"Internal error"]
+        return super().uid(cmd, *args)
+
+
+@pytest.mark.parametrize("refuse", ["all", "body"])
+def test_entry_is_completed_when_the_mail_becomes_readable(app, admin, refuse):
+    """Beim ersten Abruf ließ sich die Mail nicht lesen: Danach stehen Absender, Betreff und Anhänge in der Liste."""
+    _, mail = mailbox(app, admin, {})
+    fake = RefusingImap({"INBOX": {b"1": message("Fwd: Rechnung A1", parts=[(b"PK", "application", "zip", "rechnung.zip", False)])}})
+    fake.refuse = refuse
+    mail._connect = lambda _: fake
+    mail.run()
+    at = "2099-01-01T10:00:00"
+    mail.update_account("1", skipped_log=[{**e, "at": at} for e in mail.config()["skipped_log"]])
+    fake.refuse = None
+    mail.run()
+    (e,) = mail.config()["skipped_log"]
+    assert (e["at"], e["from"], e["subject"]) == (at, "rechnung@shop.example", "Fwd: Rechnung A1")
+    assert "application/zip (rechnung.zip)" in e["parts"] and e["reason"].startswith("Kein PDF- oder Bild-Anhang")
+    assert mail.warnings()[0]["title"] == "E-Mail nicht übernommen"
+
+
+def test_hint_stays_dismissed_for_mails_with_the_same_subject(app, admin):
+    """Zwei gleichnamige Mails scheitern bei jedem Abruf: Der einmal geöffnete Hinweis kommt nicht jedes Mal wieder."""
+    from datetime import datetime, timedelta
+    _, mail = mailbox(app, admin, {})
+    fake = RefusingImap({"INBOX": {b"1": message("Ihre Rechnung"), b"2": message("Ihre Rechnung")}})
+    fake.refuse = "body"
+    mail._connect = lambda _: fake
+    ids = set()
+    for n in range(3):
+        mail.run()
+        ids |= {w["id"] for w in mail.warnings()}
+        earlier = (datetime.now() - timedelta(days=9 - n)).isoformat(timespec="seconds")
+        mail.update_account("1", skipped_log=[{**e, "at": earlier} for e in mail.config()["skipped_log"]])
+    assert ids == {"mail-refused-1-INBOX-2"}
+
+
+def test_broken_subject_from_an_older_version_does_not_block_the_app(app, admin):
+    """Ältere Versionen speicherten einzelne Surrogate ungesäubert; der Hinweis daraus steht in /api/status."""
+    from datetime import datetime
+    _, mail = mailbox(app, admin, {"INBOX": {}})
+    mail.update_account("1", skipped_log=[{"at": datetime.now().isoformat(timespec="seconds"), "folder": "INBOX", "from": "a@example.com",
+                                           "subject": "Fwd: Rechnung \ud800", "reason": "Kein PDF- oder Bild-Anhang", "parts": []}])
+    r = admin.client.get("/api/status")
+    assert r.status_code == 200
+    assert "Fwd: Rechnung ?: Kein PDF- oder Bild-Anhang" in [w["text"] for w in r.json()["user"]["warnings"]]
 
 
 def test_long_address_does_not_shrink_the_pdf():
@@ -1382,6 +1440,21 @@ def test_too_many_attachments_are_skipped_once(app, admin):
     assert first(admin)["skipped_log"][0]["reason"] == "Zu viele Anhänge (31, höchstens 30)"
     assert uid_state(app)["retry"] == []
     assert app.state.ctx.mail.run()["skipped"] == 0
+
+
+def test_too_many_inline_photos_are_not_converted(app, admin, monkeypatch):
+    """Eingebettete Fotos zählen wie Anhänge: ablehnen, bevor alle umgewandelt sind."""
+    from email import message_from_bytes
+
+    from app import routes_docs
+    mail = message_from_bytes(photo_mail(photo(480, 640)))
+    mail.get_payload().extend([mail.get_payload(1)] * routes_docs.MAX_PAGES)
+    monkeypatch.setattr(routes_docs, "normalize_upload", lambda *_: pytest.fail("umgewandelt"))
+    fake = FakeImap({b"1": mail.as_bytes()})
+    r = start_import(app, admin, fake)
+    assert (r["ok"], r["imported"], r["skipped"]) == (True, 0, 1), r
+    assert first(admin)["skipped_log"][0]["reason"] == "Zu viele Anhänge (31, höchstens 30)"
+    assert uid_state(app)["retry"] == [] and fake.seen == {b"1"}
 
 
 def test_only_temporary_save_errors_are_retried(app, admin, monkeypatch):

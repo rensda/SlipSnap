@@ -185,6 +185,14 @@ def test_made_private_before_photo_is_finished(admin, app, slow, monkeypatch, wh
     assert ai == ["private"]  # nie mehr als „für alle“ an die KI-Erkennung
 
 
+def test_very_long_screenshot_is_stored(admin, held):
+    """JPEG kann höchstens 65.500 Punkte je Seite: längere Bilder verkleinern statt mit einem Fehler abzulehnen."""
+    for height, stored in ((65_500, (20, 65_500)), (70_000, (19, 65_500))):
+        buf = io.BytesIO()
+        Image.new("P", (20, height), 7).save(buf, "PNG")
+        assert _size(admin, _save(admin, ("lang.png", buf.getvalue(), "image/png"))) == stored
+
+
 def test_shortcut_upload_is_quick_too(admin, app, slow, held):
     token = admin.client.post("/api/upload-token").json()["token"]
     r = new_client(app).post("/api/inbox?visibility=private", headers={"Authorization": f"Bearer {token}"},

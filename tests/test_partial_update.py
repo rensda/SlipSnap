@@ -64,3 +64,40 @@ def test_new_title_keeps_merchant_of_old_document(app, admin):
     doc_id, _ = _doc(app.state.ctx, {"title": "BILLA"}, 4)
     m = admin.client.patch(f"/api/docs/{doc_id}", json={"title": "Party"}).json()["meta"]
     assert (m["title"], m["merchant"]) == ("Party", "BILLA")
+
+
+def test_chosen_type_stays_after_reevaluation(app, admin, monkeypatch):
+    """Art selbst gewählt, die Erkennung kam zufällig auf dieselbe: Eine bessere Auswertung ändert die Wahl nicht."""
+    ctx = app.state.ctx
+    monkeypatch.setattr(ctx.ocr, "enqueue", lambda *a, **k: None)  # erkannt wird nur unten in reevaluated
+    invoice = FOUND | {"doc_type": "Rechnung"}
+
+    def reevaluated(doc_id, dek):
+        ctx.ocr._apply(doc_id, dek, "BILLA", dict(invoice), None)
+        ctx.ocr._apply(doc_id, dek, None, dict(FOUND), None)  # wie nach einem App-Update
+        m = _meta(admin, doc_id)
+        assert "doc_type_set" not in m
+        return m["doc_type"]
+    for chosen, want in (("Rechnung", "Rechnung"), ("", "Kassenbon")):  # beim Erfassen
+        d = admin.upload("shared", doc_type=chosen).json()["id"]
+        with ctx.db.connect() as conn:
+            row = conn.execute("SELECT wrapped_key FROM documents WHERE id=?", (d,)).fetchone()
+        assert reevaluated(d, crypto.decrypt(ctx.family_key, row["wrapped_key"], _aad(d, "key"))) == want
+    doc_id, dek = _doc(ctx, {"title": "BILLA", "merchant": "BILLA", "doc_type": "Garantie"}, 5)  # nachträglich
+    assert admin.client.patch(f"/api/docs/{doc_id}", json={"doc_type": "Rechnung"}).status_code == 200
+    assert reevaluated(doc_id, dek) == "Rechnung"
+
+
+def test_currency_chosen_while_text_is_recognized_stays(app, admin, monkeypatch):
+    """Nur die Währung gewählt und gesichert, bevor der Betrag erkannt ist."""
+    ctx = app.state.ctx
+    monkeypatch.setattr(ctx.ocr, "enqueue", lambda *a, **k: None)  # das Öffnen stellt sonst den Auftrag ein
+    for n, chosen in ((6, "CHF"), (7, None)):
+        doc_id, dek = _doc(ctx, {"title": "", "merchant": ""}, n)
+        with ctx.db.transaction() as conn:
+            conn.execute("UPDATE documents SET ocr_status='pending' WHERE id=?", (doc_id,))
+        r = admin.client.patch(f"/api/docs/{doc_id}", json={"currency": chosen} if chosen else {"notes": "x"})
+        assert (r.json()["meta"]["amount"], r.json()["meta"]["currency"]) == (None, chosen)
+        ctx.ocr._apply(doc_id, dek, "BILLA", dict(FOUND), None)
+        m = _meta(admin, doc_id)
+        assert (m["amount"], m["currency"]) == ("49.90", chosen or "EUR")

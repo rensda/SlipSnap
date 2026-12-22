@@ -66,7 +66,6 @@ def _text(row, dek: bytes) -> str:
 
 
 ORIGINS = ("camera", "photo", "pdf", "share", "mail")
-APP_ORIGINS = ("camera", "photo", "pdf", "share")  # was die App beim Erfassen angeben darf
 
 
 def _origin(row, meta: dict, pages) -> str | None:
@@ -83,8 +82,9 @@ def _origin(row, meta: dict, pages) -> str | None:
 
 
 def _app_origin(value: str, pages: list) -> str:
-    """Herkunft beim Erfassen in der App; ohne gültige Angabe aus dem Dateityp der ersten Seite."""
-    if value in APP_ORIGINS:
+    """Herkunft beim Erfassen in der App. Ob Bild oder PDF, sagt der Dateityp der ersten Seite: Die erste gesendete Datei
+    kann schon gespeichert und deshalb weggelassen sein."""
+    if value in ("camera", "share"):
         return value
     return "pdf" if pages and pages[0][0][1] == "application/pdf" else "photo"
 
@@ -102,7 +102,7 @@ def _serialize(conn, row, dek: bytes, user: CurrentUser, with_text: bool = False
     meta.pop("unfinished", None)
     if meta.get("items"):  # ältere Erkennung hielt „alter Preis: …“ für einen Artikel
         meta["items"] = extract.clean_items(meta["items"])
-    for marker in ("category_auto", "category_set"):
+    for marker in ("category_auto", "category_set", "doc_type_set"):
         meta.pop(marker, None)
     if cats is None:
         cats = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, color FROM categories")}
@@ -288,13 +288,14 @@ def _filtered(c: AppContext, user: CurrentUser, conn, f: Filters, everything: li
     return out
 
 
-def find_same_file(c: AppContext, raw: list[tuple[bytes, str, str]], user_id: int | None = None,
-                   user_key: bytes | None = None) -> dict | None:
-    """Gibt es eine dieser Dateien schon (gleicher SHA-256 des Originals)?
+def known_files(c: AppContext, raw: list[tuple[bytes, str, str]], user_id: int | None = None,
+                user_key: bytes | None = None) -> dict[str, dict]:
+    """Welche dieser Dateien gibt es schon (gleicher SHA-256 des Originals)? Prüfsumme → Dokument, älteste zuerst.
 
     Gesucht wird nur, was der Erfassende sehen darf: mit Benutzer dessen eigene und alle „für alle“-Dokumente,
     ohne Benutzer (E-Mail-Import) nur „für alle“-Dokumente. Papierkorb zählt nicht."""
     wanted = {hashlib.sha256(data).hexdigest() for data, _, _ in raw}
+    found: dict[str, dict] = {}
     with c.db.connect() as conn:
         if user_id is not None:
             rows = conn.execute("SELECT * FROM documents WHERE deleted_at IS NULL AND (visibility='shared' OR owner_id=?) "
@@ -311,19 +312,52 @@ def find_same_file(c: AppContext, raw: list[tuple[bytes, str, str]], user_id: in
                 meta = docmeta.load(row["meta"], dek, row["id"])
             except crypto.DecryptionError:
                 continue
-            if wanted & set(meta.get("hashes") or []):
+            for h in wanted & set(meta.get("hashes") or []):
                 day = meta.get("doc_date") or row["created_at"][:10]
                 title = meta.get("title") or "Dokument"
-                return {"id": row["id"], "title": title, "date": day,
-                        "message": f"Diese Datei ist schon gespeichert: {title} vom {day[8:10]}.{day[5:7]}.{day[:4]}"}
-    return None
+                found[h] = {"id": row["id"], "title": title, "date": day,
+                            "message": f"Diese Datei ist schon gespeichert: {title} vom {day[8:10]}.{day[5:7]}.{day[:4]}"}
+                wanted.remove(h)
+            if not wanted:
+                break
+    return found
 
 
-def reject_same_file(c: AppContext, raw: list[tuple[bytes, str, str]], user_id: int | None = None,
-                     user_key: bytes | None = None) -> None:
-    same = find_same_file(c, raw, user_id, user_key)
-    if same:
-        raise HTTPException(409, same)
+def find_same_file(c: AppContext, raw: list[tuple[bytes, str, str]], user_id: int | None = None,
+                   user_key: bytes | None = None) -> dict | None:
+    """Das älteste Dokument, das eine dieser Dateien schon enthält (siehe known_files)."""
+    return next(iter(known_files(c, raw, user_id, user_key).values()), None)
+
+
+def leave_out_known(c: AppContext, raw: list[tuple[bytes, str, str]], user_id: int, user_key: bytes) -> tuple[list, list]:
+    """Teilt in neue und schon gespeicherte Dateien; 409, wenn es alle schon gibt.
+
+    Verteilen sie sich auf mehrere Dokumente, nennt die Antwort das jüngste: Nach einer verlorenen Antwort ist das der
+    Beleg aus dem ersten Versuch."""
+    known = known_files(c, raw, user_id, user_key)
+    new, old = [], []
+    for f in raw:
+        (old if hashlib.sha256(f[0]).hexdigest() in known else new).append(f)
+    if not new:
+        raise HTTPException(409, list(known.values())[-1])
+    return new, old
+
+
+def left_out_note(c: AppContext, files: list[tuple[bytes, str, str]], visibility: str) -> str:
+    """Notiz wie beim E-Mail-Import. Bei „für alle“ nur Dateien, die auch in einem Beleg „für alle“ stecken: Sonst
+    erführe die Familie von einem Beleg „Nur für mich“."""
+    if visibility == "shared":
+        shown = known_files(c, files)
+        files = [f for f in files if hashlib.sha256(f[0]).hexdigest() in shown]
+    names = ", ".join(f"{textsafe.clean(name[:200])} (schon gespeichert)" for _, _, name in files)
+    return f"Nicht übernommen: {names}" if names else ""
+
+
+def left_out_text(files: list[tuple[bytes, str, str]]) -> str:
+    """Meldung nach dem Sichern, nur für den, der gerade gesichert hat."""
+    if len(files) == 1:
+        return f"Gesichert ohne „{textsafe.clean(files[0][2][:60])}“: Die Datei ist schon gespeichert"
+    return f"Gesichert ohne {len(files)} Dateien: Sie sind schon gespeichert"
 
 
 def _dup_map(docs: list[dict], same_file: set | None = None) -> dict[str, list[str]]:
@@ -360,7 +394,7 @@ def _dup_refs(c: AppContext, user: CurrentUser, conn, doc: dict) -> list[dict]:
             continue
         if row["id"] == doc["id"] or not any(h.encode() in raw for h in mine):
             continue
-        meta = json.loads(raw)
+        meta = docmeta.load(row["meta"], dek, row["id"])
         if set(mine) & set(meta.get("hashes") or []):
             out.append({"id": row["id"], "title": meta.get("title") or dt.display(dt.names(conn), meta.get("doc_type")),
                         "date": meta.get("doc_date") or row["created_at"][:10], "same_file": True})
@@ -738,7 +772,7 @@ async def create_doc(request: Request, c: AppContext = Depends(ctx), user: Curre
 def _create_doc(c: AppContext, user: CurrentUser, raw: list, visibility: str, fields: dict) -> dict:
     doc_type, category_id = fields.get("doc_type", ""), fields.get("category_id", "")
     notes = fields.get("notes", "")
-    reject_same_file(c, raw, user.id, user.key)
+    raw, known = leave_out_known(c, raw, user.id, user.key)
     removed: list[str] = []
     pages = prepare_pages(raw, c, removed, source="app", quick=True)
     if removed:
@@ -751,18 +785,32 @@ def _create_doc(c: AppContext, user: CurrentUser, raw: list, visibility: str, fi
                         "notes": notes, "category_id": category_id or None,
                         "tags": fields.get("tags", "").split(",")}
                        | ({"merchant": fields["merchant"]} if "merchant" in fields else {}))
-    wrap_key = c.family_key if visibility == "shared" else user.key
-    with _store_lock:
-        # „Nochmal“ nach abgebrochener Verbindung: der erste Versuch kann inzwischen fertig geworden sein
-        reject_same_file(c, raw, user.id, user.key)
-        doc_id, dek = store_document(c, user.id, visibility, wrap_key, pages, meta,
-                                     auto_type=not doc_type.strip(), auto_category=not category_id.strip(),
-                                     origin=_app_origin(fields.get("origin", ""), pages), quick=True)
+    doc_id, dek, known = _store_new(c, user.id, user.key, raw, known, visibility, pages, meta,
+                                    auto_type=not doc_type.strip(), auto_category=not category_id.strip(),
+                                    origin=_app_origin(fields.get("origin", ""), pages))
     with c.db.connect() as conn:
         row = conn.execute("SELECT * FROM documents WHERE id=?", (doc_id,)).fetchone()
         result = _serialize(conn, row, dek, user)
         result["duplicates"] = _dup_refs(c, user, conn, result)
+    if known:
+        result["left_out"] = left_out_text(known)
     return result
+
+
+def _store_new(c: AppContext, user_id: int, user_key: bytes, raw: list, known: list, visibility: str, pages: list,
+               meta: dict, **options) -> tuple[str, bytes, list]:
+    """Speichert die Seiten der Dateien aus raw. known: schon vorher weggelassene Dateien, zurück kommen (ID, Schlüssel,
+    alle weggelassenen).
+
+    „Nochmal“ nach abgebrochener Verbindung oder zweimal geteilt: Der erste Versuch kann inzwischen fertig geworden sein,
+    deshalb gehört eine zweite Prüfung unter dieselbe Sperre wie das Speichern."""
+    with _store_lock:
+        new, late = leave_out_known(c, raw, user_id, user_key)
+        if known := known + late:
+            meta["notes"] = "\n".join(x for x in (meta["notes"], left_out_note(c, known, visibility)) if x)[:5000]
+        doc_id, dek = store_document(c, user_id, visibility, c.family_key if visibility == "shared" else user_key,
+                                     [p for p, f in zip(pages, raw) if f in new], meta, quick=True, **options)
+    return doc_id, dek, known
 
 
 inbox_router = APIRouter()
@@ -783,21 +831,24 @@ async def inbox(request: Request, visibility: Literal["private", "shared"] = "sh
     _, raw = await _read_upload_form(request, c)
     if not raw:
         raise HTTPException(400, "Keine Datei erhalten")
-    doc_id = await _in_upload_slot(_inbox_store, c, user_id, user_key, raw, visibility)
-    return {"ok": True, "id": doc_id, "message": "In SlipSnap gesichert"}
+    try:
+        doc_id, known = await _in_upload_slot(_inbox_store, c, user_id, user_key, raw, visibility)
+    except HTTPException as exc:
+        if exc.status_code != 409:
+            raise
+        # Wer nur den Upload-Schlüssel hat (z. B. gestohlenes Handy), erfährt nichts über vorhandene Belege
+        raise HTTPException(409, {"message": "Diese Datei ist schon gespeichert"}) from None
+    return {"ok": True, "id": doc_id, "message": "In SlipSnap gesichert",
+            **({"left_out": left_out_text(known)} if known else {})}
 
 
-def _inbox_store(c: AppContext, user_id: int, user_key: bytes, raw: list, visibility: str) -> str:
-    # Wer nur den Upload-Schlüssel hat (z. B. gestohlenes Handy), erfährt nichts über vorhandene Belege
-    if find_same_file(c, raw, user_id, user_key):
-        raise HTTPException(409, {"message": "Diese Datei ist schon gespeichert"})
+def _inbox_store(c: AppContext, user_id: int, user_key: bytes, raw: list, visibility: str) -> tuple[str, list]:
+    raw, known = leave_out_known(c, raw, user_id, user_key)
     removed: list[str] = []
     pages = prepare_pages(raw, c, removed, source="share", quick=True)
     meta = _clean_meta({"tags": [], "notes": security_note(removed)})
-    wrap_key = c.family_key if visibility == "shared" else user_key
-    doc_id, _ = store_document(c, user_id, visibility, wrap_key, pages, meta, source="share", origin="share",
-                               quick=True)
-    return doc_id
+    doc_id, _, known = _store_new(c, user_id, user_key, raw, known, visibility, pages, meta, source="share", origin="share")
+    return doc_id, known
 
 
 def prepare_pages(raw: list[tuple[bytes, str, str]], c: AppContext | None = None,
@@ -853,6 +904,8 @@ def store_document(c: AppContext, owner_id: int, visibility: str, wrap_key: byte
         _category_chosen(meta)
     if auto_type:
         meta["doc_type_auto"] = True  # Art wird nach der Texterkennung vorgeschlagen
+    else:
+        meta["doc_type_set"] = True  # selbst gewählt: bleibt auch bei einer Neuauswertung
     meta["original_names"] = [textsafe.clean(name[:200]) for _, name, _ in pages]
     meta["hashes"] = [h for _, _, h in pages]
     if quick:  # diese Seiten muss der OCR-Auftrag noch drehen und zuschneiden
@@ -1110,6 +1163,9 @@ def update_doc(doc_id: str, body: UpdateDoc, response: Response, c: AppContext =
                 meta.update(_clean_meta(meta | changes))
                 if "doc_type" in changes:
                     meta.pop("doc_type_auto", None)
+                    meta["doc_type_set"] = True
+                if changes.get("currency") and not meta["amount"] and row["ocr_status"] == "pending":
+                    meta["currency"] = changes["currency"]  # der Betrag dazu kommt erst mit der Texterkennung
                 if "category_id" in changes and not (meta["category_id"] and meta["category_id"] == before.get("category_id")):
                     _category_chosen(meta)
             wrapped = row["wrapped_key"]

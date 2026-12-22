@@ -1681,7 +1681,7 @@ async function upload(u) {
     // nach 5 Minuten aufgeben, bei großen Dateien später (für eine langsame Leitung mit 50 KB/s)
     const d = await api("/api/docs", { method: "POST", form: fd, wait: 300000 + u.files.reduce((n, f) => n + f.size, 0) / 50 });
     id = d.id;
-    if (d.duplicates && d.duplicates.length) msg = "Gesichert – diesen Beleg gibt es vermutlich schon";
+    if (d.left_out || (d.duplicates && d.duplicates.length)) msg = d.left_out || "Gesichert – diesen Beleg gibt es vermutlich schon";
   } catch (err) {
     if (err.status !== 409 || !err.detail || !err.detail.id) {
       // ohne Verbindung oder Anmeldung: später von selbst wiederholen (resend), sonst entscheidet der Benutzer

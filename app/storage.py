@@ -27,6 +27,7 @@ MAX_PIXELS = 50_000_000
 # Ein 12-MP-Handyfoto wird dadurch etwa 3-mal kleiner, Text und Texterkennung bleiben gleich gut.
 STORE_MAX_SIDE = 3000
 STORE_QUALITY = 82
+JPEG_MAX_SIDE = 65_500  # mehr Punkte je Seite kann JPEG nicht
 # Pillow warnt ab MAX_IMAGE_PIXELS und bricht ab dem Doppelten ab; die Warnung wird
 # in normalize_upload zum Fehler, damit gilt überall dieselbe Grenze.
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS
@@ -171,7 +172,11 @@ def quick_store(data: bytes) -> tuple[bytes, str, bytes | None]:
     if data[:5] == b"%PDF-":
         return data, PDF_MIME, None
     img = open_image(data)
-    return _store(img if img.mode in ("RGB", "L") else img.convert("RGB"), quality=95)
+    if img.mode not in ("RGB", "L"):
+        img = img.convert("RGB")
+    if max(img.size) > JPEG_MAX_SIDE:
+        img.thumbnail((JPEG_MAX_SIDE, JPEG_MAX_SIDE), Image.LANCZOS)
+    return _store(img, quality=95)
 
 
 def finish_page(data: bytes) -> tuple[bytes, bytes]:
