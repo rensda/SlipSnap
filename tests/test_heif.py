@@ -1,11 +1,13 @@
 """HEIC/HEIF-Fotos (iPhone) werden über heif-convert (libheif) eingelesen."""
+import functools
 import io
+import struct
 from pathlib import Path
 
 import pytest
 from PIL import Image
 
-from app import storage
+from app import limits, storage
 from app.storage import UnsupportedFile, is_heif, normalize_upload
 
 SAMPLE = Path(__file__).parent / "fixtures" / "sample.heic"  # 64×48, links blau, rechts orange
@@ -90,3 +92,43 @@ def test_pixel_limit_consistent():
     Image.new("L", (8000, 7000)).save(big, "PNG")  # 56 MP
     with pytest.raises(UnsupportedFile, match="zu groß"):
         normalize_upload(big.getvalue(), "image/png")
+
+
+def _overlay_heif(width: int, height: int) -> bytes:
+    """Kachel aus sample.heic (64×64) auf einer Leinwand width×height („iovl“). Die Leinwand steht nur in den
+    Bilddaten, alle „ispe“-Kästen nennen 64×64."""
+    data = SAMPLE.read_bytes()
+    meta = next((b + 4, e) for k, b, e in storage._boxes(data, 0, len(data)) if k == b"meta")
+    iprp = next((b, e) for k, b, e in storage._boxes(data, *meta) if k == b"iprp")
+    ipco = next((b, e) for k, b, e in storage._boxes(data, *iprp) if k == b"ipco")
+    hvcc = next(data[b:e] for k, b, e in storage._boxes(data, *ipco) if k == b"hvcC")
+    hdlr = next(data[b:e] for k, b, e in storage._boxes(data, *meta) if k == b"hdlr")
+    tile = next(data[b:e] for k, b, e in storage._boxes(data, 0, len(data)) if k == b"mdat")
+    overlay = struct.pack(">BB4HIIii", 0, 1, 65535, 0, 0, 65535, width, height, 0, 0)
+
+    ispe = _box(b"ispe", struct.pack(">III", 0, 64, 64))
+    ipma = struct.pack(">IIHBBBHBB", 0, 2, 1, 2, 0x81, 0x02, 2, 1, 0x03)
+    infe = [_box(b"infe", struct.pack(">IHH", 0x02000000, i, 0) + kind + b"\0") for i, kind in ((1, b"hvc1"), (2, b"iovl"))]
+    ftyp = _box(b"ftyp", b"heic\0\0\0\0mif1heic")
+
+    def head(start: int) -> bytes:
+        iloc = struct.pack(">IHHHHHIIHHHII", 0, 0x4400, 2, 1, 0, 1, start, len(tile), 2, 0, 1, start + len(tile), len(overlay))
+        return ftyp + _box(b"meta", bytes(4) + _box(b"hdlr", hdlr) + _box(b"pitm", struct.pack(">IH", 0, 2))
+                           + _box(b"iloc", iloc) + _box(b"iinf", struct.pack(">IH", 0, 2) + b"".join(infe))
+                           + _box(b"iref", bytes(4) + _box(b"dimg", struct.pack(">HHH", 2, 1, 1)))
+                           + _box(b"iprp", _box(b"ipco", _box(b"hvcC", hvcc) + ispe + ispe) + _box(b"ipma", ipma)))
+
+    return head(len(head(0)) + 8) + _box(b"mdat", tile + overlay)
+
+
+@needs_heif
+def test_huge_canvas_of_derived_image_hits_memory_limit(monkeypatch):
+    """Die Leinwand abgeleiteter Bilder kennt nur heif-convert selbst, dort begrenzt sie der Speicher."""
+    monkeypatch.setattr(limits, "run", functools.partial(limits.run, memory=300 * 1024 ** 2))
+    small = _overlay_heif(256, 256)
+    storage.check_heif_size(small)
+    assert storage.open_image(small).size in ((64, 64), (256, 256))
+    big = _overlay_heif(9000, 9000)
+    storage.check_heif_size(big)
+    with pytest.raises(UnsupportedFile, match="HEIC-Bild konnte nicht gelesen werden"):
+        storage.open_image(big)
