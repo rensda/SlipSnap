@@ -1180,7 +1180,7 @@ async function viewDoc(id) {
       <div class="cell"><label for="t">Titel</label><input id="t" value="${esc(d.meta.title)}" placeholder="${esc(d.meta.doc_type)}"></div>${sugg.title || ""}
       <div class="cell"><label for="mer">Händler</label><input id="mer" value="${esc(d.meta.merchant ?? d.meta.title ?? "")}" placeholder="z. B. BILLA"></div>${sugg.merchant || ""}
       <div class="cell"><label for="dt">Datum</label><input id="dt" type="date" value="${esc(d.meta.doc_date || "")}"></div>${sugg.doc_date || ""}
-      <div class="cell"><label for="am">Betrag</label><input id="am" inputmode="decimal" placeholder="0,00" value="${esc(d.meta.amount ? String(d.meta.amount).replace(".", ",") : "")}"><span class="value">€</span></div>${sugg.amount || ""}
+      <div class="cell"><label for="am">Betrag</label><input id="am" inputmode="decimal" placeholder="0,00" value="${esc(d.meta.amount ? String(d.meta.amount).replace(".", ",") : "")}"><button type="button" class="sign" id="neg" aria-label="Vorzeichen wechseln (Gutschrift)">±</button><select id="cu" class="cur" aria-label="Währung">${currencyOptions(d.meta)}</select></div>${sugg.amount || ""}
       <div class="cell"><span class="grow">In Summen und Statistiken mitzählen</span><label class="switch"><input type="checkbox" id="cnt" ${d.meta.uncounted ? "" : "checked"}><span></span></label></div>
       <div class="cell"><label for="ty">Art</label><select id="ty">${typeOptions(types, d.meta.doc_type)}</select></div>${sugg.doc_type || ""}
       <div class="cell"><label for="ca">Kategorie</label><select id="ca">${categoryOptions(d.meta.category_id)}</select></div>
@@ -1192,7 +1192,7 @@ async function viewDoc(id) {
       <div class="cell"><label for="tg">Schlagwörter</label><input id="tg" placeholder="z. B. Steuer 2026" value="${esc((d.meta.tags || []).join(", "))}"></div>
       <div class="cell stack"><textarea id="n" class="compact" placeholder="Notizen">${esc(d.meta.notes)}</textarea></div>
     </div>
-    ${itemsHtml(d.meta.items)}
+    ${itemsHtml(d.meta)}
     ${rksvHtml(d.meta.rksv, d.ocr_status === "pending")}
     <div class="group">
       ${d.ocr_status === "pending" ? '<div class="cell sub"><span class="spinner dark"></span> Text wird erkannt…</div>'
@@ -1206,8 +1206,15 @@ async function viewDoc(id) {
     b.classList.toggle("on", b.dataset.v === vis);
     b.onclick = () => { vis = b.dataset.v; $$("#vis button").forEach((x) => x.classList.toggle("on", x === b)); };
   });
+  // Die Zifferntastatur des iPhones hat kein Minus
+  $("#neg").onclick = () => {
+    const a = $("#am"), v = a.value.trim();
+    a.value = /^[-−]/.test(v) ? v.slice(1).trim() : `-${v}`;
+    a.dispatchEvent(new Event("input", { bubbles: true }));
+    if (!v) a.focus();
+  };
   $("#save").onclick = (e) => busy(e.currentTarget, async () => {
-    const body = { title: $("#t").value, merchant: $("#mer").value, doc_type: $("#ty").value, doc_date: $("#dt").value || null, notes: $("#n").value, amount: $("#am").value.trim() || null,
+    const body = { title: $("#t").value, merchant: $("#mer").value, doc_type: $("#ty").value, doc_date: $("#dt").value || null, notes: $("#n").value, amount: $("#am").value.trim() || null, currency: $("#cu").value,
       category_id: $("#ca").value ? Number($("#ca").value) : null, tags: $("#tg").value.split(",").map((t) => t.trim()).filter(Boolean), uncounted: !$("#cnt").checked };
     if (d.is_owner) body.visibility = vis;
     if ($("#or").value && $("#or").value !== d.origin) body.origin = $("#or").value;
@@ -1222,7 +1229,7 @@ async function viewDoc(id) {
     if (field === "title") $("#t").value = value;
     if (field === "merchant") $("#mer").value = value;
     if (field === "doc_date") $("#dt").value = value;
-    if (field === "amount") $("#am").value = value.replace(".", ",");
+    if (field === "amount") { $("#am").value = value.replace(".", ","); $("#cu").value = d.meta.extracted.currency || "EUR"; }
     if (field === "doc_type") $("#ty").value = value;
     b.closest(".sugg-row").remove();
     haptic();
@@ -1343,12 +1350,13 @@ function suggestionChips(d) {
 }
 
 // Einzelposten des Kassenbons
-function itemsHtml(items) {
+function itemsHtml({ items, amount, currency, extracted: ex }) {
   if (!items || !items.length) return "";
+  if (ex && ex.currency && ex.amount !== amount) currency = ex.currency; // Betrag umgerechnet eingetragen, Posten wie aufgedruckt
   const qty = (q) => q && q !== 1 ? `${Number(q).toLocaleString("de-AT", { maximumFractionDigits: 3 })} × ` : "";
   return `<div class="group">
     <details class="cell stack"><summary>Einzelposten <span class="sub">· ${items.length} Artikel</span></summary>${items.map((it) => `
-      <div class="row-between item-row"><span class="ellipsis">${qty(it.qty)}${esc(it.name)}</span><span class="value">${fmtAmount(it.price, "EUR")}</span></div>`).join("")}</details></div>`;
+      <div class="row-between item-row"><span class="ellipsis">${qty(it.qty)}${esc(it.name)}</span><span class="value">${fmtAmount(it.price, currency)}</span></div>`).join("")}</details></div>`;
 }
 
 // QR- oder Strichcode der Registrierkasse (RKSV): exakte Werte vom Beleg
@@ -1365,6 +1373,13 @@ function rksvHtml(r, pending) {
     <div class="cell"><span class="grow">Kasse</span><span class="value ellipsis">${esc(r.cash_register)}</span></div>
     <div class="sub small-note">Datum und Betrag stammen aus dem QR- bzw. Strichcode und sind genauer als die Texterkennung. Beträge brutto je Steuersatz.</div>
     <button class="linkbtn" data-rksv>Anderen Code fotografieren</button>${input}</details></div>`;
+}
+
+const CURRENCIES = ["EUR", "CHF", "CZK", "DKK", "GBP", "HUF", "NOK", "PLN", "SEK", "TRY", "USD"];
+function currencyOptions(meta) {
+  const cur = meta.currency || "EUR";
+  const all = new Set([...CURRENCIES, cur, (meta.extracted || {}).currency || "EUR"]);
+  return [...all].map((c) => `<option value="${esc(c)}" ${c === cur ? "selected" : ""}>${c === "EUR" ? "€" : esc(c)}</option>`).join("");
 }
 
 function typeOptions(types, current) {

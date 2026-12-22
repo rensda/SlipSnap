@@ -229,12 +229,17 @@ class OcrWorker:
                 meta["ai"] = ai_meta
             elif text is not None:
                 meta.pop("ai", None)  # neu erkannt ohne KI: alter Hinweis gilt nicht mehr
-            if text is None:  # nur neu auswerten: gespeicherten Text verwenden
+            refresh = text is None
+            if refresh:  # nur neu auswerten: gespeicherten Text verwenden
                 text = crypto.decrypt(dek, ocr_text, _aad(doc_id, "text")).decode()
 
             def untouched(field: str, key: str) -> bool:
-                """Leer oder noch genau der früher erkannte Wert (vom Benutzer nicht geändert)."""
-                return not meta.get(field) or (bool(before.get(key)) and meta.get(field) == before.get(key))
+                """Leer oder noch genau der früher erkannte Wert (vom Benutzer nicht geändert).
+                Hat der Benutzer den erkannten Wert gelöscht, füllt ihn nur „Text neu“ wieder ein,
+                nicht die automatische Neuauswertung nach einem Update."""
+                if not meta.get(field):
+                    return not (refresh and before.get(key))
+                return meta.get(field) == before.get(key)
 
             # Nur leere bzw. nicht vom Benutzer gesetzte Felder befüllen; „Text neu“ korrigiert so auch
             # Werte, die eine ältere Erkennung falsch eingetragen hat
@@ -249,23 +254,57 @@ class OcrWorker:
             if untouched("doc_date", "date") and found["date"]:
                 meta["doc_date"] = found["date"]
             if untouched("amount", "amount") and found["amount"]:
+                if untouched("currency", "currency"):  # selbst korrigierte Währung bleibt
+                    meta["currency"] = found["currency"]
                 meta["amount"] = found["amount"]
-                meta["currency"] = found["currency"]
-            if meta.get("doc_type_auto") and found["doc_type"] and conn.execute(
+            auto_type = meta.get("doc_type_auto") or (before.get("doc_type") and meta.get("doc_type") == before["doc_type"])
+            if auto_type and found["doc_type"] and conn.execute(
                     "SELECT 1 FROM doc_types WHERE key=?", (found["doc_type"],)).fetchone():
                 meta["doc_type"] = found["doc_type"]
             meta.pop("doc_type_auto", None)
-            if meta.get("category_auto"):
-                name = extract.guess_category(meta.get("merchant") or meta.get("title") or found["merchant"], meta.get("doc_type"))
-                cat = conn.execute("SELECT id FROM categories WHERE name=?", (name,)).fetchone() if name else None
-                if cat:
-                    meta["category_id"] = cat["id"]
-            meta.pop("category_auto", None)
+            # „category_auto“ bleibt stehen, bis jemand die Kategorie selbst wählt
+            if meta.get("category_auto") and not (refresh and found["merchant"] == before.get("merchant")):
+                merchant = meta.get("merchant") or meta.get("title") or found["merchant"]
+                category = self._learned_category(conn, doc_id, merchant) or self._listed_category(conn, merchant, meta.get("doc_type"))
+                if category:
+                    meta["category_id"] = category
             conn.execute(
                 "UPDATE documents SET meta=?, ocr_text=?, ocr_status='done' WHERE id=?",
                 (crypto.encrypt(dek, json.dumps(meta).encode(), _aad(doc_id, "meta")),
                  crypto.encrypt(dek, text.encode(), _aad(doc_id, "text")), doc_id),
             )
+
+    @staticmethod
+    def _listed_category(conn, merchant: str | None, doc_type: str | None) -> int | None:
+        row = conn.execute("SELECT id FROM categories WHERE name=?", (extract.guess_category(merchant, doc_type),)).fetchone()
+        return row["id"] if row else None
+
+    def _learned_category(self, conn, doc_id: str, merchant: str | None) -> int | None:
+        """Kategorie, die die Familie diesem Händler gibt: die zuletzt von Hand gewählte, sonst die häufigste der
+        letzten fünf automatischen. Gelesen werden nur „für alle“-Dokumente – aus privaten darf nichts in
+        gemeinsame Belege oder zu anderen Benutzern gelangen."""
+        core = extract.merchant_core(merchant)
+        if not core:
+            return None
+        known = {r["id"] for r in conn.execute("SELECT id FROM categories")}
+        chosen, auto = ("", None), []
+        for r in conn.execute("SELECT id, wrapped_key, meta, created_at FROM documents WHERE visibility='shared' "
+                              "AND deleted_at IS NULL AND id<>? ORDER BY created_at DESC, rowid DESC", (doc_id,)):
+            try:
+                dek = crypto.decrypt(self.ctx.family_key, r["wrapped_key"], _aad(r["id"], "key"))
+                m = json.loads(crypto.decrypt(dek, r["meta"], _aad(r["id"], "meta")))
+            except crypto.DecryptionError:
+                continue
+            category = m.get("category_id")
+            name = m.get("merchant") or m.get("title")
+            if category not in known or extract.merchant_core(name) != core:
+                continue
+            # ältere Belege tragen keinen Merker: dort gilt als gewählt, was nicht aus der Kettenliste stammt
+            if m.get("category_set") or not m.get("category_auto") and category != self._listed_category(conn, name, m.get("doc_type")):
+                chosen = max(chosen, (m.get("category_set") or r["created_at"].rstrip("Z"), category))
+            else:
+                auto.append(category)
+        return chosen[1] or (max(auto[:5], key=auto[:5].count) if auto else None)
 
     def refresh(self, doc_id: str, dek: bytes) -> None:
         """Felder aus dem gespeicherten Text neu auswerten (nach einer verbesserten Erkennung), ohne OCR."""
