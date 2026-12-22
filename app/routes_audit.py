@@ -5,7 +5,7 @@ import json
 
 from fastapi import APIRouter, Depends, Query
 
-from . import crypto
+from . import crypto, docmeta
 from .context import AppContext
 from .deps import CurrentUser, admin_user, ctx
 
@@ -22,7 +22,7 @@ def _shared_title(c: AppContext, conn, doc_id: str, cache: dict) -> dict | None:
     if row is not None and row["visibility"] == "shared":
         try:
             dek = crypto.decrypt(c.family_key, row["wrapped_key"], f"doc/{doc_id}/key")
-            meta = json.loads(crypto.decrypt(dek, row["meta"], f"doc/{doc_id}/meta"))
+            meta = docmeta.load(row["meta"], dek, doc_id)
             out = {"title": meta.get("title") or "", "deleted": row["deleted_at"] is not None}
         except crypto.DecryptionError:
             out = None

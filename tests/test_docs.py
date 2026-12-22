@@ -389,11 +389,23 @@ def test_infinite_quantity_does_not_break_the_list(app, family, monkeypatch):
 
 
 def test_lone_surrogates_do_not_break_the_list(app, family):
+    import hashlib
+
+    from app import audit
+    from app.routes_docs import find_same_file
+
     admin, anna = family
     # aus einer älteren Version
     doc_id = store_raw(app, {"notes": "Rechnung \ud800", "tags": ["\ud800"], "extracted": {"merchant": "\udfff"}}, "r\ud800.png")
     meta = assert_everything_loads(family, doc_id)
     assert (meta["notes"], meta["tags"], meta["original_names"]) == ("Rechnung ?", ["?"], ["r?.png"])
+    # der Titel erscheint auch im Protokoll und beim nochmaligen Hochladen derselben Datei
+    ctx = app.state.ctx
+    titled = store_raw(app, {"title": "Titel \ud800"}, hashlib.sha256(b"x").hexdigest())
+    with ctx.db.transaction() as conn:
+        audit.log(conn, None, "update", titled, "shared", 1)
+    assert admin.client.get("/api/audit").json()["entries"][0]["doc"]["title"] == "Titel ?"
+    assert find_same_file(ctx, [(b"x", "image/png", "x.png")])["title"] == "Titel ?"
     # neu über die API
     r = anna.client.patch(f"/api/docs/{doc_id}", content=b'{"tags": ["Strom \\ud800", "\\ud83d\\ude00"]}',
                           headers={"Content-Type": "application/json"})
@@ -401,10 +413,11 @@ def test_lone_surrogates_do_not_break_the_list(app, family):
     assert_everything_loads(family, doc_id)
 
 
-def test_stored_impossible_amount_counts_as_empty(app, family):
-    """Ältere Versionen übernahmen erkannte Beträge ungeprüft, danach ließ sich das Dokument nicht mehr bearbeiten."""
+@pytest.mark.parametrize("value", ["12345678901234.00", "NaN", "-Infinity"])
+def test_stored_impossible_amount_counts_as_empty(app, family, value):
+    """Ältere Versionen übernahmen Beträge ungeprüft, danach ließ sich das Dokument nicht mehr bearbeiten."""
     admin, anna = family
-    amount = {"amount": "12345678901234.00", "currency": "EUR"}
+    amount = {"amount": value, "currency": "EUR"}
     doc_id = store_raw(app, {"title": "Beleg", **amount, "extracted": dict(amount)})
     listed = anna.client.get("/api/docs").json()
     assert listed["summary"]["total"] == "0.00"

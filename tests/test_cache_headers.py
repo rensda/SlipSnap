@@ -39,3 +39,11 @@ def test_private_pages_are_not_cached(app, admin, monkeypatch, visibility, expec
 def test_logout_clears_browser_cache(admin):
     r = admin.client.post("/api/logout")
     assert r.status_code == 200 and r.headers["clear-site-data"] == '"cache"'
+
+
+def test_switch_to_private_clears_browser_cache(app, admin, monkeypatch):
+    """Als „für alle“ geöffnete Seiten lägen sonst noch bis zu einer Stunde im Browser."""
+    monkeypatch.setattr(app.state.ctx.ocr, "enqueue", lambda *a, **k: None)
+    url = f"/api/docs/{admin.upload('shared').json()['id']}"
+    assert "clear-site-data" not in admin.client.patch(url, json={"title": "Beleg"}).headers
+    assert admin.client.patch(url, json={"visibility": "private"}).headers["clear-site-data"] == '"cache"'

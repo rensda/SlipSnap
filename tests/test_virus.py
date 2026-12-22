@@ -258,6 +258,29 @@ def test_sanitizing_visits_each_object_once(monkeypatch):
     assert lookups < 50 * pages
 
 
+def test_shared_action_list_is_read_once(monkeypatch):
+    """Tausende Einträge, die auf dieselbe große Aktionsliste zeigen, kosteten sonst quadratisch Zeit."""
+    n = 2000
+    w = PdfWriter(clone_from=PdfReader(io.BytesIO(pdf_bytes())))
+    actions = w._add_object(pdf_dict({f"/K{i}": NumberObject(1) for i in range(n - 1)} | {"/O": action("/Launch")}))
+    w.root_object[NameObject("/X")] = ArrayObject([pdf_dict({"/AA": actions}) for _ in range(n)])
+    buf = io.BytesIO()
+    w.write(buf)
+
+    calls = 0
+    bad_action = pdfsafe._bad_action
+
+    def counting(obj):
+        nonlocal calls
+        calls += 1
+        return bad_action(obj)
+
+    monkeypatch.setattr(pdfsafe, "_bad_action", counting)
+    clean, found = pdfsafe.sanitize(buf.getvalue())
+    assert found == ["Automatische Aktion", "Programmstart"] and b"/Launch" not in clean
+    assert calls < 50 * n
+
+
 def pdf_with_annotation(build):
     """PDF mit einer Annotation; build(add) liefert ihre Einträge, add() legt ein eigenes Objekt an."""
     w = PdfWriter(clone_from=PdfReader(io.BytesIO(pdf_bytes())))

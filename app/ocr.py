@@ -15,6 +15,7 @@ from . import limits
 
 LANGS = "deu+eng"
 TIMEOUT = 180
+MAX_PDF_TEXT = 4 * 1024 ** 2  # Bytes; mehr Text hat kein echtes Dokument, dann zählt nur das Seitenbild
 MIN_PDF_TEXT = 40  # Zeichen; darunter gilt ein PDF als gescannt
 MAX_PDF_PAGES = 30
 
@@ -319,8 +320,10 @@ def pdf_text(data: bytes) -> str:
         pdf.write_bytes(data)
         text = ""
         if shutil.which("pdftotext"):
-            res = limits.run(["pdftotext", "-layout", "-l", str(MAX_PDF_PAGES), str(pdf), "-"], timeout=TIMEOUT)
-            text = res.stdout.decode("utf-8", "replace") if res.returncode == 0 else ""
+            out = Path(tmp) / "text.txt"  # nicht über stdout: das liefe ohne Grenze in den Speicher des Servers
+            res = limits.run(["pdftotext", "-layout", "-l", str(MAX_PDF_PAGES), str(pdf), str(out)], timeout=TIMEOUT,
+                             file=MAX_PDF_TEXT)
+            text = out.read_text("utf-8", "replace") if res.returncode == 0 else ""
         if len(text.strip()) >= MIN_PDF_TEXT:
             logo = _pdf_logo(pdf, Path(tmp), text)
             return f"{logo}\n{text}" if logo else text
@@ -336,8 +339,11 @@ def _pdf_logo(pdf: Path, tmp: Path, text: str) -> str | None:
     """Händlerlogo oben auf Seite 1 eines Text-PDFs lesen (nur bekannte Ketten)."""
     if not shutil.which("pdftoppm") or not available():
         return None
-    res = limits.run(["pdftoppm", "-r", "300", "-scale-to", "2400", "-gray", "-png", "-f", "1", "-l", "1",
-                      "-singlefile", str(pdf), str(tmp / "logo")], timeout=TIMEOUT)
+    try:
+        res = limits.run(["pdftoppm", "-r", "300", "-scale-to", "2400", "-gray", "-png", "-f", "1", "-l", "1",
+                          "-singlefile", str(pdf), str(tmp / "logo")], timeout=TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return None
     out = tmp / "logo.png"
     if res.returncode != 0 or not out.exists():
         return None

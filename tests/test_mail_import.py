@@ -1,4 +1,5 @@
 """E-Mail-Import mit einem nachgebauten IMAP-Server."""
+import imaplib
 import io
 from email.message import EmailMessage
 
@@ -382,9 +383,14 @@ def test_oversized_message_is_skipped_with_reason(app, admin):
     assert fetched == [b"2"]
 
 
-def text_pdf(*lines: str) -> bytes:
-    """Einseitiges PDF mit echtem Text (für die Erkennung von Beilagen an der Überschrift)."""
+def text_pdf(*lines: str, header: str = "", footer: str = "") -> bytes:
+    """Einseitiges PDF mit echtem Text (für die Erkennung von Beilagen an der Überschrift).
+    header: kleine Zeile ganz oben, zuletzt gezeichnet; footer: ganz unten, zuerst gezeichnet."""
     ops = " ".join(f"BT /F1 12 Tf 50 {780 - 20 * i} Td ({ln}) Tj ET" for i, ln in enumerate(lines))
+    if header:
+        ops += f" BT /F1 6 Tf 50 820 Td ({header}) Tj ET"
+    if footer:
+        ops = f"BT /F1 6 Tf 50 30 Td ({footer}) Tj ET " + ops
     stream = ops.encode("latin-1")
     objs = [b"<< /Type /Catalog /Pages 2 0 R >>",
             b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -428,6 +434,16 @@ def test_extras_are_recognised():
     # Überschrift oben, aber Rechnungsmerkmale auf derselben Seite: bleibt
     both = text_pdf("Allgemeine Gesch\xe4ftsbedingungen und Rechnung", "Rechnungsnummer 4711")
     assert extra_kind(both, pdf_, "dokument_3.pdf") is None
+
+
+@pytest.mark.parametrize("where", ["header", "footer"])
+def test_note_beside_the_invoice_is_no_heading(where):
+    """AGB-Hinweis über der Rechnung, im PDF zuletzt gezeichnet, oder Fußzeile, die viele Programme zuerst zeichnen."""
+    from app.mail_import import extra_kind
+    pdf = text_pdf("Muster Handels GmbH", "Hauptplatz 1, 1010 Wien", "Herrn Max Beispiel", "Nebengasse 2, 1020 Wien",
+                   "Rechnung 2026-0815 vom 12.12.2026", "1 Waschmaschine XY 499,00", "Summe EUR 499,00",
+                   **{where: "Es gelten unsere Allgemeinen Gesch\xe4ftsbedingungen"})
+    assert extra_kind(pdf, "application/pdf", "RE_2026_0815.pdf") is None
 
 
 def test_extras_are_left_out(app, admin):
@@ -1067,6 +1083,19 @@ def test_reading_page_one_has_a_time_limit(monkeypatch):
     assert time.monotonic() - t < 5
 
 
+def test_slow_attachments_share_one_time_limit(monkeypatch):
+    """30 langsame PDFs in einer kleinen Mail hielten den Abruf sonst minutenlang auf."""
+    import time
+
+    from app import mail_import
+    monkeypatch.setattr(mail_import, "TEXT_TIMEOUT", 1)
+    files = [(form_flood_pdf(600), "application/pdf", f"anhang{i}.pdf") for i in range(8)] + [(b"", "application/pdf", "AGB.pdf")]
+    t = time.monotonic()
+    keep, extras = mail_import.split_extras(files)
+    assert time.monotonic() - t < 5
+    assert len(keep) == 8 and extras == ["AGB.pdf (AGB)"]
+
+
 PUNYCODE = b"a" * 250_000 + b"-" + b"a" * 250_000  # Pythons Decoder braucht dafür quadratisch Zeit
 
 
@@ -1114,6 +1143,14 @@ def test_oversized_mail_text_is_skipped_with_reason(app, admin):
     assert first(admin)["skipped_log"][0]["reason"] == "Kein PDF- oder Bild-Anhang, Mailtext zu groß"
 
 
+def test_mail_text_in_many_parts_is_limited_as_a_whole():
+    import email
+    part = b"--x\r\nContent-Type: text/plain\r\n\r\n" + b"rechnung no " * 80_000 + b"\r\n"  # knapp 1 MB
+    msg = email.message_from_bytes(b"Content-Type: multipart/mixed; boundary=x\r\n\r\n" + part * 5 + b"--x--")
+    assert sum(map(len, mail_pdf._texts(msg)["text"])) <= mail_pdf.MAX_HTML
+    assert mail_pdf.too_large(msg)
+
+
 def test_schedule_survives_a_database_error(app, monkeypatch):
     """Ein Datenbankfehler beim Lesen der Konten darf den Zeitplan nicht bis zum Neustart beenden."""
     mail = MailImporter(app.state.ctx)
@@ -1155,3 +1192,47 @@ def test_lone_surrogates_in_mail_headers(app, family, monkeypatch):
     for person in family:
         docs = person.client.get("/api/docs").json()["documents"]
         assert docs[0]["meta"]["notes"].endswith(": Rechnung ?") and docs[0]["meta"]["original_names"] == ["r?.pdf"]
+
+
+def test_first_run_of_a_big_mailbox_loses_nothing(app, admin, monkeypatch):
+    """Beim ersten Abruf warten alle ungelesenen Nachrichten in der Wiederholliste, egal wie viele es sind."""
+    ctx = app.state.ctx
+    fake = FakeImap({str(i).encode(): b"" for i in range(1, 651)})
+    fetched = []
+    monkeypatch.setattr(MailImporter, "_one", lambda self, conn, uid, *a, **kw: fetched.append(int(uid)))
+    start_import(app, admin, fake)
+    for _ in range(12):
+        ctx.mail.run()
+    assert sorted(fetched) == list(range(1, 651))
+    assert uid_state(app) == {"validity": "42", "last": 650, "retry": []}
+
+
+def test_reread_lists_the_message_only_once(app, admin):
+    """Bricht die Verbindung erst nach der neuen Ablehnung ab, darf der alte Eintrag nicht zusätzlich bleiben."""
+    class Aborting(FakeImap):
+        broken = False
+
+        def uid(self, cmd, *args):
+            if cmd == "STORE" and self.broken:
+                raise imaplib.IMAP4.abort("socket error: EOF")
+            return super().uid(cmd, *args)
+
+    fake = Aborting({b"1": message("Newsletter")})
+    start_import(app, admin, fake)
+    fake.broken = True
+    assert app.state.ctx.mail.retry(first(admin)["id"], 0)["ok"] is False
+    assert [e["subject"] for e in first(admin)["skipped_log"]] == ["Newsletter"]
+
+
+def test_locked_database_while_checking_attachments_is_retried(app, admin, monkeypatch):
+    import sqlcipher3
+
+    def locked(*_):
+        raise sqlcipher3.OperationalError("database is locked")
+
+    fake = FakeImap({b"1": message("Rechnung", parts=[(pdf_bytes(), "application", "pdf", "r.pdf", False)])})
+    with monkeypatch.context() as m:
+        m.setattr(app.state.ctx.virus, "check", locked)
+        r = start_import(app, admin, fake)
+        assert (r["ok"], r["imported"], r["skipped"]) == (False, 0, 0) and not fake.seen
+    assert app.state.ctx.mail.run()["imported"] == 1

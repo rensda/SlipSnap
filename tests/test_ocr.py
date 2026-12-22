@@ -208,6 +208,14 @@ def test_pdf_text_bomb_hits_memory_limit(monkeypatch):
     assert ocr.pdf_thumbnail(pdf) is not None
 
 
+@needs_poppler
+def test_pdf_text_has_a_size_limit(monkeypatch):
+    """Viele Seiten knapp unter der Speichergrenze ergeben hunderte MB Text: nicht in Speicher und Datenbank laden."""
+    monkeypatch.setattr(ocr, "ocr_image", lambda data: "aus dem Seitenbild")
+    pdf = text_bomb(60_000, 100)
+    assert ocr.pdf_text(pdf).startswith("aus dem Seitenbild")
+
+
 def test_external_programs_run_with_memory_limit(monkeypatch, tmp_path):
     started = []
 
@@ -239,7 +247,6 @@ def test_slow_preview_does_not_fail_document(admin, app, monkeypatch):
         return run(cmd, **kw)
 
     monkeypatch.setattr(subprocess, "run", slow)
-    monkeypatch.setattr(ocr, "_pdf_logo", lambda *a: None)
     pdf = text_pdf("Rechnung Nr. 5 Rechnungsbetrag 99,90 EUR vom 01.12.2026")
     r = admin.client.post("/api/docs", data={"visibility": "private"}, files=[("files", ("r.pdf", pdf, "application/pdf"))])
     app.state.ctx.ocr.wait(120)

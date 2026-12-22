@@ -71,18 +71,22 @@ def _text_parts(msg: Message) -> Iterator[tuple[str, Message]]:
 
 
 def _texts(msg: Message) -> dict[str, list[str]]:
-    """Alle Textteile des Mailtexts, getrennt nach HTML und Text."""
+    """Alle Textteile des Mailtexts (zusammen höchstens MAX_HTML), getrennt nach HTML und Text."""
     found: dict[str, list[str]] = {"html": [], "text": []}
+    total = 0
     for kind, part in _text_parts(msg):
         content = _decode(part)
+        total += len(content)
+        if total > MAX_HTML:
+            break
         if content.strip():
             found[kind].append(content)
     return found
 
 
 def too_large(msg: Message) -> bool:
-    """Ist ein Textteil größer als MAX_HTML und wird deshalb nicht ausgewertet?"""
-    return any(len(part.get_payload(decode=True) or b"") > MAX_HTML for _, part in _text_parts(msg))
+    """Ist der Mailtext größer als MAX_HTML und wird deshalb nicht ganz ausgewertet?"""
+    return sum(len(part.get_payload(decode=True) or b"") for _, part in _text_parts(msg)) > MAX_HTML
 
 
 _GAP = r"(?:\s|&nbsp;|&#160;|&#xa0;|<[^<>]*>)+"  # Leerraum oder Tags zwischen Wörtern (Zeilenumbruch im HTML)

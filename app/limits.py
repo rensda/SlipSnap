@@ -9,11 +9,14 @@ import os
 import subprocess
 
 MEMORY = 2 * 1024 ** 3
+FILE = 1024 ** 3  # /tmp liegt auf Unraid im Arbeitsspeicher (2 GB)
 
 
-def run(cmd: list[str], timeout: float, memory: int = MEMORY, check: bool = False) -> subprocess.CompletedProcess:
-    """Wie subprocess.run mit capture_output; über der Grenze bricht das Programm ab (returncode != 0)."""
+def run(cmd: list[str], timeout: float, memory: int = MEMORY, file: int = FILE,
+        check: bool = False) -> subprocess.CompletedProcess:
+    """Wie subprocess.run mit capture_output. ``memory`` und ``file`` (Größe je geschriebener Datei) in Byte;
+    über einer Grenze bricht das Programm ab (returncode != 0)."""
     # Jeder Thread reserviert sonst einen eigenen Speicherbereich, der auf Servern mit vielen Kernen mitzählt
     env = {**os.environ, "MALLOC_ARENA_MAX": "2"}
-    return subprocess.run(["prlimit", f"--as={memory}", "--core=0", "--", *cmd],
+    return subprocess.run(["prlimit", f"--as={memory}", f"--fsize={file}", "--core=0", "--", *cmd],
                           capture_output=True, timeout=timeout, check=check, env=env)

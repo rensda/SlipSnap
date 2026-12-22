@@ -8,7 +8,7 @@ import pytest
 from PIL import Image, ImageDraw, ImageFont
 
 from app import ocr
-from app.storage import UnsupportedFile, normalize_upload
+from app.storage import normalize_upload
 
 needs_rapid = pytest.mark.skipif(ocr._rapid() is None, reason="RapidOCR fehlt")
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
@@ -108,12 +108,12 @@ def engine(monkeypatch):
 
 
 @pytest.mark.parametrize("size", [(3000, 1), (1, 3000), (31, 1200)])
-def test_upload_without_room_for_text_is_rejected(engine, size):
+def test_upload_of_a_thin_line_needs_little_memory(engine, size):
+    """Z. B. die Trennlinie einer Mail: sie darf den Import der Rechnung daneben nicht verhindern."""
     buf = io.BytesIO()
     Image.new("RGB", size, "white").save(buf, "PNG")
-    with pytest.raises(UnsupportedFile, match="zu klein"):
-        normalize_upload(buf.getvalue(), "image/png")
-    assert engine.sizes == []
+    assert normalize_upload(buf.getvalue(), "image/png")[1] == "image/jpeg"
+    assert engine.sizes and all(max(s) <= 8 * min(s) for s in engine.sizes)
 
 
 @pytest.mark.parametrize("size", [(32, 1280), (1280, 32), (1, 3000), (3000, 1), (400, 40000)])

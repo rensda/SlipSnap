@@ -118,6 +118,21 @@ def test_add_qr_later(app, admin):
     assert m["rksv"]["receipt_no"] == "4711" and m["amount"] == "13.80" and m["doc_date"] == "2026-12-01"
 
 
+def test_qr_fills_amount_hidden_as_impossible(app, admin, monkeypatch):
+    """Einen früher falsch erkannten, jetzt als leer geltenden Betrag dürfen „Text neu“ und QR-Code ersetzen."""
+    from app import ocr
+    from test_docs import store_raw
+
+    amount = {"amount": "12345678901234.00", "currency": "EUR"}
+    doc = store_raw(app, {**amount, "extracted": dict(amount)})
+    monkeypatch.setattr(ocr, "recognize", lambda pages: "kein Betrag")
+    monkeypatch.setattr(rksv, "scan", lambda contents: None)
+    admin.client.post(f"/api/docs/{doc}/ocr")
+    app.state.ctx.ocr.wait(30)
+    r = admin.client.post(f"/api/docs/{doc}/rksv", files=[("file", ("qr.jpg", jpeg(qr_receipt()), "image/jpeg"))])
+    assert r.status_code == 200 and r.json()["meta"]["amount"] == "13.80"
+
+
 def test_add_qr_needs_access(app, family):
     admin, anna = family
     r = admin.client.post("/api/docs", data={"visibility": "private"},

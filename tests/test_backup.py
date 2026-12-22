@@ -8,12 +8,13 @@ import time
 import tracemalloc
 import zipfile
 from datetime import datetime
+from pathlib import Path
 
 import httpx
 import pytest
 from pypdf import PdfReader
 
-from app import backup, backup_crypto, cloud
+from app import backup, backup_crypto, cloud, trash
 from conftest import Person, new_client
 
 PASS = "korrekt-pferd-batterie"
@@ -161,7 +162,10 @@ def test_restore_restarts_background_services(settings, monkeypatch, scheduler):
     """Backup-Zeitplan, E-Mail-Import und Papierkorb laufen nach dem Wiederherstellen mit den neuen Daten weiter."""
     from app.main import create_app
     monkeypatch.setattr(backup, "extract", lambda f, passphrase, staging: {})
+    monkeypatch.setattr(backup, "prepare", lambda *a: None)
     monkeypatch.setattr(backup, "apply", lambda *a: None)
+    purged = []
+    monkeypatch.setattr(trash, "purge", purged.append)
     app = create_app(settings, start_scheduler=scheduler)
     old = app.state.ctx
     try:
@@ -174,10 +178,58 @@ def test_restore_restarts_background_services(settings, monkeypatch, scheduler):
             assert getattr(old, name)._stop.is_set(), name
             thread = getattr(new, name)._thread
             assert (thread is not None and thread.is_alive()) if scheduler else thread is None, name
+        time.sleep(0.3)
+        # nicht gleich endgültig löschen: vielleicht soll das alte Backup einen Beleg aus dem Papierkorb retten
+        assert purged == ([old] if scheduler else [])
     finally:
         for ctx in (old, app.state.ctx):
             for service in (ctx.backup, ctx.mail, ctx.trash):
                 service.stop()
+
+
+@pytest.mark.parametrize("step", ["mkdir", "copy2", "chmod"])
+def test_failed_restore_keeps_everything_running(app, admin, settings, monkeypatch, step):
+    """Scheitert das Ersetzen (z. B. volle Platte), läuft der Server mit den bisherigen Daten unverändert weiter."""
+    admin.upload("shared", title="Bleibt")
+    admin.client.post("/api/backup/passphrase", json={"passphrase": PASS})
+    blob = admin.client.get("/api/backup/download").content
+    c = app.state.ctx
+
+    def full(*_, **__):
+        raise OSError(28, "No space left on device")
+
+    wait = c.ocr.wait
+
+    def then_full(*args):  # erst nach dem Entpacken
+        wait(*args)
+        monkeypatch.setattr(*{"mkdir": (Path, "mkdir"), "copy2": (backup.shutil, "copy2"),
+                              "chmod": (backup.os, "chmod")}[step], full)
+
+    monkeypatch.setattr(c.ocr, "wait", then_full)
+    with pytest.raises(OSError):
+        admin.client.post("/api/backup/restore", data={"passphrase": PASS},
+                          files={"file": ("b.slipsnap", blob, "application/octet-stream")})
+    monkeypatch.undo()
+    assert app.state.ctx is c and not any(s._stop.is_set() for s in (c.backup, c.mail, c.trash))
+    assert [d["meta"]["title"] for d in admin.client.get("/api/docs").json()["documents"]] == ["Bleibt"]
+    assert not (settings.data_dir / ".restore-staging").exists()
+    assert not settings.master_key_file.with_suffix(".tmp").exists()
+
+
+def test_failed_backup_leaves_nothing_behind(app, admin, settings, monkeypatch):
+    """Der Rest eines an der vollen Platte gescheiterten Backups hielte sie bis zum Neustart voll."""
+    admin.client.post("/api/backup/passphrase", json={"passphrase": PASS})
+
+    def full(*_):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(backup, "_add_bytes", full)
+    with pytest.raises(OSError):
+        admin.client.get("/api/backup/download")
+    assert not list(settings.data_dir.glob("slipsnap-dl-*"))
+    with pytest.raises(OSError):
+        backup.create_backup(app.state.ctx, settings.data_dir / "auto")
+    assert not list((settings.data_dir / "auto").iterdir())
 
 
 def test_backup_download_leaves_nothing_behind(admin, settings):
@@ -459,11 +511,11 @@ def test_backup_header_argon2_params_capped():
             backup_crypto.read_header(io.BytesIO(head))
 
 
-@pytest.mark.parametrize("kind", ["x", "g", "X", "L", "K", "S", "viele"])
+@pytest.mark.parametrize("kind", ["x", "g", "X", "L", "K", "S", "viele", "manifest", "schlüssel"])
 def test_extract_does_not_buffer_tar_headers(tmp_path, kind):
-    """Zusatzköpfe und Millionen leerer Einträge zählen nicht zur entpackten Größe, dürfen aber den Speicher nicht füllen."""
-    def head(typ, size=0):
-        info = tarfile.TarInfo("files/a")
+    """Zusatzköpfe, Millionen leerer Einträge und riesige Einzeldateien dürfen den Speicher nicht füllen."""
+    def head(typ, size=0, name="files/a"):
+        info = tarfile.TarInfo(name)
         info.type, info.size = typ.encode(), size
         return info.tobuf(tarfile.USTAR_FORMAT)
 
@@ -475,6 +527,9 @@ def test_extract_does_not_buffer_tar_headers(tmp_path, kind):
         first[482] = 1
         first[148:156] = b"%06o\0 " % tarfile.calc_chksums(bytes(first))[0]
         raw = bytes(first) + (b"00000000001\0" * 42 + b"\1" + bytes(7)) * 4000 + bytes(512)
+    elif kind in ("manifest", "schlüssel"):  # werden ganz gelesen
+        big, small = ("manifest.json", "keys/master.key")[::1 if kind == "manifest" else -1]
+        raw = head("0", size, big) + bytes(size) + head("0", 0, small) + head("0", 0, "db/slipsnap.db")
     else:
         raw = head(kind, size) + bytes(size) + head("0")
     salt, params = b"s" * 16, (1, 8, 1)
@@ -485,7 +540,7 @@ def test_extract_does_not_buffer_tar_headers(tmp_path, kind):
     buf.seek(0)
     tracemalloc.start()
     try:
-        with pytest.raises(backup_crypto.BackupError):
+        with pytest.raises(backup_crypto.BackupError, match="unvollständig" if kind == "viele" else "beschädigt"):
             backup.extract(buf, PASS, tmp_path / "staging")
         assert tracemalloc.get_traced_memory()[1] < 6 * 1024 * 1024
     finally:

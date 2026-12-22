@@ -62,7 +62,7 @@ def _bad_annot(obj) -> str | None:
     return None
 
 
-def _labels(obj, seen) -> set[str]:
+def _labels(obj) -> set[str]:
     """Art der Aktionen in einem /OpenAction- oder /AA-Eintrag (nur für die Meldung)."""
     obj = _deref(obj)
     out = set()
@@ -100,7 +100,12 @@ def _walk(root, fix: bool, seen: set | None = None) -> set[str]:
                 if k in BAD_KEYS:
                     found.add(BAD_KEYS[k])
                     if k in ("/OpenAction", "/AA"):
-                        found |= _labels(item[k], seen)
+                        action = item.raw_get(k)
+                        # tausende Einträge können auf dieselbe große Aktionsliste zeigen: nur einmal ansehen
+                        key = ("Aktion", action.idnum, action.generation) if isinstance(action, IndirectObject) else None
+                        if key is None or key not in seen:
+                            seen.add(key)
+                            found |= _labels(action)
                     if fix:
                         del item[k]
                     continue

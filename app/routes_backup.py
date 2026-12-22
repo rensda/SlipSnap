@@ -115,7 +115,11 @@ def download(c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user))
     if not backup.backup_config(c).get("key"):
         raise HTTPException(400, "Bitte zuerst eine Backup-Passphrase festlegen")
     tmpdir = Path(tempfile.mkdtemp(prefix="slipsnap-dl-", dir=c.settings.data_dir))
-    path = backup.create_backup(c, tmpdir)
+    try:
+        path = backup.create_backup(c, tmpdir)
+    except BaseException:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        raise
     return TempFileResponse(path, tmpdir, media_type="application/octet-stream", filename=path.name)
 
 
@@ -245,15 +249,17 @@ def _restore_from(request: Request, c: AppContext, src_path: Path, passphrase: s
         try:
             # Upload, Entpacken und Warten dauern: inzwischen kann die Einrichtung fertig oder der Admin entfernt sein
             _may_restore(request, request.app.state.ctx)
-        except HTTPException:
+            aside = backup.prepare(c.settings, staging)
+            c.stop()
+            backup.apply(c.settings, staging, aside)
+        except BaseException:
             shutil.rmtree(staging, ignore_errors=True)
             raise
-        c.stop()
-        backup.apply(c.settings, staging)
         new_ctx = AppContext.create(c.settings)
         request.app.state.ctx = new_ctx
         if c.started:
-            new_ctx.start()
+            # Eine Stunde Zeit, einen längst gelöschten Beleg aus dem alten Backup zu retten
+            new_ctx.start(trash_delay=3600)
         return {"ok": True, "manifest": manifest}
     finally:
         _restore_lock.release()

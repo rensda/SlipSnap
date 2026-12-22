@@ -271,6 +271,30 @@ def test_change_during_ocr_is_not_sent(app, admin, fake_ocr, monkeypatch, change
     assert rec.calls == []
 
 
+def test_change_during_a_request_stops_the_next_one(app, admin, fake_ocr):
+    """Hängt der erste Anbieter, darf der zweite einen inzwischen privaten Beleg nicht mehr bekommen."""
+    def first_fails(model, url, body):
+        r = admin.client.patch(doc_url, json={"visibility": "private"})
+        assert r.status_code == 200, r.text
+        return httpx.Response(503)
+
+    rec = setup_ai(app, first_fails, enabled=False)
+    doc_url = f"/api/docs/{admin.upload('shared').json()['id']}"
+    app.state.ctx.ocr.wait(120)
+    cfg = config()
+    next(p for p in cfg["providers"] if p["id"] == "mistral")["models"] = ["eins", "zwei"]
+    app.state.ctx.settings_store.set(ai_vision.SETTINGS_KEY, cfg)
+    assert admin.client.post(f"{doc_url}/ocr").status_code == 200
+    app.state.ctx.ocr.wait(120)
+    assert len(rec.calls) == 1
+
+
+def test_lone_surrogates_from_ai_are_cleaned(app, admin, fake_ocr):
+    setup_ai(app, lambda m, u, b: reply({**GOOD, "merchant": "Foo \ud800 GmbH", "text": "Foo \ud800"}))
+    d = upload(app, admin)
+    assert d["ocr_status"] == "done" and d["meta"]["merchant"] == "Foo ? GmbH" and d["text"].endswith("Foo ?")
+
+
 def test_disabled_sends_nothing(app, admin, fake_ocr):
     rec = setup_ai(app, lambda m, u, b: reply(GOOD), enabled=False)
     m = upload(app, admin)["meta"]

@@ -57,12 +57,12 @@ class AppContext:
         ctx.trash = TrashJanitor(ctx)
         return ctx
 
-    def start(self) -> None:
+    def start(self, trash_delay: float = 0) -> None:
         """Hintergrunddienste starten: Backup-Zeitplan, E-Mail-Import, Papierkorb."""
         self.started = True
         self.backup.start_scheduler()
         self.mail.start()
-        self.trash.start()
+        self.trash.start(trash_delay)
 
     def stop(self) -> None:
         for service in (self.backup, self.mail, self.trash):

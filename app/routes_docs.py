@@ -21,7 +21,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import FormData, UploadFile as StarletteUploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
-from . import crypto, export, extract, ocr, rksv
+from . import crypto, docmeta, export, extract, ocr, rksv
 from . import audit, pdfsafe, smart_search, textsafe, virusscan
 from . import trash as trash_mod
 from . import routes_doc_types as dt
@@ -87,19 +87,9 @@ def _app_origin(value: str, pages: list) -> str:
     return "pdf" if pages and pages[0][0][1] == "application/pdf" else "photo"
 
 
-def _stored_meta(row, dek: bytes) -> dict:
-    """Gespeicherte Angaben lesen. Ältere Versionen übernahmen manches ungeprüft: Einzelne Surrogate würden die
-    ganze Liste sperren, ein unmöglicher Betrag jede Bearbeitung; er gilt deshalb als leer."""
-    meta = textsafe.clean_all(json.loads(crypto.decrypt(dek, row["meta"], _aad(row["id"], "meta"))))
-    for m in (meta, meta.get("extracted") or {}):
-        if m.get("amount") and abs(Decimal(m["amount"])) >= extract.MAX_AMOUNT:
-            m["amount"] = m["currency"] = None
-    return meta
-
-
 def _serialize(conn, row, dek: bytes, user: CurrentUser, with_text: bool = False, cats: dict | None = None,
                types: dict | None = None) -> dict:
-    meta = _stored_meta(row, dek)
+    meta = docmeta.load(row["meta"], dek, row["id"])
     meta.pop("doc_type_auto", None)
     if meta.get("items"):  # ältere Erkennung hielt „alter Preis: …“ für einen Artikel
         meta["items"] = extract.clean_items(meta["items"])
@@ -295,7 +285,7 @@ def find_same_file(c: AppContext, raw: list[tuple[bytes, str, str]], user_id: in
                 if wrap is None:
                     continue
                 dek = crypto.decrypt(wrap, row["wrapped_key"], _aad(row["id"], "key"))
-                meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(row["id"], "meta")))
+                meta = docmeta.load(row["meta"], dek, row["id"])
             except crypto.DecryptionError:
                 continue
             if wanted & set(meta.get("hashes") or []):
@@ -953,7 +943,7 @@ def set_category(body: BulkCategory, c: AppContext = Depends(ctx), user: Current
         changed = 0
         for doc_id in dict.fromkeys(body.ids):
             row, dek = _load(c, user, conn, doc_id)
-            meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(doc_id, "meta")))
+            meta = docmeta.load(row["meta"], dek, doc_id)
             had_auto = meta.pop("category_auto", None) is not None
             if meta.get("category_id") == body.category_id and not had_auto:
                 continue
@@ -983,7 +973,7 @@ def set_counted(body: BulkCounted, c: AppContext = Depends(ctx), user: CurrentUs
         changed = 0
         for doc_id in dict.fromkeys(body.ids):
             row, dek = _load(c, user, conn, doc_id)
-            meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(doc_id, "meta")))
+            meta = docmeta.load(row["meta"], dek, doc_id)
             if bool(meta.get("uncounted")) == body.uncounted:
                 continue
             before = dict(meta)
@@ -999,12 +989,13 @@ def set_counted(body: BulkCounted, c: AppContext = Depends(ctx), user: CurrentUs
 
 
 @router.patch("/{doc_id}")
-def update_doc(doc_id: str, body: UpdateDoc, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
+def update_doc(doc_id: str, body: UpdateDoc, response: Response, c: AppContext = Depends(ctx),
+               user: CurrentUser = Depends(current_user)):
     rekeyed: tuple[int, int, list[int]] | None = None  # (alte Generation, neue Generation, Seiten)
     try:
         with c.db.transaction() as conn:
             row, dek = _load(c, user, conn, doc_id)
-            meta = _stored_meta(row, dek)
+            meta = docmeta.load(row["meta"], dek, row["id"])
             changes = body.model_dump(exclude_unset=True)
             visibility = changes.pop("visibility", None)
             origin = changes.pop("origin", None) or row["origin"]
@@ -1055,6 +1046,7 @@ def update_doc(doc_id: str, body: UpdateDoc, c: AppContext = Depends(ctx), user:
             c.files.delete_generation(doc_id, rekeyed[1], rekeyed[2])
         raise
     if rekeyed:
+        response.headers["Clear-Site-Data"] = '"cache"'  # als „für alle“ geöffnete Seiten nicht im Browser lassen
         # Erst nach dem Commit: die mit dem alten Schlüssel verschlüsselten Dateien löschen
         c.files.delete_generation(doc_id, rekeyed[0], rekeyed[2])
         if row["ocr_status"] == "pending":
@@ -1123,7 +1115,7 @@ def _add_rksv(c: AppContext, user: CurrentUser, doc_id: str, data: bytes) -> dic
                                  "bitte näher und scharf fotografieren")
     with c.db.transaction() as conn:
         row, dek = _load(c, user, conn, doc_id)
-        meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(doc_id, "meta")))
+        meta = docmeta.load(row["meta"], dek, doc_id)
         before = dict(meta)
         found = dict(meta.get("extracted") or {})
 

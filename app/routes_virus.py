@@ -1,14 +1,13 @@
 """Einstellungen für den Virenscan (nur Administratoren)."""
 from __future__ import annotations
 
-import json
 import threading
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from . import crypto, virusscan
+from . import crypto, docmeta, virusscan
 from .context import AppContext
 from .deps import CurrentUser, admin_user, ctx, current_user
 
@@ -83,7 +82,7 @@ def _scan_all(c: AppContext, user_id: int, user_key: bytes, job: virusscan.ScanA
             try:
                 wrap = c.family_key if row["visibility"] == "shared" else user_key
                 dek = crypto.decrypt(wrap, row["wrapped_key"], _aad(row["id"], "key"))
-                meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(row["id"], "meta")))
+                meta = docmeta.load(row["meta"], dek, row["id"])
             except (crypto.DecryptionError, ValueError):
                 job.unreadable += 1
                 job.done += 1

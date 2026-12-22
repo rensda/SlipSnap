@@ -57,6 +57,8 @@ def bounded(text: str) -> str:
     der ganze Server, und pdftotext liefert beliebig lange Zeilen. In überlangen Zeilen fallen zuerst die
     Auffüll-Leerzeichen weg (der Betrag steht oft ganz rechts), von sehr langem Text bleiben Anfang und Ende."""
     text = "\n".join(l if len(l) <= MAX_LINE else re.sub(r"\s{4,}", "   ", l)[:MAX_LINE] for l in text.splitlines())
+    if len(text) > MAX_TEXT:  # breite Tabellen bestehen großteils aus Auffüll-Leerzeichen
+        text = re.sub(r"[^\S\n]{4,}", "   ", text)
     if len(text) <= MAX_TEXT:
         return text
     half = MAX_TEXT // 2

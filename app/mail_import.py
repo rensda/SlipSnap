@@ -14,6 +14,7 @@ import ssl
 import subprocess
 import tempfile
 import threading
+import time
 from datetime import datetime
 from email.header import decode_header, make_header
 from email.message import Message
@@ -142,15 +143,15 @@ EXTRA_LABELS = (("agb", "AGB"), ("bedingungen", "AGB"), ("terms", "AGB"), ("cond
                 ("cancellation", "Widerrufsbelehrung"), ("datenschutz", "Datenschutz"), ("privacy", "Datenschutz"))
 
 
-TEXT_TIMEOUT = 10  # Sekunden für den Text von Seite 1; ein PDF von 8 KB kann sonst Stunden dauern
+TEXT_TIMEOUT = 10  # Sekunden für den Text von Seite 1 aller PDFs einer Mail; ein PDF von 8 KB kann sonst Stunden dauern
 
 
-def _first_page_text(data: bytes) -> str:
+def _first_page_text(data: bytes, timeout: float | None, *options: str) -> str:
     try:
         with tempfile.TemporaryDirectory() as tmp:
             pdf = Path(tmp) / "doc.pdf"
             pdf.write_bytes(data)
-            res = limits.run(["pdftotext", "-l", "1", str(pdf), "-"], timeout=TEXT_TIMEOUT)
+            res = limits.run(["pdftotext", *options, "-l", "1", str(pdf), "-"], timeout=timeout or TEXT_TIMEOUT)
         return res.stdout.decode("utf-8", "replace") if res.returncode == 0 else ""
     except (subprocess.SubprocessError, OSError):  # unlesbar: lieber übernehmen
         return ""
@@ -161,27 +162,31 @@ def _label(text: str) -> str:
     return next((lbl for key, lbl in EXTRA_LABELS if key in low), "Beilage")
 
 
-def extra_kind(data: bytes, mime: str, name: str) -> str | None:
+def extra_kind(data: bytes, mime: str, name: str, timeout: float | None = None) -> str | None:
     """Art der Beilage (z. B. „AGB“), wenn der Anhang keine Rechnung ist, sonst None."""
     plain = re.sub(r"[_\-.]+", " ", name.rsplit(".", 1)[0])
     if INVOICE_NAME.search(plain):
         return None
     if EXTRA_NAME.search(plain):
         return _label(plain)
-    if mime != "application/pdf":
+    if mime != "application/pdf" or (timeout is not None and timeout <= 0):
         return None
-    text = " ".join(_first_page_text(data).split())
-    m = EXTRA_HEADING.search(text[:150])  # Überschrift ganz oben, nicht ein Verweis im Fließtext
-    if not m or INVOICE_TEXT.search(text):
-        return None
+    # Überschrift ganz oben, nicht ein Verweis im Fließtext – sowohl nach der Lage auf der Seite als auch in der
+    # Reihenfolge des PDFs (-raw): Hinweise am Rand oder in der Fußzeile einer Rechnung stehen nur in einer davon oben
+    for options in ((), ("-raw",)):
+        text = " ".join(_first_page_text(data, timeout, *options).split())
+        m = EXTRA_HEADING.search(text[:150])
+        if not m or INVOICE_TEXT.search(text):
+            return None
     return _label(m.group(0))
 
 
 def split_extras(files: list[tuple[bytes, str, str]]) -> tuple[list, list[str]]:
     """Trennt Beilagen ab. Ergebnis: (übrige Anhänge, ["agb.pdf (AGB)", …])."""
     keep, extras = [], []
+    end = time.monotonic() + TEXT_TIMEOUT
     for f in files:
-        kind = extra_kind(*f)
+        kind = extra_kind(*f, timeout=end - time.monotonic())
         if kind:
             extras.append(f"{f[2]} ({kind})")
         else:
@@ -418,7 +423,7 @@ class MailImporter:
             # Was wegen der Höchstzahl je Abruf nicht dran kam: neuere über „last“, ältere über die Wiederholliste
             left = [u for u in todo[len(run_now):] if u <= start_last]
             state[folder] = {"validity": validity, "last": max([start_last] + run_now),
-                             "retry": (left + retry)[-500:]}
+                             "retry": left + retry}
             if budget <= 0:
                 break
         if missing:
@@ -498,7 +503,8 @@ class MailImporter:
             self._one(conn, str(uid).encode(), folder, owner, result, note_skip, junk=folder in self._junk,
                       skip_extras=cfg.get("skip_extras", True), body_pdf=cfg.get("body_pdf", True))
         except Exception:
-            skipped_log.insert(0, entry)  # Verbindung weg: die Nachricht bleibt in der Liste
+            if not result["imported"] and not result["skipped"]:
+                skipped_log.insert(0, entry)  # Verbindung weg: die Nachricht bleibt in der Liste
             raise
         cur.clear()
 
@@ -628,6 +634,8 @@ class MailImporter:
                     return "retry"  # Virenscan nicht erreichbar: beim nächsten Abruf nochmals
                 conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
                 return
+            except sqlcipher3.DatabaseError:
+                raise  # nur vorübergehend: beim nächsten Abruf nochmals
             except Exception:  # noqa: BLE001 – unbrauchbarer Anhang: Nachricht überspringen
                 note_skip(msg, "Anhang konnte nicht gelesen werden", folder)
             else:

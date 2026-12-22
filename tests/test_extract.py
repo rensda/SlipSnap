@@ -285,17 +285,17 @@ def test_invoice_recipient_is_not_merchant():
     text = """Rechnung
 Rechnungsadresse                                   Rechnungsdatum
                                                    18.11.2026
-Rene Leitner
-Ignaz Glaser Strasse 16                            Rechnungsnummer
-5111 Bürmoos                                       INV72854259
+Max Beispiel
+Musterstrasse Nummer 16                            Rechnungsnummer
+1010 Musterau                                      INV12345678
 Austria
 Cookidoo® Konto
-rene@leitner.live
+max@example.com
 Vorwerk Home & Co. KmG | Verenastr. 39 | Postfach 685 | CH-8832 Wollerau | EU276013048"""
     assert find_merchant(text) == "Vorwerk Home & Co. KmG"
     # Benutzername ganz oben (ohne Überschrift) wird übersprungen
-    assert find_merchant("Rene Leitner\nMuster Handel GmbH\nWien", ("Rene Leitner",)) == "Muster Handel GmbH"
-    assert find_merchant("Rene Leitner\nMuster Handel GmbH\nWien", ("Rene",)) == "Muster Handel GmbH"
+    assert find_merchant("Max Beispiel\nMuster Handel GmbH\nWien", ("Max Beispiel",)) == "Muster Handel GmbH"
+    assert find_merchant("Max Beispiel\nMuster Handel GmbH\nWien", ("Max",)) == "Muster Handel GmbH"
 
 
 def cpu_seconds(fn, *args) -> float:
@@ -346,3 +346,12 @@ def test_impossible_amount_is_not_recognized():
     assert extract.find_amount("Summe 999.999.999,99") == extract.Decimal("999999999.99")
     found = extract.extract("Kassabon Musterfirma GmbH\nSumme 12345678901234,00 EUR")
     assert found["amount"] is None and found["currency"] is None
+
+
+def test_padding_does_not_push_out_the_middle_pages():
+    """Breite Tabelle über viele Seiten: zuerst fallen die Auffüll-Leerzeichen weg, nicht die Seiten in der Mitte."""
+    page = ("Position" + " " * 100 + "1\n") * 1000
+    text = f"Tischlerei Huber GmbH\n{page}Rechnungsbetrag 119,49 EUR vom 01.12.2026\n{page}"
+    assert len(text) > extract.MAX_TEXT
+    found = extract.extract(text)
+    assert (found["amount"], found["date"]) == ("119.49", "2026-12-01")
