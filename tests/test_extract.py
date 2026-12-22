@@ -1,3 +1,4 @@
+import json
 import time
 
 import pytest
@@ -327,3 +328,13 @@ def test_overlong_text_keeps_amount_at_the_edge_and_last_page():
     page = "Leistung laut Vertrag 12,00\n" * 20000
     found = extract.extract("Tischlerei Huber GmbH\nRechnung\n" + page + "Gesamtbetrag 119,49 am 01.12.2026")
     assert (found["merchant"], found["amount"], found["date"]) == ("Tischlerei Huber GmbH", "119.49", "2026-12-01")
+
+
+def test_item_quantity_is_always_a_usable_number():
+    text = f"BILLA\nBrot 2,00\nMilch\n{'9' * 400} x 1,00 5,00\nKäse\n0 x 1,00 3,00\nSUMME 10,00"
+    items = extract.find_items(text)
+    json.dumps(items, allow_nan=False)
+    assert items[0]["name"] == "Brot" and all(0 < i["qty"] < 100000 for i in items)
+    # schon gespeicherte Belege
+    old = [{"name": "Milch", "qty": float(q), "price": "5.00"} for q in ("inf", "nan", "1e9", "2")]
+    assert [i["qty"] for i in extract.clean_items(old)] == [1, 1, 1, 2]

@@ -351,3 +351,38 @@ def test_export_zip_removes_temp_file_for_any_range(admin, monkeypatch, tmp_path
     r = admin.client.get("/api/docs/export.zip", headers={"Range": range_} if range_ else {})
     assert r.status_code == status
     assert not list(tmp.glob("slipsnap-export-*"))
+
+
+def store_raw(app, meta: dict, name: str = "bon.png") -> str:
+    """Speichert ein „für alle“-Dokument mit genau diesen Angaben, wie es eine ältere Version hinterlassen hat."""
+    from app.routes_docs import store_document
+
+    ctx = app.state.ctx
+    doc_id, _ = store_document(ctx, 1, "shared", ctx.family_key, [((b"\x89PNG", "image/png", None), name, name)], meta)
+    ctx.ocr.wait(30)
+    return doc_id
+
+
+def assert_everything_loads(family, doc_id: str) -> dict:
+    """Liste, Übersicht, Detail und Papierkorb antworten für alle; gibt die Angaben des Dokuments zurück."""
+    admin, anna = family
+    for person in family:
+        for url in ("/api/docs", "/api/docs/overview", "/api/docs/trends", f"/api/docs/{doc_id}"):
+            assert person.client.get(url).status_code == 200, url
+    meta = anna.client.get(f"/api/docs/{doc_id}").json()["meta"]
+    assert admin.client.delete(f"/api/docs/{doc_id}").status_code == 200
+    assert [d["id"] for d in admin.client.get("/api/docs/trash").json()["docs"]] == [doc_id]
+    assert admin.client.post(f"/api/docs/{doc_id}/restore").status_code == 200
+    return meta
+
+
+def test_infinite_quantity_does_not_break_the_list(app, family, monkeypatch):
+    from app import ocr
+
+    doc_id = store_raw(app, {"items": [{"name": "Milch", "qty": float("inf"), "price": "5.00"}]})
+    assert assert_everything_loads(family, doc_id)["items"] == [{"name": "Milch", "qty": 1, "price": "5.00"}]
+    monkeypatch.setattr(ocr, "recognize", lambda pages: f"BILLA\nBrot 2,00\nMilch\n{'9' * 400} x 1,00 5,00\nSUMME 7,00")
+    doc_id = store_raw(app, {}, "neu.png")
+    meta = family[0].client.get(f"/api/docs/{doc_id}").json()["meta"]
+    assert meta["amount"] == "7.00" and meta["items"][0]["name"] == "Brot"
+    assert family[1].client.get("/api/docs").status_code == 200

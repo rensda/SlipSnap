@@ -344,8 +344,9 @@ ITEM_SKIP = re.compile(
     re.I,
 )
 ITEM_PRICE = re.compile(r"^([^A-Za-zÄÖÜäöüß]*[A-Za-zÄÖÜäöüß].*?)\s+(-?\d{1,4}(?:\.\d{3})*,\d{2})\s*(?:[A-H]|\*|€|EUR)?\s*$")
-ITEM_QTY = re.compile(r"^\s*(\d+(?:,\d+)?)\s*(?:stk\.?|st\.?|kg)?\s*[x×*]\s*(-?\d+,\d{2})(?:\s+(-?\d+,\d{2}))?", re.I)
+ITEM_QTY = re.compile(r"^\s*(\d{1,5}(?:,\d{1,5})?)\s*(?:stk\.?|st\.?|kg)?\s*[x×*]\s*(-?\d{1,6},\d{2})(?:\s+(-?\d{1,6},\d{2}))?", re.I)
 MAX_ITEMS = 150
+MAX_QTY = 100_000
 # Hinweis auf den Preis vor der Aktion – niemals ein eigener Artikel
 OLD_PRICE = re.compile(r"\balt(?:er|\.)?\s*preis\b", re.I)
 
@@ -378,7 +379,7 @@ def is_item_name(name: str) -> bool:
 
 
 def clean_items(items: list) -> list:
-    """Nachträglich für gespeicherte Belege: Nicht-Produkte weg, Rabatte negativ."""
+    """Nachträglich für gespeicherte Belege: Nicht-Produkte weg, Rabatte negativ, unmögliche Mengen auf 1."""
     out = []
     for it in items or []:
         name = str(it.get("name", ""))
@@ -386,6 +387,8 @@ def clean_items(items: list) -> list:
             continue
         if DISCOUNT.search(name) and not str(it.get("price", "")).startswith("-"):
             it = {**it, "price": f"-{it.get('price')}"}
+        if not 0 < (it.get("qty") or 1) < MAX_QTY:  # Infinity und NaN lassen sich nicht als JSON ausliefern
+            it = {**it, "qty": 1.0}
         out.append(it)
     return out
 
@@ -408,7 +411,7 @@ def find_items(text: str) -> list[dict]:
             break
         q = ITEM_QTY.match(line)
         if q:
-            qty, unit = _dec(q.group(1)), _dec(q.group(2))
+            qty, unit = _dec(q.group(1)) or Decimal(1), _dec(q.group(2))
             total = _dec(q.group(3)) if q.group(3) else qty * unit
             prev = items[-1] if items else None
             if name_only and q.group(3):
