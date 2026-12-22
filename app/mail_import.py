@@ -544,6 +544,12 @@ class MailImporter:
                 conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
                 return
         same = docs.find_same_file(self.ctx, files) if files else None
+        if same and len(files) > 1:
+            # Nur einzelne Dateien bekannt (z. B. jeden Monat dasselbe Infoblatt): die neuen übernehmen
+            fresh = [f for f in files if not docs.find_same_file(self.ctx, [f])]
+            if fresh:
+                extras += [f"{f[2]} (schon gespeichert)" for f in files if f not in fresh]
+                files, same = fresh, None
         if same:
             note_skip(msg, same["message"], folder)
         elif not files:

@@ -857,6 +857,48 @@ def test_mail_text_analysis_is_linear(content):
         mail_pdf.looks_like_invoice(mail_pdf.detect_text(m), " ".join(content.split()))
         mail_pdf.forwarded_headers(m)
         assert time.monotonic() - t < 2
+
+
+class SocketLikeImap(FolderImap):
+    """Wie ein echter Server: eine nicht (mehr) vorhandene UID wird mit OK ohne Inhalt beantwortet."""
+
+    def uid(self, cmd, *args):
+        if cmd == "FETCH" and args[0] not in self.folders[self.current]:
+            return "OK", [None]
+        return super().uid(cmd, *args)
+
+    def response(self, code):
+        return code, [b"42"]
+
+
+def mailbox(app, admin, folders, **cfg):
+    fake = SocketLikeImap(folders)
+    ctx = app.state.ctx
+    ctx.mail = MailImporter(ctx, connect_fn=lambda _: fake)
+    me = next(u["id"] for u in admin.client.get("/api/users").json()["users"])
+    ctx.mail.save(owner_id=me, host="imap.example.com", username="x", password="y", enabled=True, **cfg)
+    return fake, ctx.mail
+
+
+def test_known_attachment_does_not_block_new_invoice(app, admin):
+    """Jeden Monat dasselbe Infoblatt: die neue Rechnung wird übernommen, das Infoblatt nur einmal gespeichert."""
+    info = (pdf_bytes("gray"), "application", "pdf", "Kundeninfo.pdf", False)
+    month = lambda n, color: message(f"Rechnung {n}", parts=[(pdf_bytes(color), "application", "pdf", f"Rechnung_{n}.pdf", False), info])
+    fake, mail = mailbox(app, admin, {"INBOX": {b"1": month(1, "red"), b"2": month(2, "green"), b"3": month(3, "blue")}})
+    r = mail.run()
+    assert (r["imported"], r["skipped"]) == (3, 0), r
+    docs = {d["meta"]["notes"].splitlines()[0][-1]: admin.client.get(f"/api/docs/{d['id']}").json()["meta"]
+            for d in admin.client.get("/api/docs").json()["documents"]}
+    assert docs["1"]["original_names"] == ["Rechnung_1.pdf", "Kundeninfo.pdf"]
+    assert docs["3"]["original_names"] == ["Rechnung_3.pdf"]
+    assert "Nicht übernommen: Kundeninfo.pdf (schon gespeichert)" in docs["3"]["notes"]
+    # Ganz bekannte Mails bleiben abgelehnt
+    fake.folders["INBOX"].update({b"4": fake.folders["INBOX"][b"2"], b"5": message("Info", parts=[info])})
+    r = mail.run()
+    assert (r["imported"], r["skipped"]) == (0, 2), r
+    assert all(e["reason"].startswith("Diese Datei ist schon gespeichert: ") for e in mail.config()["skipped_log"])
+
+
 def test_long_address_does_not_shrink_the_pdf():
     import email
 
