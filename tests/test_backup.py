@@ -4,6 +4,7 @@ import io
 import json
 import time
 import zipfile
+from collections import namedtuple
 from datetime import datetime
 
 import httpx
@@ -434,3 +435,99 @@ def test_restore_when_archive_ends_at_block_boundary(app, admin, tmp_path):
     assert "documents" in backup.extract(io.BytesIO(out.getvalue()), PASS, tmp_path / "second")
     with pytest.raises(backup_crypto.BackupError):  # wirklich abgeschnitten fällt weiterhin auf
         backup.extract(io.BytesIO(out.getvalue()[:-100]), PASS, tmp_path / "third")
+
+
+def _old_copies(c, days, size=1000):
+    auto = c.backup.local_dir()
+    auto.mkdir(parents=True, exist_ok=True)
+    files = [auto / f"SlipSnap-Backup-2026-01-0{d}_030000.slipsnap" for d in days]
+    for f in files:
+        f.write_bytes(b"x" * size)
+    return files
+
+
+def _disk(monkeypatch, free):
+    usage = namedtuple("usage", "total used free")
+    monkeypatch.setattr(backup.shutil, "disk_usage", lambda p: usage(1, 1, free()))
+
+
+def test_backup_stops_before_the_disk_is_full(app, admin, monkeypatch):
+    """Auf einer vollen Platte lässt sich die Datenbank nicht mehr öffnen – dann wäre SlipSnap für alle weg."""
+    c = app.state.ctx
+    admin.client.post("/api/backup/passphrase", json={"passphrase": PASS})
+    admin.upload("shared")
+    auto = c.backup.local_dir()
+    old = _old_copies(c, (1, 2, 3))
+
+    # Auch ohne die älteren Kopien reicht es nicht: klare Meldung, nichts wird gelöscht
+    _disk(monkeypatch, lambda: backup.RESERVE)
+    res = c.backup.run([])
+    assert not res["ok"] and "Zu wenig Speicherplatz" in res["error"]
+    assert sorted(auto.iterdir()) == old
+    r = admin.client.get("/api/backup/download")
+    assert r.status_code == 507 and "Zu wenig Speicherplatz" in r.json()["detail"]
+    assert not list(c.settings.data_dir.glob("slipsnap-dl-*"))
+
+    # Reicht es ohne die älteste, geht nur diese
+    _disk(monkeypatch, lambda: backup._space_needed(c.settings) - 500 + 1000 * sum(not f.exists() for f in old))
+    monkeypatch.setattr(backup, "prune_local", lambda *a, **k: None)
+    assert c.backup.run([])["ok"]
+    assert [f for f in old if f.exists()] == old[1:]
+
+
+def test_half_written_backup_is_removed(app, admin, settings, monkeypatch):
+    c = app.state.ctx
+    admin.client.post("/api/backup/passphrase", json={"passphrase": PASS})
+    admin.upload("shared")
+    auto = c.backup.local_dir()
+
+    # Etwas anderes füllt die Platte, während das Backup läuft
+    free = iter([100 * backup.GIB])
+    _disk(monkeypatch, lambda: next(free, 1000))
+    res = c.backup.run([])
+    assert not res["ok"] and "Zu wenig Speicherplatz" in res["error"] and not list(auto.iterdir())
+    monkeypatch.undo()
+
+    def full(*a, **k):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(backup.bc.EncryptingWriter, "_emit", full)
+    assert not c.backup.run([])["ok"] and not list(auto.iterdir())
+    monkeypatch.undo()
+
+    # Reste eines abgebrochenen Laufs (Container neu gestartet) verschwinden beim Start,
+    # und zwar bevor die Datenbank geöffnet wird: auf einer vollen Platte ginge das sonst nicht.
+    (auto / "SlipSnap-Backup-2026-01-04_030000.part").write_bytes(b"halb")
+    keep = _old_copies(c, (5,))
+    for name in ("slipsnap-dl-abc", ".restore-staging"):
+        (settings.data_dir / name).mkdir()
+        (settings.data_dir / name / "x").write_bytes(b"halb")
+    (settings.data_dir / "slipsnap-restore-abc").write_bytes(b"halb")
+    from app import main
+    real, seen = main.AppContext.create, []
+
+    def create(s):
+        seen.append(sorted(p.name for p in s.data_dir.iterdir() if p.name.startswith((".restore", "slipsnap-"))))
+        return real(s)
+    monkeypatch.setattr(main.AppContext, "create", create)
+    main.create_app(settings, start_scheduler=False)
+    assert seen == [[]] and sorted(auto.iterdir()) == keep
+
+
+def test_failed_upload_leaves_no_files(app, admin, settings, monkeypatch):
+    """Platte voll beim Speichern der zweiten Seite: weder die erste Seite noch eine halbe Datei bleibt liegen."""
+    import os
+
+    from conftest import jpeg_bytes
+
+    real, calls = os.fsync, []
+
+    def fsync(fd):
+        calls.append(fd)
+        if len(calls) == 3:  # Seite 1, Vorschaubild 1, Seite 2
+            raise OSError(28, "No space left on device")
+        real(fd)
+    monkeypatch.setattr("app.storage.os.fsync", fsync)
+    files = [("files", (f"{i}.jpg", jpeg_bytes(unique=True), "image/jpeg")) for i in range(2)]
+    with pytest.raises(OSError):
+        admin.client.post("/api/docs", data={"visibility": "shared"}, files=files)
+    assert not [p for p in settings.files_dir.rglob("*") if p.is_file()]

@@ -274,6 +274,29 @@ def test_smb_target_with_fake_server(app, admin, tmp_path, monkeypatch):
     assert len(list((root / "slipsnap").iterdir())) == 1  # Aufbewahrung 1
 
 
+def test_partial_copies_are_removed_from_targets(app, admin, tmp_path, monkeypatch):
+    """Halbe Übertragungen (Verbindung weg, Container mittendrin beendet) bleiben nicht auf dem Ziel liegen."""
+    share = tmp_path / "share"
+    share.mkdir()
+    _setup(admin)
+    admin.client.post("/api/backup/targets/folder/settings", json={"path": str(share)})
+    (share / "SlipSnap-Backup-2026-01-04_030000.slipsnap.part").write_bytes(b"halb")
+    (share / "fremd.part").write_bytes(b"x")
+    assert app.state.ctx.backup.run(["folder"])["ok"]
+    assert sorted(p.suffix for p in share.iterdir()) == [".part", ".slipsnap"] and (share / "fremd.part").exists()
+
+    class Broken(FakeSftp):
+        def put(self, local, path, confirm=True):
+            self._p(path).write_bytes(b"halb")
+            raise OSError("Verbindung weg")
+    root = tmp_path / "sftp"
+    (root / "b").mkdir(parents=True)
+    monkeypatch.setattr(targets.SftpTarget, "_connect", lambda self: (_Closer(), Broken(root)))
+    admin.client.post("/api/backup/targets/sftp/settings", json={"host": "nas", "username": "u", "password": "p", "path": "/b"})
+    res = app.state.ctx.backup.run(["sftp"])
+    assert "Verbindung weg" in res["targets"]["sftp"]["error"] and not list((root / "b").iterdir())
+
+
 def test_failing_target_does_not_stop_others(app, admin, tmp_path, monkeypatch):
     def boom(self):
         raise CloudError("Server weg")

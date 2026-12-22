@@ -774,9 +774,9 @@ def store_document(c: AppContext, owner_id: int, visibility: str, wrap_key: byte
     doc_id = secrets.token_hex(16)
     dek = crypto.random_key()
 
-    for i, ((content, _mime, thumb), _name, _h) in enumerate(pages, start=1):
-        c.files.write_page(doc_id, i, dek, content, thumb)
     try:
+        for i, ((content, _mime, thumb), _name, _h) in enumerate(pages, start=1):
+            c.files.write_page(doc_id, i, dek, content, thumb)
         with c.db.transaction() as conn:
             conn.execute(
                 "INSERT INTO documents(id, owner_id, visibility, wrapped_key, meta, origin) VALUES (?,?,?,?,?,?)",

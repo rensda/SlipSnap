@@ -116,7 +116,13 @@ def download(c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user))
     if not backup.backup_config(c).get("key"):
         raise HTTPException(400, "Bitte zuerst eine Backup-Passphrase festlegen")
     tmpdir = Path(tempfile.mkdtemp(prefix="slipsnap-dl-", dir=c.settings.data_dir))
-    path = backup.create_backup(c, tmpdir)
+    try:
+        path = backup.create_backup(c, tmpdir)
+    except BaseException as exc:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        if isinstance(exc, ValueError):  # zu wenig Speicherplatz
+            raise HTTPException(507, str(exc)) from exc
+        raise
     return FileResponse(path, media_type="application/octet-stream", filename=path.name,
                         background=BackgroundTask(shutil.rmtree, tmpdir, True))
 

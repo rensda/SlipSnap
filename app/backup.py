@@ -24,6 +24,7 @@ from .db import Database
 SETTINGS_KEY = "backup"
 MIN_PASSPHRASE = 12
 GIB = 1024 ** 3
+RESERVE = GIB  # so viel bleibt im Datenordner immer frei: auf einer vollen Platte lässt sich die Datenbank nicht öffnen
 MAX_RESTORE_UPLOAD = 20 * GIB  # größte hochladbare Backup-Datei
 MAX_RESTORE_TOTAL = 50 * GIB  # höchstens so viele Bytes werden beim Wiederherstellen entpackt
 
@@ -53,13 +54,69 @@ def _add_bytes(tar: tarfile.TarFile, name: str, data: bytes) -> None:
     tar.addfile(info, io.BytesIO(data))
 
 
+def auto_dir(settings) -> Path:
+    """Ordner der Kopien, die nach Zeitplan im Datenordner entstehen."""
+    return settings.backups_dir / "auto"
+
+
+def cleanup(settings) -> None:
+    """Entfernt halbe Dateien, die ein abgebrochener Lauf (Neustart, Stromausfall) hinterlassen hat."""
+    data = settings.data_dir
+    for p in (*auto_dir(settings).glob("*.part"), *data.glob("slipsnap-dl-*"), *data.glob("slipsnap-restore-*"),
+              data / ".restore-staging"):
+        if p.is_dir():
+            shutil.rmtree(p, ignore_errors=True)
+        else:
+            p.unlink(missing_ok=True)
+
+
+def _space_needed(settings) -> int:
+    need = RESERVE
+    for f in (settings.db_path, Path(f"{settings.db_path}-wal"), *settings.files_dir.rglob("*.bin")):
+        try:
+            need += f.stat().st_size
+        except FileNotFoundError:
+            pass  # inzwischen gelöscht
+    return need
+
+
+def _no_space(need: int, free: int) -> ValueError:
+    return ValueError("Zu wenig Speicherplatz im Datenordner: Für ein Backup müssen "
+                      f"{need / GIB:.1f} GB frei sein, es sind {free / GIB:.1f} GB".replace(".", ","))
+
+
+def _make_room(settings, dest_dir: Path) -> None:
+    """Reicht der Platz nicht, werden ältere Kopien im Datenordner gelöscht; die neueste bleibt immer.
+    Würde auch das nicht genügen, bleibt alles, wie es ist, und das Backup wird gar nicht erst begonnen."""
+    need = _space_needed(settings)
+    old = sorted(auto_dir(settings).glob("SlipSnap-Backup-*.slipsnap"))[:-1]
+    free = shutil.disk_usage(dest_dir).free
+    if free + sum(f.stat().st_size for f in old) < need:
+        raise _no_space(need, free)
+    for f in old:
+        if shutil.disk_usage(dest_dir).free >= need:
+            break
+        f.unlink(missing_ok=True)
+
+
 def create_backup(ctx, dest_dir: Path) -> Path:
     cfg = backup_config(ctx)
     if not cfg.get("key"):
         raise ValueError("Bitte zuerst eine Backup-Passphrase festlegen")
     dest_dir.mkdir(parents=True, exist_ok=True)
+    _make_room(ctx.settings, dest_dir)
     final = dest_dir / backup_name()
     tmp = final.with_suffix(".part")
+    try:
+        _write_archive(ctx, cfg, tmp)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    os.replace(tmp, final)
+    return final
+
+
+def _write_archive(ctx, cfg: dict, tmp: Path) -> None:
     s = ctx.settings
     master = s.master_key_file.read_bytes()
     with open(tmp, "wb") as raw:
@@ -82,14 +139,14 @@ def create_backup(ctx, dest_dir: Path) -> Path:
             _add_bytes(tar, "keys/master.key", master)
             if s.files_dir.exists():
                 for f in sorted(s.files_dir.rglob("*.bin")):
+                    if (free := shutil.disk_usage(tmp.parent).free) < RESERVE // 2:
+                        raise _no_space(RESERVE, free)  # inzwischen füllt etwas anderes die Platte
                     try:
                         data = f.read_bytes()
                     except FileNotFoundError:
                         continue  # während des Backups gelöscht
                     _add_bytes(tar, "files/" + f.relative_to(s.files_dir).as_posix(), data)
         enc.close()
-    os.replace(tmp, final)
-    return final
 
 
 def prune_local(dest_dir: Path, keep: int) -> None:

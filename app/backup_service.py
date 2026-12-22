@@ -73,7 +73,7 @@ class BackupService:
         return True
 
     def local_dir(self):
-        return self.ctx.settings.backups_dir / "auto"
+        return backup.auto_dir(self.ctx.settings)
 
     def run(self, targets_: list[str] | None = None) -> dict:
         """Erstellt ein Backup und überträgt es zu allen (oder den genannten) verbundenen Zielen."""

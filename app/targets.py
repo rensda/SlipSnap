@@ -112,7 +112,11 @@ class Target:
         return self.describe()
 
     def prune(self, keep: int) -> int:
-        files = sorted((f for f in self.list()), key=lambda f: f["name"])
+        raw = self._list_raw()
+        for f in raw:  # halbe Übertragungen abgebrochener Läufe
+            if f["name"].startswith(PREFIX) and f["name"].endswith(SUFFIX + ".part"):
+                self.delete(f["id"])
+        files = sorted((f for f in raw if _is_backup(f["name"])), key=lambda f: f["name"])
         old = files[:-keep] if keep > 0 else []
         for f in old:
             self.delete(f["id"])
@@ -292,7 +296,14 @@ class SftpTarget(Target):
         def go(s):
             tmp = posixpath.join(self._dir(), path.name + ".part")
             final = posixpath.join(self._dir(), path.name)
-            s.put(str(path), tmp, confirm=True)
+            try:
+                s.put(str(path), tmp, confirm=True)
+            except Exception:
+                try:
+                    s.remove(tmp)
+                except Exception:  # noqa: BLE001 – Verbindung weg: das räumt der nächste Lauf auf
+                    pass
+                raise
             try:
                 s.posix_rename(tmp, final)
             except Exception:  # noqa: BLE001 – Server ohne posix-rename
