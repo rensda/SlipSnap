@@ -112,7 +112,8 @@ async function request(path, init = {}, wait = 0) {
 function showFail(el, e, again) {
   el.innerHTML = `<div class="empty">${icon("cloud", "big")}<h2>${e.offline ? "Keine Verbindung" : "Das hat nicht geklappt"}</h2><p>${esc(e.message)}</p>
     <button class="btn primary-cta" id="retry">Nochmal versuchen</button></div>`;
-  $("#retry", el).onclick = (ev) => busy(ev.currentTarget, async () => again());
+  // Klappt es wieder, auch nicht gesicherte Belege nachreichen
+  $("#retry", el).onclick = (ev) => busy(ev.currentTarget, async () => { await again(); if (!$("#retry")) resume(); });
 }
 
 async function api(path, opts = {}) {
@@ -375,18 +376,19 @@ function signedIn() {
 }
 
 // Zurück in der App oder im Netz: Fehlgeschlagenes wiederholen und die Sitzung gleich prüfen, nicht erst,
-// wenn der Beleg schon fotografiert ist. Solange die Kamera offen ist, bleibt die Ansicht unberührt.
+// wenn der Beleg schon fotografiert ist. Die Ansicht bleibt unberührt, solange die Kamera offen ist, ein
+// Benutzerwechsel läuft (signedIn verwirft dabei offene Belege) oder der Wiederherstellungsschlüssel dasteht.
 async function resume() {
   if (document.visibilityState !== "visible") return;
   shownAt = Date.now();
-  const retry = $("#retry");
-  if (retry) return retry.click();
-  if (!state.user || state.picking) return;
+  const again = () => { const b = $("#retry"); if (b) b.click(); };
+  if (!state.user) return again();
+  if ((state.picking && $("#camIn")) || state.last !== state.user.id || $("#sheet-root [data-keep]")) return;
   const was = state.user.id;
   try {
     await refreshStatus();
     if (state.user.id !== was) return signedIn(); // in einem anderen Tab hat sich jemand anderer angemeldet
-    drawNotices(); resend();
+    again(); drawNotices(); resend();
   } catch (e) { if (e.status === 401) toast(e.message); }
 }
 document.addEventListener("visibilitychange", resume);
@@ -541,11 +543,10 @@ function viewRecover() {
     </div><div class="stack-gap"><p></p><button class="btn" id="go">Weiter</button></div></main>`);
   $("#go").onclick = (e) => busy(e.currentTarget, async () => {
     await api("/api/recover", { method: "POST", json: { username: $("#un").value.trim(), recovery_code: $("#rc").value }, allow401: true });
-    await refreshStatus();
     toast("Angemeldet");
     try { await registerPasskey(() => api("/api/passkeys/begin", { method: "POST" })); toast("Neuer Passkey gespeichert"); }
     catch (err) { toast("Passkey nicht erstellt: " + err.message); }
-    signedIn();
+    await refreshStatus(); signedIn(); // erst jetzt: sonst sähe der neue Benutzer bei „Zurück“ die offenen Belege des vorigen
   });
 }
 
@@ -1372,6 +1373,11 @@ async function viewDoc(id) {
   const saved = Object.fromEntries(fields.map((f) => [f.k, readField(f.el)])); // Stand am Server, wie ihn das Feld zeigt
   const mine = () => Object.fromEntries(fields.map((f) => [f.k, readField(f.el)]).filter(([k, v]) => v !== saved[k]));
   viewDoc.mine = () => (view.isConnected ? mine() : {});
+  // Selbst eingetippter Betrag, der nicht der aufgedruckte ist (etwa in Euro umgerechnet)? Zahl wie am Server lesen: „1.234,56“
+  const converted = () => {
+    const a = mine().amount, n = a && a.replace(/[\s€]|\.(?=\d{3}(\D|$))/g, "").replace("−", "-").replace(",", ".");
+    return !!a && Math.abs(n) !== Math.abs(d.meta.amount);
+  };
   if (state.draft && state.draft.id === id) {
     // Sitzung war beim Bearbeiten abgelaufen
     for (const f of fields) if (f.k in state.draft.mine) setField(f.el, state.draft.mine[f.k]);
@@ -1379,6 +1385,12 @@ async function viewDoc(id) {
   }
   state.draft = null;
   $("#save").onclick = (e) => busy(e.currentTarget, async () => {
+    document.activeElement.blur(); // Safari lässt das Feld aktiv: erst nachfüllen, was update() dafür aufgeschoben hat
+    if (d.ocr_status === "pending" && mine().amount) {
+      // Vielleicht ist die Erkennung eben fertig geworden: neuen Stand holen, sonst käme deren Währung zum eigenen Betrag
+      const r = await request(`/api/docs/${id}`), n = r.ok && await r.json().catch(() => null);
+      if (n && n.ocr_status !== "pending" && view.isConnected) update(n);
+    }
     const now = mine(), body = {};
     for (const f of fields) if (f.k in now) body[f.k] = f.to(now[f.k]);
     if (Object.keys(body).length) await api(`/api/docs/${id}`, { method: "PATCH", json: body, wait: 60000 });
@@ -1431,13 +1443,18 @@ async function viewDoc(id) {
       $("#t").placeholder = d.meta.doc_type;
       $("#reocr").classList.toggle("hidden", d.ocr_status === "pending");
       needOption($("#ty"), d.meta.doc_type, d.meta.doc_type);
-      needOption($("#cu"), d.meta.currency, d.meta.currency);
+      for (const c of [d.meta.currency, (d.meta.extracted || {}).currency]) needOption($("#cu"), c, c);
       if (d.category) needOption($("#ca"), d.category.id, d.category.name);
       for (const f of fields) {
         const v = f.from(d);
-        const fill = () => { if (readField(f.el) === saved[f.k]) { setField(f.el, v); saved[f.k] = readField(f.el); } };
-        // gerade angetippt: nichts unter dem Finger ändern, erst beim Verlassen des Feldes
-        if (f.el === document.activeElement && f.el.type !== "checkbox") f.el.addEventListener("blur", fill, { once: true }); else fill();
+        const fill = () => {
+          // Neben einem umgerechneten Betrag bleibt die Währung stehen und wird mitgesichert, sonst gilt die erkannte
+          if (f.k === "currency" && converted()) saved.currency = v;
+          else if (readField(f.el) === saved[f.k]) { setField(f.el, v); saved[f.k] = readField(f.el); }
+        };
+        // gerade angetippt: nichts unter dem Finger ändern, erst beim Verlassen des Feldes (Währung: auch des Betrags)
+        const act = [f.el, f.k === "currency" && $("#am")].find((el) => el === document.activeElement);
+        if (act && act.type !== "checkbox") act.addEventListener("blur", fill, { once: true }); else fill();
       }
       $$(".sugg-row").forEach((r) => r.remove());
       for (const [k, html] of Object.entries(suggestionChips(d))) $(DOC_FIELDS[k][0]).closest(".cell").insertAdjacentHTML("afterend", html);
@@ -1786,7 +1803,12 @@ function viewSettings() {
       <button class="cell action" id="go">Neuen Schlüssel erzeugen</button></div><p></p><div class="group"><button class="cell action" data-close>Abbrechen</button></div></main>`,
     (el, close) => { $("#go", el).onclick = async () => { try { const r = await api("/api/recovery-code", { method: "POST" }); close(); await showRecoveryCode(r.recovery_code); tokenRevoked(r); } catch (e) { toast(e.message); } }; });
   $("#pp").onclick = async () => { const p = await askPassphrase(); if (p) { try { const r = await api("/api/passphrase", { method: "POST", json: { passphrase: p } }); toast("Passphrase gespeichert"); tokenRevoked(r); } catch (e) { toast(e.message); } } };
-  $("#lo").onclick = async () => { // neu laden: verwirft Fotos, Suche und Filter im Speicher
+  $("#lo").onclick = async (ev) => { // neu laden: verwirft Fotos, Suche und Filter im Speicher
+    const b = ev.currentTarget;
+    await loadShared(); // Geteiltes, das noch nicht abgeholt ist, soll der nächste Benutzer nicht vorfinden
+    if ((state.capture.length || state.shared.length || state.uploads.length) && b.dataset.confirm !== "1") {
+      b.dataset.confirm = "1"; b.textContent = "Nicht gesicherte Belege verwerfen?"; return;
+    }
     try { await api("/api/logout", { method: "POST" }); location.replace("/"); } catch (e) { toast(e.message); }
   };
 }
