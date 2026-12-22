@@ -386,3 +386,16 @@ def test_infinite_quantity_does_not_break_the_list(app, family, monkeypatch):
     meta = family[0].client.get(f"/api/docs/{doc_id}").json()["meta"]
     assert meta["amount"] == "7.00" and meta["items"][0]["name"] == "Brot"
     assert family[1].client.get("/api/docs").status_code == 200
+
+
+def test_lone_surrogates_do_not_break_the_list(app, family):
+    admin, anna = family
+    # aus einer älteren Version
+    doc_id = store_raw(app, {"notes": "Rechnung \ud800", "tags": ["\ud800"], "extracted": {"merchant": "\udfff"}}, "r\ud800.png")
+    meta = assert_everything_loads(family, doc_id)
+    assert (meta["notes"], meta["tags"], meta["original_names"]) == ("Rechnung ?", ["?"], ["r?.png"])
+    # neu über die API
+    r = anna.client.patch(f"/api/docs/{doc_id}", content=b'{"tags": ["Strom \\ud800", "\\ud83d\\ude00"]}',
+                          headers={"Content-Type": "application/json"})
+    assert r.status_code == 200 and r.json()["meta"]["tags"] == ["Strom ?", "😀"]
+    assert_everything_loads(family, doc_id)

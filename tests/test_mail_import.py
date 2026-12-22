@@ -1131,3 +1131,27 @@ def test_schedule_survives_a_database_error(app, monkeypatch):
     monkeypatch.setattr(mail, "run", ran.append)
     mail._loop()
     assert ran == ["1"]
+
+
+def test_lone_surrogates_in_mail_headers(app, family, monkeypatch):
+    """Kaputte Kopfzeilen (utf-7) ergeben einzelne Surrogate, die sich nicht als JSON ausliefern lassen."""
+    from app import ocr
+
+    monkeypatch.setattr(ocr, "recognize", lambda pages: "")
+    admin, anna = family
+    subject = (b"Subject: BETREFF", b"Subject: =?utf-7?Q?Rechnung_+2AA-?=")
+    pdf = (pdf_bytes(), "application", "pdf", "r.pdf", False)
+    fake = FakeImap({
+        b"1": message("BETREFF", parts=[pdf]).replace(*subject).replace(b'filename="r.pdf"', b"filename*=utf-7''r%2B2AA-.pdf"),
+        b"2": message("BETREFF").replace(*subject),
+    })
+    ctx = app.state.ctx
+    ctx.mail = MailImporter(ctx, connect_fn=lambda cfg: fake)
+    me = admin.client.get("/api/users").json()["users"][0]["id"]
+    ctx.mail.save(owner_id=me, host="imap.example.com", username="x", password="y")
+    r = ctx.mail.run()
+    assert (r["imported"], r["skipped"]) == (1, 1), r
+    assert first(admin)["skipped_log"][0]["subject"] == "Rechnung ?"
+    for person in family:
+        docs = person.client.get("/api/docs").json()["documents"]
+        assert docs[0]["meta"]["notes"].endswith(": Rechnung ?") and docs[0]["meta"]["original_names"] == ["r?.pdf"]

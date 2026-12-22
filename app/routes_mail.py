@@ -6,6 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
+from . import textsafe
 from .context import AppContext
 from .deps import CurrentUser, admin_user, ctx
 from .mail_import import INTERVALS
@@ -24,7 +25,7 @@ def _public(acc: dict) -> dict:
         "body_pdf": bool(acc.get("body_pdf", True)),
         "owner_id": acc.get("owner_id"), "interval": acc.get("interval", 15),
         "last_run": acc.get("last_run"), "last_result": acc.get("last_result"),
-        "skipped_log": acc.get("skipped_log") or [],
+        "skipped_log": textsafe.clean_all(acc.get("skipped_log") or []),  # Betreff und Dateinamen fremder Absender
     }
 
 

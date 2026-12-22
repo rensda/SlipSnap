@@ -22,7 +22,7 @@ from starlette.datastructures import FormData, UploadFile as StarletteUploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
 from . import crypto, export, extract, ocr, rksv
-from . import audit, pdfsafe, smart_search, virusscan
+from . import audit, pdfsafe, smart_search, textsafe, virusscan
 from . import trash as trash_mod
 from . import routes_doc_types as dt
 from .context import AppContext
@@ -89,7 +89,8 @@ def _app_origin(value: str, pages: list) -> str:
 
 def _serialize(conn, row, dek: bytes, user: CurrentUser, with_text: bool = False, cats: dict | None = None,
                types: dict | None = None) -> dict:
-    meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(row["id"], "meta")))
+    # ein einziges Surrogat (aus Mails oder von älteren Versionen gespeichert) würde sonst die ganze Liste sperren
+    meta = textsafe.clean_all(json.loads(crypto.decrypt(dek, row["meta"], _aad(row["id"], "meta"))))
     meta.pop("doc_type_auto", None)
     if meta.get("items"):  # ältere Erkennung hielt „alter Preis: …“ für einen Artikel
         meta["items"] = extract.clean_items(meta["items"])
@@ -766,7 +767,7 @@ def store_document(c: AppContext, owner_id: int, visibility: str, wrap_key: byte
         meta["category_auto"] = True  # Kategorie wird nach der Texterkennung vorgeschlagen
     if auto_type:
         meta["doc_type_auto"] = True  # Art wird nach der Texterkennung vorgeschlagen
-    meta["original_names"] = [name[:200] for _, name, _ in pages]
+    meta["original_names"] = [textsafe.clean(name[:200]) for _, name, _ in pages]
     meta["hashes"] = [h for _, _, h in pages]
     doc_id = secrets.token_hex(16)
     dek = crypto.random_key()
@@ -798,6 +799,7 @@ def store_document(c: AppContext, owner_id: int, visibility: str, wrap_key: byte
 MAX_AMOUNT_DIGITS = 9  # Beträge ab 1.000.000.000 sind Tippfehler oder Angriffe
 
 def _clean_meta(m: dict) -> dict:
+    m = textsafe.clean_all(m)
     out = {
         "title": (m.get("title") or "").strip()[:200],
         # ohne eigenes Händler-Feld (ältere Dokumente) gilt wie bisher der Titel als Händler
