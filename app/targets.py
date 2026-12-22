@@ -69,7 +69,7 @@ class Target:
 
     def configure(self, values: dict) -> None:
         c = self.config()
-        new = {k: v for k, v in c.items() if k in ("last", "schedule", "last_scheduled")}
+        new = {k: v for k, v in c.items() if k in ("last", "schedule", "schedule_since", "last_scheduled")}
         for f in self.fields:
             v = values.get(f["name"])
             if _is_secret(f) and (v is None or (isinstance(v, str) and v.strip() == "")):
