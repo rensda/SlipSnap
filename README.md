@@ -1,177 +1,179 @@
 # SlipSnap
 
-Belege und Dokumente mit dem Handy oder Dekstop Browser erfassen und verschlüsselt archivieren – ein „Paperless Office“ für die Familie, als einzelner Docker-Container auf Unraid. Keine Cloud, keine externen Dienste (außer optional eingeschalteten wie Cloud-Backup oder KI-Erkennung).
+Capture receipts and documents with your phone or desktop browser and archive them in encrypted form: a "paperless office" for the family, as a single Docker container on Unraid. No cloud, no external services (except optional ones you turn on, such as cloud backup or AI recognition).
 
-## Architektur
+The app's interface is in German. This README quotes its labels in German and adds the English meaning in parentheses.
 
-![SlipSnap-Architektur](docs/architektur.svg)
+## Architecture
 
-Bearbeitbar in [draw.io](https://app.diagrams.net): [`docs/architektur.drawio`](docs/architektur.drawio). Beide Dateien werden mit `python docs/architektur.py docs` aus `docs/architektur.py` erzeugt und bei jeder Architektur-Änderung mit aktualisiert.
+![SlipSnap architecture](docs/architektur.svg)
 
-## Stand
+Editable in [draw.io](https://app.diagrams.net): [`docs/architektur.drawio`](docs/architektur.drawio). Both files are generated from `docs/architektur.py` with `python docs/architektur.py docs` and are updated with every architecture change.
 
-| Schritt | Inhalt | Status |
+## Status
+
+| Step | Content | Status |
 |---|---|---|
-| 1 | Grundgerüst, Benutzer, Passkeys, Verschlüsselung, PWA, Erfassen | ✅ |
-| 2 | OCR (RapidOCR + Tesseract, lokal), Händler/Datum/Betrag erkennen | ✅ |
-| 3 | Kategorien, Schlagwörter, Jahr/Monat, Filter, Übersicht mit Summen | ✅ |
-| 4 | PDF-Export, Druck, verschlüsseltes Backup (OneDrive, Google Drive, iCloud) | ✅ |
+| 1 | Foundation, users, passkeys, encryption, PWA, capture | ✅ |
+| 2 | OCR (RapidOCR + Tesseract, local), recognition of merchant/date/amount | ✅ |
+| 3 | Categories, tags, year/month, filters, overview with totals | ✅ |
+| 4 | PDF export, printing, encrypted backup (OneDrive, Google Drive, iCloud) | ✅ |
 
-## Bedienung
+## Usage
 
-* **Erfassen im Hintergrund:** Nach „Dokument sichern“ ist das Formular sofort frei für den nächsten Beleg. Solange ein Beleg unterwegs ist, steht er auf „Erfassen“ als „Wird gesichert…“. Kommt er nicht an, bleibt er mit „Nochmal versuchen“ und „Verwerfen“ stehen, und der Kamera-Knopf bekommt einen roten Punkt. Ist die Verbindung oder die Anmeldung wieder da, reicht SlipSnap ihn von selbst nach. Die App bis dahin nicht ganz beenden: Nicht gesicherte Fotos liegen nur im Arbeitsspeicher. „Abmelden“ fragt nach, solange Fotos, laufende Uploads oder geteilte Dateien noch nicht gesichert sind.
-* **Schon gespeicherte Dateien:** Sind beim Sichern oder Teilen einzelne Dateien schon gespeichert (gleicher Datei-Hash), lässt SlipSnap nur diese weg und speichert die übrigen. Die App sagt das nach dem Sichern. In der Notiz stehen nur Dateien, die auch in einem Beleg „für alle“ stecken. Sind alle Dateien bekannt, öffnet sich das vorhandene Dokument.
-* **Eingaben bleiben erhalten:** Fotos, „Nur für mich“, Titel, Datum, Art und Kategorie bleiben beim Wechsel der Ansicht und nach einer neuen Anmeldung stehen. Meldet sich am selben Gerät jemand anderer an, werden sie verworfen.
-* **Dokument bearbeiten:** Schon während der Texterkennung möglich. Erkannte Werte füllen nur Felder, die niemand geändert hat. Wer bei einem Beleg in Fremdwährung schon den umgerechneten Betrag eingetragen hat, behält auch die Währung daneben. „Sichern“ speichert nur geänderte Felder, zwei Personen können also gleichzeitig verschiedene Felder bearbeiten (beim selben Feld gilt die letzte Eingabe).
-* **Nicht erreichbar:** Ist der Server nicht erreichbar, sagt SlipSnap das und bietet „Nochmal versuchen“ an. Ist er wieder da, geht es von selbst weiter.
-* **Hinweise für Administratoren:** Über der Belegliste steht, wenn das Zertifikat bald abläuft, zu lange kein Backup gelungen ist, Belege beschädigt sind, im Datenordner weniger als 2 GB frei sind, ein Postfach sich nicht abrufen lässt oder Rechnungsmails nicht übernommen wurden. Andere Benutzer sehen diese Hinweise nicht.
+* **Capture in the background:** After "Dokument sichern" (Save document), the form is ready for the next receipt right away. While a receipt is on its way, it is shown under "Erfassen" (Capture) as "Wird gesichert…" (Saving…). If the upload fails, the receipt stays there with "Nochmal versuchen" (Try again) and "Verwerfen" (Discard), and the camera button gets a red dot. Once the connection is back or you are signed in again, SlipSnap uploads it on its own. Do not fully close the app until then: unsaved photos are held only in memory. "Abmelden" (Sign out) asks for confirmation as long as photos, uploads in progress or shared files are not saved yet.
+* **Files already stored:** If some of the files are already stored when you save or share (same file hash), SlipSnap leaves out only those and saves the rest. The app tells you so after saving. The document's note lists only files that are also in a receipt set to "Für alle" (Everyone). If all files are already known, the existing document opens.
+* **Your input is kept:** Photos, the "Nur für mich" (Only me) setting, title, date, document type and category stay in place when you switch views and after you sign in again. If someone else signs in on the same device, your input is discarded.
+* **Editing a document:** Possible even while text recognition (OCR) is still running. Recognized values only fill fields that nobody has changed. If you have already entered the converted amount for a receipt in a foreign currency, the currency next to it is kept as well. "Sichern" (Save) saves only changed fields, so two people can edit different fields at the same time (if both edit the same field, the last entry wins).
+* **Server unreachable:** If the server cannot be reached, SlipSnap says so and offers "Nochmal versuchen". Once it is back, SlipSnap carries on by itself.
+* **Notices for administrators:** A notice appears above the receipt list when the certificate is about to expire, no backup has succeeded for too long, receipts are damaged, less than 2 GB is free in the data folder, emails cannot be fetched from a mailbox, or invoice emails were not imported. Other users do not see these notices.
 
-## Sicherheit
+## Security
 
-* **Datenbank:** SQLCipher (AES-256), Schlüssel aus dem Master-Schlüssel abgeleitet.
-* **Dokumente:** Jede Datei und alle Metadaten sind mit einem eigenen Schlüssel pro Dokument verschlüsselt (AES-256-GCM).
-* **„Nur für mich“:** Der Dokumentschlüssel ist mit dem persönlichen Schlüssel des Besitzers eingepackt. Dieser entsteht beim Anmelden aus dem Passkey (WebAuthn-PRF) und liegt nur im Arbeitsspeicher. Weder andere Benutzer noch Admins noch jemand mit Zugriff auf die Platte können diese Dokumente lesen.
-* **„Für alle“:** Dokumentschlüssel mit dem Familienschlüssel eingepackt (aus dem Master-Schlüssel abgeleitet).
-* **Wiederherstellungsschlüssel:** Jeder Benutzer erhält bei der Registrierung einen. Ohne ihn sind private Dokumente bei Verlust aller Passkeys nicht mehr lesbar.
-* **Geräte ohne PRF-Unterstützung:** Dann wird beim Einrichten eine Passphrase festgelegt (Argon2id).
-* Bilder werden beim Speichern von Metadaten (z. B. GPS) befreit und danach automatisch gedreht und zugeschnitten.
-* **Ohne root:** Der Server gibt beim Start die root-Rechte ab und läuft als `99:100` (nobody:users, wie bei Unraid üblich). `/data` und `/keys` werden dafür beim Start diesem Benutzer zugeordnet. Andere IDs über `SLIPSNAP_UID`/`SLIPSNAP_GID`.
-* **Uploads:** Bilder über 50 Megapixel werden abgelehnt (HEIC schon vor dem Dekodieren) (Schutz vor „Dekompressionsbomben“), PDF-Seiten werden für die Texterkennung auf max. 3600 Pixel begrenzt.
-* **Prüfung bei jedem Build:** `pip-audit` (Python-Pakete) und Trivy (Betriebssystem-Pakete im Image); bei bekannten, behebbaren Lücken der Stufe HIGH/CRITICAL schlägt der Build fehl und es wird kein Image veröffentlicht.
+* **Database:** SQLCipher (AES-256), key derived from the master key.
+* **Documents:** Every file, its details (merchant, date, amount etc.) and the recognized text are encrypted with a separate key per document (AES-256-GCM). Technical data such as owner, visibility, timestamps and file size is protected by the database encryption.
+* **"Nur für mich" (Only me):** The document key is wrapped with the owner's personal key. That key is obtained from the passkey at sign-in (WebAuthn PRF) and is held only in memory. Neither other users, nor administrators, nor anyone with access to the disk can read these documents.
+* **"Für alle" (Everyone):** Document key wrapped with the family key (derived from the master key).
+* **Recovery key:** Every user receives one at registration. Without it, private documents can no longer be read if all passkeys are lost.
+* **Devices without PRF support:** In this case, you choose a passphrase during setup (Argon2id).
+* Images are stripped of metadata (e.g. GPS) when they are saved, then rotated and cropped automatically.
+* **No root:** The server drops root privileges at startup and runs as `99:100` (nobody:users, as is usual on Unraid). For this, ownership of `/data` and `/keys` is assigned to that user at startup. Use `SLIPSNAP_UID`/`SLIPSNAP_GID` for other IDs.
+* **Uploads:** Images over 50 megapixels are rejected (HEIC even before decoding) to protect against "decompression bombs". PDF pages are limited to a maximum of 3600 pixels for text recognition.
+* **Checks on every build:** `pip-audit` (Python packages) and Trivy (operating system packages in the image). If `pip-audit` finds a known vulnerability or Trivy finds a fixable one rated HIGH/CRITICAL, the build fails and no image is published. Exceptions are listed in `.github/workflows/docker.yml`.
 
-## Installation auf Unraid
+## Installation on Unraid
 
-1. **DNS:** Einen Eintrag wie `belege.deinedomain.at` anlegen, der auf die **interne** IP des Unraid-Servers zeigt.
-2. **Zertifikat:** `fullchain.pem` und `privkey.pem` des Wildcard-Zertifikats nach `/mnt/user/appdata/slipsnap/certs/` kopieren. Die Dateien müssen für den Container lesbar sein. Läuft das Zertifikat in weniger als 21 Tagen ab, sehen Administratoren einen Hinweis über der Belegliste, und beim Start steht eine Warnung im Log. Nach dem Austausch der Dateien den Container neu starten, erst dann wird das neue Zertifikat verwendet. (Mit `SLIPSNAP_TLS=off` ist der Reverse Proxy dafür zuständig, dann gibt es keinen Hinweis.)
-3. **Template:** `unraid/slipsnap.xml` nach `/boot/config/plugins/dockerMan/templates-user/my-SlipSnap.xml` kopieren, dann in Unraid unter *Docker → Add Container* „SlipSnap“ wählen.
-4. **Domain und Adresse** im Template eintragen, z. B. `belege.deinedomain.at` und `https://belege.deinedomain.at:8443`.
-5. Container starten, Adresse am Handy öffnen und das Administrator-Konto mit Passkey anlegen.
-6. **Wichtig:** `/mnt/user/appdata/slipsnap/keys/master.key` separat sichern (z. B. ausgedruckt oder im Passwort-Manager). Ohne diese Datei sind Datenbank und geteilte Dokumente nicht mehr lesbar.
+1. **DNS:** Create an entry such as `receipts.example.com` that points to the **internal** IP of the Unraid server.
+2. **Certificate:** Copy `fullchain.pem` and `privkey.pem` of the wildcard certificate to `/mnt/user/appdata/slipsnap/certs/`. The container must be able to read the files. If the certificate expires in less than 21 days, administrators see a notice above the receipt list, and a warning is written to the log at startup. Restart the container after replacing the files; only then is the new certificate used. (With `SLIPSNAP_TLS=off`, the reverse proxy is responsible for this, so there is no notice.)
+3. **Template:** Copy `unraid/slipsnap.xml` to `/boot/config/plugins/dockerMan/templates-user/my-SlipSnap.xml`, then select "SlipSnap" in Unraid under *Docker → Add Container*.
+4. Enter the **domain and address** in the template, e.g. `receipts.example.com` and `https://receipts.example.com:8443`.
+5. Start the container, open the address on your phone and create the administrator account with a passkey.
+6. **Important:** Back up `/mnt/user/appdata/slipsnap/keys/master.key` separately (e.g. printed out or in a password manager). Without this file, the database and all documents, including private ones, can no longer be read. SlipSnap backups contain a copy of it.
 
-### Schutz vor Schadsoftware
+### Protection against malware
 
-* **PDFs entschärfen** (immer aktiv): JavaScript, automatische Aktionen, Programmstarts, eingebettete Dateien und Multimedia werden beim Erfassen und Importieren entfernt. PDFs ohne solche Inhalte bleiben byte-gleich, digitale Signaturen bleiben gültig. Beschädigte oder passwortgeschützte PDFs werden abgelehnt.
-* **Virenscan (optional):** In Unraid den Container `clamav/clamav:stable` installieren (Port 3310, braucht rund 1 GB RAM), dann in SlipSnap unter *Einstellungen → Virenscan* die IP des Unraid-Servers eintragen. Mit eigenen Schaltern pro Quelle (Erfassen in der App, Teilen vom iPhone, E-Mail-Import). Ist die Prüfung beim E-Mail-Import an und ClamAV nicht erreichbar, wird nichts abgeholt; die E-Mails bleiben ungelesen. „Alle Dokumente prüfen“ scannt den Bestand nachträglich, jeweils mit dem Schlüssel des angemeldeten Benutzers (private Dokumente anderer bleiben unlesbar).
-* **Spam/Junk** im E-Mail-Import: nur PDFs, nur mit Prüfung beim E-Mail-Import, Schlagwort „Spam“.
-* **Beilagen** im E-Mail-Import: AGB, Widerrufsbelehrung, Datenschutzhinweise u. ä. werden weggelassen (erkannt am Dateinamen oder an der Überschrift auf Seite 1, nie bei Rechnungsmerkmalen wie „Rechnungsnummer“). Was weggelassen wurde, steht in der Notiz des Dokuments; enthält eine Mail nur Beilagen, steht sie mit Grund unter „Nicht übernommen“. Pro Postfach abschaltbar.
-* **Rechnung im Mailtext:** Mails ohne Anhang werden als PDF übernommen (Kopfzeilen Von/Datum/Betreff plus Mailtext), wenn der Text nach Rechnung aussieht. Direkt eingegangene Mails brauchen einen Betrag und ein eindeutiges Merkmal: Rechnungsnummer, Beleg oder Bestätigung im Betreff, Summe samt Kaufhinweis, Zahlung (z. B. PayPal, Buchungsbestätigung) oder Zahlungsaufforderung. Bei weitergeleiteten Mails genügt ein Betrag mit einem passenden Wort. Beim Umwandeln (WeasyPrint) wird nichts aus dem Internet geladen, nur in der Mail enthaltene Bilder. Ist der Virenscan für den E-Mail-Import an, wird vorher die ganze Mail geprüft und danach das erzeugte PDF. Pro Postfach abschaltbar; andere Mails stehen mit Grund unter „Nicht übernommen“.
-* **Fotos aus der iPhone-Mail-App** (in den Text eingebettet) werden übernommen: JPEG ab 480 Pixel kürzerer Seite oder HEIC, nur aus schlichten Mails ohne anderen Anhang, nicht aus Newslettern, Shopmails, Mails mit Firmensignatur oder Spam-Ordnern.
-* **Schon gespeicherte Anhänge** (gleicher Datei-Hash) werden einzeln weggelassen und in der Notiz genannt; sind alle bekannt, wird die Mail abgelehnt.
-* **Fehlender Anhang:** Ging das PDF beim Weiterleiten verloren, steht das als Grund unter „Nicht übernommen“; dann die Original-Mail öffnen, bis das PDF angezeigt wird, und nochmals weiterleiten.
-* **Ordnernamen mit Umlauten** sind möglich. Gelöschte oder verschobene Mails werden nicht weiter versucht und einmal mit Grund aufgelistet.
-* **Container gehärtet:** Das Template startet mit schreibgeschütztem Dateisystem (`--read-only`, `/tmp` im RAM, max. 2 GB, belegt nur, was gerade gebraucht wird, z. B. für ZIP-Export und Texterkennung), ohne zusätzliche Rechte (`no-new-privileges`) und nur mit den Linux-Rechten, die für den Wechsel auf 99:100 nötig sind. Bei bestehenden Containern unter *Erweiterte Ansicht → Extra Parameters* eintragen:
+* **PDF sanitizing** (always active): JavaScript, automatic actions, program launches, embedded files and multimedia are removed when documents are captured or imported. PDFs without such content stay byte-identical, so their digital signatures stay valid. Damaged or password-protected PDFs are rejected.
+* **Virus scan (optional):** Install the container `clamav/clamav:stable` in Unraid (port 3310, needs around 1 GB of RAM), then enter the IP of the Unraid server in SlipSnap under *Einstellungen → Virenscan* (Settings → Virus scan). Each source has its own switch: "Erfassen in der App" (Capture in the app), "Teilen vom iPhone" (Share from iPhone) and "E-Mail-Import" (Email import). If scanning is on for the email import and ClamAV is unreachable, nothing is fetched; the emails stay unread. "Alle Dokumente prüfen" (Scan all documents) scans the documents that are already stored, each time with the key of the signed-in user (other users' private documents stay unreadable).
+* **Spam/junk** in the email import: PDFs only, and only if scanning is on for the email import; they get the tag "Spam".
+* **Enclosures** in the email import: terms and conditions, cancellation policies, privacy notices and the like are left out (recognized by the file name, or by the heading on page 1 unless that page has invoice markers such as "Rechnungsnummer" (invoice number)). What was left out is listed in the document's note; if an email contains only enclosures and its text is not an invoice, it is listed with the reason under "Nicht übernommen" (Not imported). Can be turned off per mailbox.
+* **Invoice in the email text:** Emails without an attachment are imported as a PDF (From/Date/Subject header lines plus the email text) if the text looks like an invoice. Emails received directly need an amount and a clear marker: an invoice number, a receipt or confirmation in the subject, a total together with wording that indicates a purchase, a payment (e.g. PayPal, booking confirmation) or a request for payment. For forwarded emails, an amount plus a matching word is enough. During the conversion (WeasyPrint), nothing is loaded from the internet; only images contained in the email itself are used. If the virus scan is on for the email import, the whole email is scanned first and the generated PDF afterwards. Can be turned off per mailbox; other emails are listed with the reason under "Nicht übernommen".
+* **Photos from the iPhone Mail app** (embedded in the text) are imported: JPEG with a shorter side of at least 480 pixels, or HEIC, only from simple emails without any other attachment, not from newsletters, shop emails, emails with a company signature or spam folders.
+* **Attachments that are already stored** (same file hash) are left out individually and named in the note; if all of them are already stored, the email is rejected.
+* **Missing attachment:** If the PDF was lost when the email was forwarded, this is given as the reason under "Nicht übernommen"; in that case, open the original email, wait until the PDF is displayed, and forward it again.
+* **Folder names with umlauts** are supported. Emails that were deleted or moved are not retried and are listed once with the reason.
+* **Hardened container:** The template starts the container with a read-only file system (`--read-only`, `/tmp` in RAM, max. 2 GB, takes up only what is needed at the moment, e.g. for ZIP export and text recognition), without additional privileges (`no-new-privileges`) and only with the Linux capabilities needed to switch to 99:100. For existing containers, enter this under *Advanced View → Extra Parameters*:
   `--read-only --tmpfs /tmp:rw,nosuid,nodev,size=2g --security-opt no-new-privileges:true --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE --cap-add FOWNER`
 
-Am Handy über „Zum Home-Bildschirm“ (iPhone: Teilen-Menü, Android: Chrome-Menü) wird SlipSnap wie eine App installiert.
+On your phone, "Add to Home Screen" (iPhone: Share menu, Android: Chrome menu) installs SlipSnap like an app.
 
-### Privates Image (ghcr.io)
+### Private image (ghcr.io)
 
-Das Image ist derzeit öffentlich und braucht keine Anmeldung. Wird es privat gestellt, einmalig auf Unraid im Terminal anmelden:
+The image is currently public and needs no login. If it is made private, log in once in the Unraid terminal:
 
 ```sh
 docker login ghcr.io -u rensda
-# Passwort: GitHub-Token (classic) mit dem Recht "read:packages"
+# Password: GitHub token (classic) with the "read:packages" scope
 ```
 
-## Suche, Favoriten und Trends
+## Search, favorites and trends
 
-* **Suche:** Ein Feld für Händler, Text, Zeitraum und Betrag, ganz ohne KI. Beispiele: `Spar Dezember über 50 €`, `Rechnungen 2026`, `letztes Monat`, `letzte 14 Tage`, `1.12. bis 24.12.`, `seit Oktober`, `heuer ab 1.000`, `zwischen 40 und 70 €`, `ca. 50 €`. Unter dem Suchfeld steht, was verstanden wurde.
-* **Ohne Jahreszahl** gilt der zuletzt begonnene Zeitraum: „20.12.“ meint im Jänner den vergangenen Dezember. Nur ein einzelner Monatsname („Dezember“) sucht in allen Jahren.
-* **Wörter:** Ab vier Buchstaben zählt ein Suchwort auch mitten in einem Wort („versicherung“ findet Haushaltsversicherung), kürzere nur am Anfang oder Ende. Kurze Ladennamen wie Spar, OBI oder dm zählen nur als ganzes Wort: „Spar“ findet auch EUROSPAR und INTERSPAR, aber nicht „gespart“. Umlaute, ß, Akzente und Apostroph dürfen fehlen. Mehrere Wörter müssen alle vorkommen.
-* **Gutschriften** findest du unter dem gedruckten Betrag, das Minus ist egal.
-* **Favoriten:** „Merken“ speichert die Suche und alle Filter, auch Händler und „Mitzählen“. Nur du siehst deine Favoriten.
-* **Trends:** Im laufenden Jahr vergleichen die Prozentwerte mit demselben Zeitraum des Vorjahres. Verschiedene Schreibweisen eines Händlers zählen zusammen. Gutschriften ziehen die Balken unter die Nulllinie. Gibt es im Vergleichszeitraum nichts oder nur eine Gutschrift, steht kein Prozentwert da.
+* **Search:** One field for merchant, text, period and amount, entirely without AI. Examples: `Spar Dezember über 50 €` (Spar, December, over 50 €), `Rechnungen 2026` (invoices 2026), `letztes Monat` (last month), `letzte 14 Tage` (last 14 days), `1.12. bis 24.12.` (December 1 to December 24), `seit Oktober` (since October), `heuer ab 1.000` (this year, 1,000 or more), `zwischen 40 und 70 €` (between 40 and 70 €), `ca. 50 €` (about 50 €). Below the search field, SlipSnap shows what it understood.
+* **Without a year**, the most recently started period applies: in January, "20.12." (December 20) means last December. Only a single month name ("Dezember") searches all years.
+* **Words:** A search word of four or more letters also matches in the middle of a word: "versicherung" (insurance) finds Haushaltsversicherung (household insurance). Shorter ones match only at the beginning or end. Short store names such as Spar, OBI or dm only match as a whole word: "Spar" also finds EUROSPAR and INTERSPAR, but not "gespart" (saved). You can leave out umlauts (type ue for ü), ß (type ss), accents and apostrophes. If you enter several words, all of them must occur.
+* **Credit notes:** You find them by the printed amount; the minus sign does not matter.
+* **Favorites:** "Merken" (Save) saves the search and all filters, including merchant and "Mitzählen" (Count in totals). Only you can see your favorites.
+* **Trends:** For the current year, the percentages compare with the same period of the previous year. Different spellings of a merchant count together. Credit notes pull the bars below the zero line. If there is nothing or only a credit note in the comparison period, no percentage is shown.
 
-## Kategorien lernen
+## Learning categories
 
-Neue Belege bekommen automatisch die Kategorie, die die Familie demselben Händler zuletzt von Hand gegeben hat. Einmal zuordnen genügt, auch über „Auswählen“ → „Kategorie“ für mehrere Belege. Ohne eigene Zuordnung gilt eine eingebaute Liste bekannter Ketten. Rechtsform und Land im Namen spielen keine Rolle („T-Mobile Austria GmbH“ = „T-Mobile“). Gelernt wird nur aus Belegen „für alle“, nie aus „Nur für mich“. Ältere Belege ohne Kategorie werden nicht nachträglich zugeordnet.
+New receipts automatically get the category that the family last assigned by hand to the same merchant. Assigning it once is enough, also via "Auswählen" (Select) → "Kategorie" (Category) for several receipts. If the family has not assigned one itself, the category most often given automatically to this merchant's recent receipts applies, then a built-in list of well-known chains. Legal form and country in the name do not matter ("T-Mobile Austria GmbH" = "T-Mobile"). SlipSnap learns only from "Für alle" (Everyone) receipts, never from "Nur für mich" (Only me) receipts. Older receipts without a category are not assigned one retroactively.
 
-## Belege nicht mitzählen
+## Leaving receipts out of the totals
 
-Für Belege, die nur aufbewahrt werden (z. B. ausgelegtes Geld, das zurückkommt): Detailansicht → Schalter „In Summen und Statistiken mitzählen“ aus, oder in der Liste „Auswählen“ → „Mitzählen“ für mehrere auf einmal. Der Beleg bleibt gespeichert und durchsuchbar, sein Betrag fehlt aber in allen Summen, der Übersicht, den Trends und den häufigsten Produkten. Die Übersicht zeigt diese Belege gesammelt unter „Nicht mitgezählt“; im Filter heißt die Auswahl „Mitzählen“. Die Markierung liegt verschlüsselt bei den übrigen Angaben des Belegs.
+For receipts that you only keep on file (e.g. money you advanced and will get back): detail view → turn off the switch "In Summen und Statistiken mitzählen" (Count in totals and statistics), or in the list "Auswählen" (Select) → "Mitzählen" (Count in totals) for several at once. The receipt stays stored and searchable, but its amount is left out of all totals, the overview, the trends and the most frequent products. The overview shows these receipts together under "Nicht mitgezählt" (Not counted); in the filter, the option is called "Mitzählen". This setting is stored encrypted with the receipt's other details.
 
-## Export und Druck
+## Export and printing
 
-* **PDF pro Dokument:** Detailansicht → „Als PDF sichern“ oder „Drucken“. Fotos kommen unverändert ins PDF, der schon erkannte Text liegt unsichtbar darüber (durchsuchbar, die Zeilen liegen aber nicht genau auf den gedruckten Wörtern). Besteht ein Dokument aus genau einem PDF, wird die Datei byte-gleich weitergegeben: Digitale Signaturen (z. B. Amtssignatur) und Formularfelder bleiben erhalten. Mehrere Dateien werden zu einem PDF zusammengefügt, dabei gehen Signaturen verloren.
-* **Sammel-Export:** In der Liste „Als ZIP“ – exportiert alle gerade gefilterten Dokumente als PDFs plus `Übersicht.csv` (für Excel, Semikolon-getrennt).
+* **PDF per document:** Detail view → "Als PDF" (As PDF) or "Drucken" (Print). Photos go into the PDF unchanged, with the already recognized text as an invisible layer on top (searchable, but the lines do not sit exactly on the printed words). If a document consists of exactly one PDF, the file is exported byte for byte: digital signatures (e.g. "Amtssignatur", the official signature of Austrian authorities) and form fields are preserved. Multiple files are merged into one PDF, and signatures are lost in the process.
+* **Bulk export:** "Als ZIP" (As ZIP) in the list exports all currently filtered documents as PDFs plus `Übersicht.csv` (an overview for Excel, semicolon-separated).
 
 ## Backup
 
-Einstellungen → Backup (nur Administratoren).
+*Einstellungen → Backup* (Settings → Backup), administrators only.
 
-* **Verschlüsselung:** Jedes Backup ist mit einer eigenen Backup-Passphrase verschlüsselt (Argon2id + AES-256-GCM, in Blöcken authentifiziert). Ohne Passphrase ist ein Backup nicht lesbar.
-* **Inhalt:** Datenbank, alle verschlüsselten Dateien samt Prüfsummen und der Master-Schlüssel. Dokumente „nur für mich“ bleiben auch im Backup zusätzlich mit dem persönlichen Schlüssel verschlüsselt; sie sind nach dem Wiederherstellen nur mit dem eigenen Passkey bzw. Wiederherstellungsschlüssel lesbar.
-* **iCloud Drive:** Apple bietet keine Schnittstelle für Server. „Backup herunterladen“ am iPhone und in der Dateien-App unter iCloud Drive sichern. Zum Wiederherstellen die Datei wieder auswählen.
-* **OneDrive / Google Drive:** Einmal einrichten (siehe unten), dann „Jetzt zu allen Zielen sichern“ oder nach Zeitplan.
-* **Im Heimnetz (SMB, SFTP, NFS):** siehe „Backup ins Heimnetz“ unten.
-* **Zeitplan und Aufbewahrung pro Ziel:** täglich, wöchentlich (Wochentag) oder monatlich (Tag 1–28) zu einer Uhrzeit; dazu, wie viele SlipSnap-Backups am Ziel bleiben. Ältere werden nach jedem Lauf gelöscht, andere Dateien nie. „Kopie im Datenordner“ (`/data/backups/auto`) hat einen eigenen Zeitplan. Ein früher eingestellter täglicher Zeitplan gilt weiter, bis er pro Ziel geändert wird.
-* **Verpasste Backups:** War der Server zur eingestellten Zeit aus oder wurde er während des Backups neu gestartet, holt SlipSnap das Backup nach. Ist ein Ziel nicht erreichbar, versucht es SlipSnap viermal im Abstand von einer Stunde und danach einmal täglich, insgesamt höchstens zehnmal. Danach geht es beim nächsten Termin weiter.
-* **Speicherplatz:** Für ein Backup muss im Datenordner so viel frei sein, wie Datenbank und Belege zusammen belegen, plus 1 GB. Wird es eng, löscht SlipSnap ältere Kopien im Datenordner, die neueste bleibt immer. Reicht der Platz trotzdem nicht, entsteht kein Backup, und die Backup-Seite zeigt, wie viel fehlt. Kopien auf anderen Zielen sind davon nicht betroffen.
-* **Prüfung der Belege:** Bei jedem Backup prüft SlipSnap, ob die Datenbank heil ist und ob Belegdateien fehlen oder beschädigt sind. Betroffene Belege stehen auf der Backup-Seite, von privaten Belegen nur die Anzahl und der Besitzer. Solange ein Beleg beschädigt ist, bleiben bis zu drei ältere Backups, die ihn noch heil enthalten, zusätzlich zur eingestellten Anzahl erhalten. Das gilt auch nach dem Wiederherstellen: Das Ergebnis der Prüfung steckt im Backup, ein bekannter Schaden wird beim nächsten Backup wieder gemeldet. Vorschaubilder werden nicht geprüft.
-* **Was tun bei einem beschädigten Beleg?** Den Beleg neu erfassen und den alten endgültig löschen, oder ein älteres Backup einspielen. Ein Backup ersetzt immer alle Daten, einzelne Belege lassen sich daraus nicht zurückholen.
-* **Wiederherstellen:** Ersetzt alle Daten. Eine hochgeladene Backup-Datei darf bis zu 20 GB groß sein; im Datenordner muss dafür das Doppelte der Dateigröße frei sein. Ältere Backups lassen sich weiterhin einspielen, neue Backups aber nicht mit SlipSnap-Versionen vor Dezember 2026. Der alte Stand wird vorher nach `/data/backups/pre-restore-<Zeit>` verschoben, der alte Schlüssel nach `/keys/master.key.pre-restore-<Zeit>`. Auf einer frischen Installation gibt es auf dem Einrichtungsbildschirm „Stattdessen ein Backup wiederherstellen“.
+* **Encryption:** Every backup is encrypted with a dedicated backup passphrase (Argon2id + AES-256-GCM, authenticated in blocks). Without the passphrase, a backup cannot be read.
+* **Contents:** Database, all encrypted files with their checksums, and the master key. "Nur für mich" (Only me) documents stay additionally encrypted with the personal key in the backup too; after a restore, they can only be read with the owner's passkey, passphrase or recovery key.
+* **iCloud Drive:** Apple offers no interface for servers. Tap "Backup herunterladen" (Download backup) on the iPhone and save the file to iCloud Drive in the Files app. To restore, select the file again.
+* **OneDrive / Google Drive:** Set it up once (see "Setting up OneDrive" and "Setting up Google Drive" below), then use "Jetzt zu allen Zielen sichern" (Back up to all destinations now) or a schedule.
+* **On the home network (SMB, SFTP, NFS):** see "Backup to the home network" below.
+* **Schedule and retention per destination:** daily, weekly (day of the week) or monthly (day 1–28) at a set time, plus how many SlipSnap backups stay at the destination. Older ones are deleted after each run, other files never. "Kopie im Datenordner" (Copy in the data folder), stored in `/data/backups/auto`, has its own schedule. A daily schedule set earlier stays in effect until you change it for each destination.
+* **Missed backups:** If the server was off at the set time or was restarted during the backup, SlipSnap runs the missed backup afterwards. If a destination cannot be reached, SlipSnap tries four times, one hour apart, and then once a day, at most ten times in total. After that, it continues at the next scheduled time.
+* **Disk space:** A backup needs as much free space in the data folder as the database and receipts take up together, plus 1 GB. If space gets tight, SlipSnap deletes older copies in the data folder; the newest one always stays. If even that would not free enough space, no backup is created, and the backup page shows how much is missing. Copies at other destinations are not affected.
+* **Receipt check:** With every backup, SlipSnap checks whether the database is intact and whether receipt files are missing or damaged. Affected receipts are listed on the backup page; for private receipts, only their number and the owner. As long as a receipt is damaged, up to three older backups that still contain it intact are kept in addition to the number you set. This also applies after a restore: the result of the check is stored in the backup, and known damage is reported again with the next backup. Thumbnails are not checked.
+* **What should you do about a damaged receipt?** Capture the receipt again and permanently delete the old one, or restore an older backup. A backup always replaces all data; you cannot get individual receipts back from it.
+* **Restore:** Replaces all data. An uploaded backup file may be up to 20 GB in size; twice the file size must be free in the data folder for this. Older backups can still be restored, but new backups cannot be restored with SlipSnap versions from before December 2026. The previous data is first moved to `/data/backups/pre-restore-<time>`, the old key to `/keys/master.key.pre-restore-<time>`. On a fresh installation, the setup screen offers "Stattdessen ein Backup wiederherstellen" (Restore a backup instead).
 
-Die Weiterleitungs-URI wird in der App angezeigt, z. B. `https://belege.example.com:8443/api/backup/oauth/callback`. Der Rückruf läuft über den Browser – der Server muss dafür nicht aus dem Internet erreichbar sein.
+The redirect URI is shown in the app, e.g. `https://receipts.example.com:8443/api/backup/oauth/callback`. The callback goes through the browser, so the server does not have to be reachable from the internet.
 
-### OneDrive einrichten
+### Setting up OneDrive
 
-1. [portal.azure.com](https://portal.azure.com) → „App-Registrierungen“ → „Neue Registrierung“.
-2. Unterstützte Kontotypen: persönliche Microsoft-Konten (oder „Alle“).
-3. Umleitungs-URI: Plattform **Web**, Adresse aus der App.
-4. „Zertifikate & Geheimnisse“ → neuen geheimen Clientschlüssel erstellen (Wert kopieren, nicht die ID).
-5. „API-Berechtigungen“: Microsoft Graph, delegiert: `Files.ReadWrite.AppFolder`, `User.Read`, `offline_access`.
-6. Anwendungs-ID (Client-ID) und Geheimnis in SlipSnap eintragen → „Mit OneDrive verbinden“. Backups landen im Ordner *Apps/<App-Name>*. Der Clientschlüssel läuft ab (max. 24 Monate) und muss dann erneuert werden.
+1. [portal.azure.com](https://portal.azure.com) → "App registrations" → "New registration".
+2. Supported account types: the option that covers any organizational directory **and** personal Microsoft accounts. SlipSnap signs in through Microsoft's `/common` endpoint, which does not work with "personal accounts only".
+3. Redirect URI: platform **Web**, address from the app.
+4. "Certificates & secrets" → "New client secret" (copy the *Value*, not the ID).
+5. "API permissions": Microsoft Graph, delegated: `Files.ReadWrite.AppFolder`, `User.Read`, `offline_access`.
+6. Enter the Application (client) ID and the client secret in SlipSnap → "Mit OneDrive verbinden" (Connect to OneDrive). Backups are stored in the folder *Apps/<app name>*. The client secret expires (after 24 months at most) and must then be renewed.
 
-### Google Drive einrichten
+### Setting up Google Drive
 
-1. [console.cloud.google.com](https://console.cloud.google.com) → Projekt anlegen → „Google Drive API“ aktivieren.
-2. OAuth-Zustimmungsbildschirm: Typ „Extern“, Bereich `…/auth/drive.file` (nicht sensibel; SlipSnap sieht nur Dateien, die es selbst angelegt hat).
-3. **Veröffentlichungsstatus auf „In Produktion“ setzen.** Im Status „Testen“ laufen die Zugriffe nach 7 Tagen ab.
-4. „Anmeldedaten“ → OAuth-Client-ID, Typ **Webanwendung**, autorisierte Weiterleitungs-URI aus der App.
-5. Client-ID und Clientschlüssel in SlipSnap eintragen → „Mit Google Drive verbinden“. Backups landen im Ordner *SlipSnap Backups*.
+1. [console.cloud.google.com](https://console.cloud.google.com) → create a project → enable the "Google Drive API".
+2. OAuth consent screen: user type "External", scope `…/auth/drive.file` (non-sensitive; SlipSnap only sees files it created itself).
+3. **Set the publishing status to "In production".** With the status "Testing", access expires after 7 days.
+4. "Credentials" → OAuth client ID, type **Web application**, with the redirect URI from the app under "Authorized redirect URIs".
+5. Enter the client ID and client secret in SlipSnap → "Mit Google Drive verbinden" (Connect to Google Drive). Backups are stored in the folder *SlipSnap Backups*.
 
 
-### Backup ins Heimnetz
+### Backup to the home network
 
-* **SMB (Windows/NAS):** Server, Freigabe, optional Unterordner, Benutzer und Passwort. SMB 2/3 mit NTLM.
-* **SFTP:** Server, Port, Benutzer und Passwort *oder* privater Schlüssel (Ed25519, ECDSA, RSA, ohne Passphrase). Der Host-Schlüssel wird beim ersten Verbinden gemerkt (TOFU) und in der App angezeigt; ändert er sich, bricht SlipSnap ab.
-* **Ordner / NFS:** SlipSnap verbindet sich nicht selbst mit NFS (dafür bräuchte der Container Root-Rechte). Stattdessen in Unraid die NFS-Freigabe einbinden (Plugin *Unassigned Devices* → „Add Remote SMB/NFS Share“, ergibt z. B. `/mnt/remotes/NAS_backup`), im Container-Template „Add another Path“ mit Container-Pfad `/backup` und diesem Host-Pfad anlegen, und in SlipSnap `/backup` eintragen. Der Ordner muss für Benutzer 99:100 beschreibbar sein.
+* **SMB (Windows/NAS):** Server, share, user and password, optionally a subfolder. SMB 2/3 with NTLM.
+* **SFTP:** Server, port, folder, user and password *or* private key (Ed25519, ECDSA, RSA, without a passphrase). The host key is remembered on the first connection (TOFU) and shown in the app; if it changes, SlipSnap aborts.
+* **"Ordner / NFS" (Folder / NFS):** SlipSnap does not connect to NFS itself (the container would need root privileges for that). Instead, mount the NFS share in Unraid (plugin *Unassigned Devices* → "Add Remote SMB/NFS Share", which gives you e.g. `/mnt/remotes/NAS_backup`), use "Add another Path" in the container template to add the container path `/backup` with this host path, and enter `/backup` in SlipSnap. The folder must be writable for user 99:100.
 
-Nach dem Sichern der Einstellungen schreibt, liest und löscht SlipSnap eine Testdatei. Zugangsdaten liegen verschlüsselt in der Datenbank. Übertragen wird immer zuerst als `.part`-Datei, dann umbenannt.
+After you save the settings, SlipSnap writes a test file, checks that it shows up at the destination and deletes it. Credentials are stored encrypted in the database. Transfers always go to a `.part` file first, which is then renamed.
 
-## Texterkennung
+## Text recognition
 
-* Nach dem Hochladen erkennt RapidOCR (PaddleOCR-Modelle über ONNX Runtime, im Image enthalten, läuft offline) im Hintergrund den Text. Fehlen danach Händler, Datum oder Betrag, ergänzt Tesseract (Deutsch + Englisch) mit mehreren Lesarten (mit/ohne Schattenausgleich); pro Feld zählt die Mehrheit. Beim Sichern wird ein Foto sofort verschlüsselt abgelegt; Drehen, Begradigen und Zuschneiden laufen danach im Hintergrund, vor der Texterkennung. Zugeschnitten wird nur so, dass kein erkannter Text wegfällt (auch nicht im Schatten). Wird der Server dazwischen neu gestartet, geht es weiter, sobald jemand die Liste öffnet, bei „Nur für mich“ der Besitzer. PDFs mit eingebettetem Text werden direkt gelesen, gescannte PDFs Seite für Seite erkannt. Als Händler gilt nie der Rechnungsempfänger: Zeilen unter „Rechnungsadresse/Lieferadresse“ und Namen von SlipSnap-Benutzern werden übersprungen; steht der Firmenname nur im Logo-Bild, wird die Firmenzeile mit Rechtsform (GmbH, KG, & Co. …) genommen, auch aus der Fußzeile.
-* Aus dem Text werden Händler, Datum, Betrag, Währung, Dokumentart und Einzelposten vorgeschlagen. Leere Felder werden automatisch befüllt, eigene Eingaben bleiben unverändert; abweichende Vorschläge lassen sich in der Detailansicht übernehmen.
-* **Betrag:** Es gilt, was tatsächlich zu zahlen ist (nach Anzahlung, Gutscheinkarte und Trinkgeld). Bei Skonto bleibt der volle Betrag stehen, außer er wurde schon gekürzt mit Karte bezahlt.
-* **Fremdwährungen** (CHF, CZK, HUF, USD, GBP und andere) werden an der Summenzeile erkannt und nicht umgerechnet. Sie fehlen deshalb in den Euro-Summen. In der Detailansicht lassen sich Betrag und Währung ändern, z. B. auf den abgebuchten Euro-Betrag.
-* **Gutschriften und Rückgaben** zählen negativ, wenn es sicher ist: Der Beleg heißt selbst „Gutschrift“, „Stornorechnung“ usw., oder das Minus steht direkt an der Summe und die Artikel, die Auszahlung oder ein „Storno“ bestätigen es. Im Zweifel bleibt der Betrag positiv, z. B. bei „Ihr Guthaben“ auf einer Jahresabrechnung oder meist auch beim Bildschirmfoto eines Umsatzes aus der Bank-App. Die ±-Taste neben dem Betrag dreht das Vorzeichen um.
-* **Rechnungen aus dem Mailtext:** Händler ist der Absender der Mail. Hat jemand aus der Familie sie weitergeleitet, zählt der Inhalt.
-* **Neuauswertung:** Wird die Erkennung mit einem Update besser, wertet SlipSnap gespeicherte Belege einmal aus dem schon erkannten Text neu aus. Selbst geänderte oder gelöschte Felder und Werte der KI bleiben, wie sie sind; gelöschte Werte füllt nur „Text neu“ wieder.
-* Der erkannte Text ist wie alles andere mit dem Dokumentschlüssel verschlüsselt. Die Suche durchsucht auch diesen Text.
-* Private Dokumente können nur erkannt werden, solange der Besitzer angemeldet ist (der Schlüssel liegt nur dann im Arbeitsspeicher).
+* After the upload, RapidOCR (PaddleOCR models via ONNX Runtime, included in the image, runs offline) recognizes the text in the background. If the merchant, date or amount is still missing after that, Tesseract (German + English) fills the gaps with several readings (with/without shadow correction). The best reading counts, the others fill in what it lacks, and the date is decided by majority. When you save, a photo is stored encrypted right away; rotating, straightening and cropping run in the background afterwards, before text recognition. Cropping never cuts off recognized text (not even text in shadow). If the server is restarted in between, processing continues as soon as someone opens the list, or, for "Nur für mich" (Only me) receipts, as soon as the owner does. PDFs with embedded text are read directly; scanned PDFs are recognized page by page. The recipient of the invoice is never taken as the merchant: lines below "Rechnungsadresse/Lieferadresse" (billing address/delivery address) and names of SlipSnap users are skipped; if the company name appears only in the logo image, the company line with the legal form (GmbH, KG, & Co. …) is used, including from the footer.
+* Merchant, date, amount, currency, document type and line items are suggested from the text. Empty fields are filled in automatically, and your own entries stay unchanged; suggestions that differ can be applied in the detail view.
+* **Amount:** The amount that counts is what you actually have to pay (after deposit, gift card and tip). With an early-payment discount, the full amount is kept, unless the reduced amount was already paid by card.
+* **Foreign currencies** (CHF, CZK, HUF, USD, GBP and others) are recognized from the total line and are not converted. They are therefore missing from the euro totals. You can change the amount and currency in the detail view, e.g. to the euro amount that was charged.
+* **Credit notes and returns** count as negative when it is certain: the receipt itself is titled "Gutschrift" (credit note), "Stornorechnung" (cancellation invoice) etc., or the minus sign is directly next to the total and the items, the payout or a "Storno" (cancellation) confirm it. When in doubt, the amount stays positive, e.g. for "Ihr Guthaben" (your credit balance) on an annual statement, and usually also for a screenshot of a transaction from a banking app. The ± button next to the amount flips the sign.
+* **Invoices from the email text:** The merchant is the sender of the email. If someone in the family forwarded it, the content counts instead.
+* **Re-evaluation:** When an update improves the recognition, SlipSnap re-evaluates stored receipts once, using the text already recognized. Fields you changed or cleared yourself and values from the AI stay as they are; only "Text neu" (Redo text recognition) fills in cleared values again.
+* Like everything else, the recognized text is encrypted with the document key. The search also covers this text.
+* Private documents can only be recognized while the owner is signed in (only then is the key in memory).
 
-### KI-Erkennung (optional)
+### AI recognition (optional)
 
-Zusätzlich zu Tesseract kann SlipSnap das Belegbild an ein KI-Modell (Vision-LLM) eines kostenlosen Anbieters im EU-Raum schicken. Einschalten unter *Einstellungen → Verwaltung → KI-Erkennung* (nur Admins, standardmäßig aus). Es läuft kein zusätzlicher Container und kein lokales Modell.
+In addition to the local text recognition, SlipSnap can send the receipt image to an AI model (vision LLM) from a free provider based in the EU. Turn it on under *Einstellungen → Verwaltung → KI-Erkennung* (Settings → Administration → AI recognition); only administrators can do this, and it is off by default. No additional container and no local model is run for this.
 
-* **Anbieter** (OpenAI-kompatible Chat-Completions-Schnittstelle, Reihenfolge einstellbar, je Anbieter mehrere Modelle als Rückfall):
-  * *OVHcloud AI Endpoints*: ohne Konto und kostenlos, französischer Anbieter, laut OVH kein Training mit den Daten. Eine OVH-Seite nennt den Gratis-Modus „weltweit (nicht EU)“, der Verarbeitungsort ist also nicht eindeutig belegt. Limit 2 Anfragen pro Minute und Modell; bei Limit (HTTP 429) pausiert das Modell kurz und das nächste Modell bzw. der nächste Anbieter kommt dran. Voreingestellt: `Qwen2.5-VL-72B-Instruct`, `qwen3-vl-30b-a3b`. Die Modell-IDs sind änderbar, weil sich der Katalog ändert.
-  * *Mistral AI* (Frankreich): API-Schlüssel nötig (gratis „Experiment“-Plan oder bezahlt). Das Modell wählst du aus der Liste, die Mistral für deinen Schlüssel liefert (Modelle mit Bildverständnis zuerst). Antwortet Mistral mit 402 (kein Guthaben bzw. Plan erlaubt es nicht), wird der Anbieter übersprungen und der Fehler in den Einstellungen angezeigt. Das Restguthaben gibt Mistral über die API nicht heraus (nur im Mistral Admin Panel unter Billing → Credits). SlipSnap zeigt stattdessen unter „Verbrauch“ die eigenen Anfragen und Tokens pro Monat und Modell. OCR-Modelle wie `mistral-ocr-latest` spricht SlipSnap über Mistrals eigenen OCR-Endpunkt (`/v1/ocr`) an: Text kommt als Markdown, die Felder über ein JSON-Schema (mehrere Seiten werden als PDF gesendet).
-  * *Eigener Anbieter*: beliebige Adresse mit `/chat/completions`, Schlüssel optional.
-* **Ablauf:** Im OCR-Auftrag laufen zuerst Tesseract, die Felderkennung und der RKSV-QR-Code wie bisher. Danach wird das Bild (auf 1600 px verkleinert, JPEG) gesendet; das Modell liefert Händler, Datum, Betrag, Währung, Art, Einzelposten und den vollständigen Text als JSON. Die Werte werden geprüft (Datum 1990 bis morgen, Art aus der Liste; ein negatives Vorzeichen nur, wenn der Text des Belegs es bestätigt). Rabatte bleiben als negative Einzelposten erhalten. Gültige KI-Werte haben Vorrang vor der lokalen Erkennung, der QR-Code der Registrierkasse bleibt für Datum und Betrag maßgeblich. Der KI-Text wird nach der Zeile `[KI-Erkennung]` an den erkannten Text angehängt, damit die Suche davon profitiert. In der Detailansicht steht dann „KI: Anbieter · Modell“.
-* **Was gesendet wird:** jedes Format: Fotos direkt, PDFs (gescannt oder mit Textebene) als gerenderte Seiten, bis 4 Seiten. Das gilt beim Erfassen und bei jedem „Text neu“. „Nur für mich“-Belege werden nur gesendet, wenn „Auch „Nur für mich“-Belege senden“ eingeschaltet ist (standardmäßig aus).
-* **Datenschutz:** Das Belegbild verlässt den Server und geht an den gewählten Anbieter; dessen Datenschutzbedingungen gelten. Schlüssel liegen verschlüsselt in der Datenbank und werden nie an den Browser zurückgegeben. Bilder, Antworten und Schlüssel werden nicht protokolliert. Gespeichert wird nur, welcher Anbieter und welches Modell erkannt hat.
-* **Fehler:** Antwortet kein Anbieter (Limit, Zeitüberschreitung nach 60 s, Fehler), bleibt es beim Ergebnis der lokalen Erkennung. „Verbindung testen“ schickt ein kleines Testbild („TESTBON 12,34 EUR“) an jedes Modell und zeigt Ergebnis und Antwortzeit.
+* **Providers** (OpenAI-compatible chat completions interface, configurable order, several models per provider as fallback):
+  * *OVHcloud AI Endpoints*: no account needed and free of charge, French provider; according to OVH, the data is not used for training. One OVH page describes the free mode as "worldwide (not EU)", so the place of processing is not clearly documented. Limit of 2 requests per minute per model; when the limit is reached (HTTP 429), the model is paused briefly and the next model or the next provider takes over. Preconfigured: `Qwen2.5-VL-72B-Instruct`, `qwen3-vl-30b-a3b`. The model IDs can be changed because the catalog changes.
+  * *Mistral AI* (France): API key required (free "Experiment" plan or paid). You choose the model from the list that Mistral returns for your key (models with image understanding first). If Mistral answers with 402 (no credit, or the plan does not allow it), that model is skipped and the error is shown in the settings. Mistral does not reveal the remaining credit via the API (only in the Mistral Admin Panel under Billing → Credits). Instead, SlipSnap shows its own requests and tokens per month and model under "Verbrauch" (Usage). SlipSnap calls OCR models such as `mistral-ocr-latest` through Mistral's own OCR endpoint (`/v1/ocr`): the text comes as Markdown, the fields via a JSON schema (multiple pages are sent as a PDF).
+  * *Eigener Anbieter* (custom provider): any address with `/chat/completions`, key optional.
+* **Process:** The OCR job first runs the local text and field recognition, as usual. Then the image (reduced to 1600 px, JPEG) is sent; the model returns merchant, date, amount, currency, document type, line items and the full text as JSON. The values are checked (date from 1990 to tomorrow, document type from the list; a negative sign only if the text of the receipt confirms it). Discounts are kept as negative line items. Valid AI values take precedence over the local recognition; the RKSV (Austrian cash register regulation) QR code, which is scanned last, remains authoritative for date and amount. The AI text is appended to the recognized text after the line `[KI-Erkennung]`, so that the search benefits from it. The detail view then shows "KI: Anbieter · Modell" (AI: provider · model).
+* **What is sent:** every format: photos directly, PDFs (scanned or with a text layer) as rendered pages, up to 4 pages. This applies when you capture a receipt and on every "Text neu". "Only me" receipts are only sent if "Auch „Nur für mich“-Belege senden" (Also send "only me" receipts) is turned on (off by default).
+* **Privacy:** The receipt image leaves the server and goes to the chosen provider, whose privacy terms apply. API keys are stored encrypted in the database and are never returned to the browser. Images, responses and API keys are not logged. Besides the recognized values and text, which are encrypted with the receipt, SlipSnap stores the provider, the model, the fields taken from the AI and the time, plus the number of requests and tokens per month and model.
+* **Errors:** If no provider answers (limit, timeout after 60 s, error), the result of the local recognition stands. "Verbindung testen" (Test connection) sends a small test image ("TESTBON 12,34 EUR") to every model of the providers that are turned on and shows the result and response time.
 
 ## Updates
 
-* Jeder Push auf `main` wird getestet und als `ghcr.io/rensda/slipsnap:latest` veröffentlicht (zusätzlich `sha-…`). Ein Git-Tag `v1.2.3` erzeugt die Tags `1.2.3` und `1.2`.
-* Auf Unraid unter *Docker* „Check for Updates“ → „Update“. Eine offene App lädt die neue Version nach der nächsten Anmeldung von selbst, sobald kein Beleg mehr offen ist.
-* Datenbank-Änderungen laufen beim Start automatisch. Vorher wird eine Kopie unter `/data/backups/pre-migration-…` angelegt.
-* Wer eine bestimmte Version festhalten will, trägt im Template statt `latest` z. B. `1.2` ein.
+* Every push to `main` is tested and published as `ghcr.io/rensda/slipsnap:latest` (plus `sha-…`). A Git tag `v1.2.3` creates the tags `1.2.3` and `1.2`.
+* On Unraid, under *Docker*: "Check for Updates" → "Update". An open app loads the new version by itself after the next sign-in, once no receipt is left unsaved.
+* Database changes run automatically at startup. Before that, a copy is created under `/data/backups/pre-migration-…`.
+* If you want to pin a specific version, enter e.g. `1.2` instead of `latest` in the template.
 
-## Entwicklung
+## Development
 
 ```sh
 python -m venv .venv && . .venv/bin/activate
@@ -179,7 +181,7 @@ pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-Lokal starten (selbstsigniertes Zertifikat, Passkeys funktionieren mit `localhost`):
+Start locally (self-signed certificate, passkeys work with `localhost`):
 
 ```sh
 SLIPSNAP_DATA_DIR=./data SLIPSNAP_MASTER_KEY_FILE=./keys/master.key \
@@ -187,20 +189,20 @@ SLIPSNAP_TLS_CERT=./certs/fullchain.pem SLIPSNAP_TLS_KEY=./certs/privkey.pem \
 SLIPSNAP_RP_ID=localhost SLIPSNAP_ORIGIN=https://localhost:8443 python -m app.server
 ```
 
-Neue Datenbank-Änderungen kommen als `app/migrations/000N_name.sql` dazu.
+New database changes are added as `app/migrations/000N_name.sql`.
 
-### Konfiguration
+### Configuration
 
-| Variable | Standard | Bedeutung |
+| Variable | Default | Meaning |
 |---|---|---|
-| `SLIPSNAP_RP_ID` | `localhost` | Hostname für Passkeys |
-| `SLIPSNAP_ORIGIN` | `https://localhost:8443` | Adresse genau wie im Browser |
-| `SLIPSNAP_DATA_DIR` | `/data` | Datenbank und Dateien |
-| `SLIPSNAP_MASTER_KEY_FILE` | `/keys/master.key` | Master-Schlüssel (wird beim ersten Start erzeugt) |
-| `SLIPSNAP_TLS` | `on` | `off`, wenn ein Reverse Proxy HTTPS macht |
-| `SLIPSNAP_TLS_CERT` / `SLIPSNAP_TLS_KEY` | `/certs/fullchain.pem` / `/certs/privkey.pem` | Zertifikat |
-| `SLIPSNAP_PORT` | `8443` | Port im Container |
-| `SLIPSNAP_MAX_UPLOAD_MB` | `25` | Maximale Dateigröße |
-| `SLIPSNAP_SESSION_DAYS` | `30` | Dauer einer Anmeldung |
+| `SLIPSNAP_RP_ID` | `localhost` | Hostname for passkeys |
+| `SLIPSNAP_ORIGIN` | `https://localhost:8443` | Address exactly as in the browser |
+| `SLIPSNAP_DATA_DIR` | `/data` | Database and files |
+| `SLIPSNAP_MASTER_KEY_FILE` | `/keys/master.key` | Master key (generated on first start) |
+| `SLIPSNAP_TLS` | `on` | `off` if a reverse proxy handles HTTPS |
+| `SLIPSNAP_TLS_CERT` / `SLIPSNAP_TLS_KEY` | `/certs/fullchain.pem` / `/certs/privkey.pem` | Certificate |
+| `SLIPSNAP_PORT` | `8443` | Port in the container |
+| `SLIPSNAP_MAX_UPLOAD_MB` | `25` | Maximum file size |
+| `SLIPSNAP_SESSION_DAYS` | `30` | How long a sign-in lasts |
 
-Hinweis: Sitzungen liegen nur im Arbeitsspeicher. Nach einem Container-Update meldet man sich einmal neu mit dem Passkey an.
+Note: Sessions are kept in memory only. After a container update, you sign in again once with your passkey.
