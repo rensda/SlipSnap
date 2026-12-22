@@ -1,9 +1,12 @@
 """Gemeinsame Abhängigkeiten der API-Routen."""
 from __future__ import annotations
 
+import os
+import shutil
 from dataclasses import dataclass
 
 from fastapi import Depends, HTTPException, Request, Response
+from fastapi.responses import FileResponse
 
 from .context import AppContext
 from .sessions import COOKIE, Session
@@ -57,3 +60,27 @@ def admin_user(user: CurrentUser = Depends(current_user)) -> CurrentUser:
     if not user.is_admin:
         raise HTTPException(403, "Nur für Administratoren")
     return user
+
+
+def delete_temp(path) -> None:
+    """Temporäre Datei oder temporären Ordner löschen."""
+    if os.path.isdir(path):
+        shutil.rmtree(path, ignore_errors=True)
+    elif os.path.exists(path):
+        os.unlink(path)
+
+
+class TempFileResponse(FileResponse):
+    """Datei ausliefern und danach ``temp`` (die Datei oder ihren Ordner) immer löschen.
+
+    Ein BackgroundTask reicht nicht: Bei ungültigem Range-Header antwortet FileResponse, ohne ihn auszuführen."""
+
+    def __init__(self, path, temp, **kwargs):
+        super().__init__(path, **kwargs)
+        self.temp = temp
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            delete_temp(self.temp)

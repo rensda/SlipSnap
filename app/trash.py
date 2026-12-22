@@ -40,15 +40,18 @@ class TrashJanitor:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
-    def start(self) -> None:
+    def start(self, delay: float = 0) -> None:
+        """delay: Sekunden bis zum ersten Löschen."""
         if not self._thread:
-            self._thread = threading.Thread(target=self._loop, name="trash", daemon=True)
+            self._thread = threading.Thread(target=self._loop, args=(delay,), name="trash", daemon=True)
             self._thread.start()
 
     def stop(self) -> None:
         self._stop.set()
 
-    def _loop(self) -> None:
+    def _loop(self, delay: float) -> None:
+        if self._stop.wait(delay):
+            return
         while True:
             try:
                 purge(self.ctx)

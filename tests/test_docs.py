@@ -339,3 +339,92 @@ def test_export_zip_removes_temp_file_on_error(admin, monkeypatch):
     with pytest.raises(FileNotFoundError):
         admin.client.get("/api/docs/export.zip")
     assert not list(tmpdir.glob("slipsnap-export-*"))
+
+
+@pytest.mark.parametrize("range_,status", [(None, 200), ("bytes=0-10", 206), ("bytes=99999999999-", 416), ("bytes=x", 400)])
+def test_export_zip_removes_temp_file_for_any_range(admin, monkeypatch, tmp_path, range_, status):
+    """Auch bei ungültiger oder unerfüllbarer Range-Angabe bleibt keine entschlüsselte ZIP liegen."""
+    import tempfile
+    tmp = tmp_path / "tmp"
+    tmp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp))
+    r = admin.client.get("/api/docs/export.zip", headers={"Range": range_} if range_ else {})
+    assert r.status_code == status
+    assert not list(tmp.glob("slipsnap-export-*"))
+
+
+def store_raw(app, meta: dict, name: str = "bon.png") -> str:
+    """Speichert ein „für alle“-Dokument mit genau diesen Angaben, wie es eine ältere Version hinterlassen hat."""
+    from app.routes_docs import store_document
+
+    ctx = app.state.ctx
+    doc_id, _ = store_document(ctx, 1, "shared", ctx.family_key, [((b"\x89PNG", "image/png", None), name, name)], meta)
+    ctx.ocr.wait(30)
+    return doc_id
+
+
+def assert_everything_loads(family, doc_id: str) -> dict:
+    """Liste, Übersicht, Detail und Papierkorb antworten für alle; gibt die Angaben des Dokuments zurück."""
+    admin, anna = family
+    for person in family:
+        for url in ("/api/docs", "/api/docs/overview", "/api/docs/trends", f"/api/docs/{doc_id}"):
+            assert person.client.get(url).status_code == 200, url
+    meta = anna.client.get(f"/api/docs/{doc_id}").json()["meta"]
+    assert admin.client.delete(f"/api/docs/{doc_id}").status_code == 200
+    assert [d["id"] for d in admin.client.get("/api/docs/trash").json()["docs"]] == [doc_id]
+    assert admin.client.post(f"/api/docs/{doc_id}/restore").status_code == 200
+    return meta
+
+
+def test_infinite_quantity_does_not_break_the_list(app, family, monkeypatch):
+    from app import ocr
+
+    doc_id = store_raw(app, {"items": [{"name": "Milch", "qty": float("inf"), "price": "5.00"}]})
+    assert assert_everything_loads(family, doc_id)["items"] == [{"name": "Milch", "qty": 1, "price": "5.00"}]
+    monkeypatch.setattr(ocr, "recognize", lambda pages: f"BILLA\nBrot 2,00\nMilch\n{'9' * 400} x 1,00 5,00\nSUMME 7,00")
+    doc_id = store_raw(app, {}, "neu.png")
+    meta = family[0].client.get(f"/api/docs/{doc_id}").json()["meta"]
+    assert meta["amount"] == "7.00" and meta["items"][0]["name"] == "Brot"
+    assert family[1].client.get("/api/docs").status_code == 200
+
+
+def test_lone_surrogates_do_not_break_the_list(app, family):
+    import hashlib
+
+    from app import audit
+    from app.routes_docs import find_same_file
+
+    admin, anna = family
+    # aus einer älteren Version
+    doc_id = store_raw(app, {"notes": "Rechnung \ud800", "tags": ["\ud800"], "extracted": {"merchant": "\udfff"}}, "r\ud800.png")
+    meta = assert_everything_loads(family, doc_id)
+    assert (meta["notes"], meta["tags"], meta["original_names"]) == ("Rechnung ?", ["?"], ["r?.png"])
+    # der Titel erscheint auch im Protokoll und beim nochmaligen Hochladen derselben Datei
+    ctx = app.state.ctx
+    titled = store_raw(app, {"title": "Titel \ud800"}, hashlib.sha256(b"x").hexdigest())
+    with ctx.db.transaction() as conn:
+        audit.log(conn, None, "update", titled, "shared", 1)
+    assert admin.client.get("/api/audit").json()["entries"][0]["doc"]["title"] == "Titel ?"
+    assert find_same_file(ctx, [(b"x", "image/png", "x.png")])["title"] == "Titel ?"
+    # neu über die API
+    r = anna.client.patch(f"/api/docs/{doc_id}", content=b'{"tags": ["Strom \\ud800", "\\ud83d\\ude00"]}',
+                          headers={"Content-Type": "application/json"})
+    assert r.status_code == 200 and r.json()["meta"]["tags"] == ["Strom ?", "😀"]
+    assert_everything_loads(family, doc_id)
+
+
+@pytest.mark.parametrize("value", ["12345678901234.00", "NaN", "-Infinity"])
+def test_stored_impossible_amount_counts_as_empty(app, family, value):
+    """Ältere Versionen übernahmen Beträge ungeprüft, danach ließ sich das Dokument nicht mehr bearbeiten."""
+    admin, anna = family
+    amount = {"amount": value, "currency": "EUR"}
+    doc_id = store_raw(app, {"title": "Beleg", **amount, "extracted": dict(amount)})
+    listed = anna.client.get("/api/docs").json()
+    assert listed["summary"]["total"] == "0.00"
+    assert listed["documents"][0]["meta"]["amount"] is None
+    assert listed["documents"][0]["meta"]["extracted"]["amount"] is None  # auch kein Vorschlag
+    r = anna.client.patch(f"/api/docs/{doc_id}", json={"notes": "geprüft"})
+    assert r.status_code == 200, r.text
+    assert (r.json()["meta"]["title"], r.json()["meta"]["amount"]) == ("Beleg", None)
+    r = anna.client.patch(f"/api/docs/{doc_id}", json={"amount": "12,50"})
+    assert r.json()["meta"]["amount"] == "12.50"

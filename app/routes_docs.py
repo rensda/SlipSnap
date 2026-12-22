@@ -16,19 +16,17 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import FormData, UploadFile as StarletteUploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
-from . import crypto, export, extract, ocr, rksv
-from . import audit, pdfsafe, smart_search, virusscan
+from . import crypto, docmeta, export, extract, ocr, rksv
+from . import audit, pdfsafe, smart_search, textsafe, virusscan
 from . import trash as trash_mod
 from . import routes_doc_types as dt
 from .context import AppContext
-from .deps import CurrentUser, ctx, current_user
+from .deps import CurrentUser, TempFileResponse, ctx, current_user
 from .storage import UnsupportedFile, normalize_upload, open_image
 
 router = APIRouter(prefix="/api/docs")
@@ -91,7 +89,7 @@ def _app_origin(value: str, pages: list) -> str:
 
 def _serialize(conn, row, dek: bytes, user: CurrentUser, with_text: bool = False, cats: dict | None = None,
                types: dict | None = None) -> dict:
-    meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(row["id"], "meta")))
+    meta = docmeta.load(row["meta"], dek, row["id"])
     meta.pop("doc_type_auto", None)
     if meta.get("items"):  # ältere Erkennung hielt „alter Preis: …“ für einen Artikel
         meta["items"] = extract.clean_items(meta["items"])
@@ -287,7 +285,7 @@ def find_same_file(c: AppContext, raw: list[tuple[bytes, str, str]], user_id: in
                 if wrap is None:
                     continue
                 dek = crypto.decrypt(wrap, row["wrapped_key"], _aad(row["id"], "key"))
-                meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(row["id"], "meta")))
+                meta = docmeta.load(row["meta"], dek, row["id"])
             except crypto.DecryptionError:
                 continue
             if wanted & set(meta.get("hashes") or []):
@@ -418,8 +416,7 @@ def export_zip(f: Filters = Depends(), c: AppContext = Depends(ctx), user: Curre
         raise
     tmp.close()
     label = "-".join(str(x) for x in (f.year, f"{f.month:02d}" if f.month else None) if x) or "alle"
-    return FileResponse(tmp.name, media_type="application/zip", filename=f"SlipSnap-{label}.zip",
-                        background=BackgroundTask(os.unlink, tmp.name))
+    return TempFileResponse(tmp.name, tmp.name, media_type="application/zip", filename=f"SlipSnap-{label}.zip")
 
 
 @router.get("/overview")
@@ -769,7 +766,7 @@ def store_document(c: AppContext, owner_id: int, visibility: str, wrap_key: byte
         meta["category_auto"] = True  # Kategorie wird nach der Texterkennung vorgeschlagen
     if auto_type:
         meta["doc_type_auto"] = True  # Art wird nach der Texterkennung vorgeschlagen
-    meta["original_names"] = [name[:200] for _, name, _ in pages]
+    meta["original_names"] = [textsafe.clean(name[:200]) for _, name, _ in pages]
     meta["hashes"] = [h for _, _, h in pages]
     doc_id = secrets.token_hex(16)
     dek = crypto.random_key()
@@ -801,6 +798,7 @@ def store_document(c: AppContext, owner_id: int, visibility: str, wrap_key: byte
 MAX_AMOUNT_DIGITS = 9  # Beträge ab 1.000.000.000 sind Tippfehler oder Angriffe
 
 def _clean_meta(m: dict) -> dict:
+    m = textsafe.clean_all(m)
     out = {
         "title": (m.get("title") or "").strip()[:200],
         # ohne eigenes Händler-Feld (ältere Dokumente) gilt wie bisher der Titel als Händler
@@ -853,6 +851,11 @@ def get_doc(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = Depen
     return doc
 
 
+def _page_cache(row) -> str:
+    """„Nur für mich“-Seiten nie im Browser ablegen: aus dessen Cache kämen sie auch nach dem Abmelden noch."""
+    return "no-store" if row["visibility"] == "private" else "private, max-age=3600"
+
+
 @router.get("/{doc_id}/pages/{page_no}")
 def get_page(doc_id: str, page_no: int, thumb: bool = False, c: AppContext = Depends(ctx),
              user: CurrentUser = Depends(current_user)):
@@ -868,7 +871,7 @@ def get_page(doc_id: str, page_no: int, thumb: bool = False, c: AppContext = Dep
         raise HTTPException(404, "Nicht gefunden")
     data = c.files.read_page(doc_id, page_no, dek, thumb=thumb, gen=row["file_gen"])
     return Response(data, media_type="image/jpeg" if thumb else page["mime"],
-                    headers={"Cache-Control": "private, max-age=3600"})
+                    headers={"Cache-Control": _page_cache(row)})
 
 
 @router.get("/{doc_id}/pages/{page_no}/render")
@@ -890,7 +893,7 @@ def render_page(doc_id: str, page_no: int, p: int = Query(1, ge=1, le=500), c: A
     if img is None:
         raise HTTPException(500, "Seite konnte nicht dargestellt werden")
     return Response(img, media_type="image/jpeg",
-                    headers={"Cache-Control": "private, max-age=3600", "X-Page-Count": str(count)})
+                    headers={"Cache-Control": _page_cache(row), "X-Page-Count": str(count)})
 
 
 @router.get("/{doc_id}/export.pdf")
@@ -940,7 +943,7 @@ def set_category(body: BulkCategory, c: AppContext = Depends(ctx), user: Current
         changed = 0
         for doc_id in dict.fromkeys(body.ids):
             row, dek = _load(c, user, conn, doc_id)
-            meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(doc_id, "meta")))
+            meta = docmeta.load(row["meta"], dek, doc_id)
             had_auto = meta.pop("category_auto", None) is not None
             if meta.get("category_id") == body.category_id and not had_auto:
                 continue
@@ -970,7 +973,7 @@ def set_counted(body: BulkCounted, c: AppContext = Depends(ctx), user: CurrentUs
         changed = 0
         for doc_id in dict.fromkeys(body.ids):
             row, dek = _load(c, user, conn, doc_id)
-            meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(doc_id, "meta")))
+            meta = docmeta.load(row["meta"], dek, doc_id)
             if bool(meta.get("uncounted")) == body.uncounted:
                 continue
             before = dict(meta)
@@ -986,12 +989,13 @@ def set_counted(body: BulkCounted, c: AppContext = Depends(ctx), user: CurrentUs
 
 
 @router.patch("/{doc_id}")
-def update_doc(doc_id: str, body: UpdateDoc, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
+def update_doc(doc_id: str, body: UpdateDoc, response: Response, c: AppContext = Depends(ctx),
+               user: CurrentUser = Depends(current_user)):
     rekeyed: tuple[int, int, list[int]] | None = None  # (alte Generation, neue Generation, Seiten)
     try:
         with c.db.transaction() as conn:
             row, dek = _load(c, user, conn, doc_id)
-            meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(doc_id, "meta")))
+            meta = docmeta.load(row["meta"], dek, row["id"])
             changes = body.model_dump(exclude_unset=True)
             visibility = changes.pop("visibility", None)
             origin = changes.pop("origin", None) or row["origin"]
@@ -1042,6 +1046,7 @@ def update_doc(doc_id: str, body: UpdateDoc, c: AppContext = Depends(ctx), user:
             c.files.delete_generation(doc_id, rekeyed[1], rekeyed[2])
         raise
     if rekeyed:
+        response.headers["Clear-Site-Data"] = '"cache"'  # als „für alle“ geöffnete Seiten nicht im Browser lassen
         # Erst nach dem Commit: die mit dem alten Schlüssel verschlüsselten Dateien löschen
         c.files.delete_generation(doc_id, rekeyed[0], rekeyed[2])
         if row["ocr_status"] == "pending":
@@ -1110,7 +1115,7 @@ def _add_rksv(c: AppContext, user: CurrentUser, doc_id: str, data: bytes) -> dic
                                  "bitte näher und scharf fotografieren")
     with c.db.transaction() as conn:
         row, dek = _load(c, user, conn, doc_id)
-        meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(doc_id, "meta")))
+        meta = docmeta.load(row["meta"], dek, doc_id)
         before = dict(meta)
         found = dict(meta.get("extracted") or {})
 

@@ -90,6 +90,53 @@ def test_folder_target_roundtrip_schedule_and_retention(app, admin, tmp_path):
     assert r.status_code == 200, r.text
 
 
+@pytest.mark.parametrize("link", ["part", "final", "tmp"])
+def test_folder_target_does_not_write_through_links(app, tmp_path, link):
+    """Ein auf der Freigabe vorbereiteter Link darf nie auf Datenbank oder Schlüssel des Servers umleiten."""
+    dest, victim = tmp_path / "nfs", tmp_path / "master.key"
+    dest.mkdir()
+    victim.write_bytes(b"original")
+    prov = targets.FolderTarget(app.state.ctx.settings_store)
+    prov.save(path=str(dest))
+    src = tmp_path / "SlipSnap-Backup-2026-12-16_030000.slipsnap"
+    src.write_bytes(b"backup")
+    if link == "tmp":  # Testdatei: selbst ein erratener Name wird nicht überschrieben
+        name = "SlipSnap-Backup-test-00000000.tmp"
+        (dest / name).symlink_to(victim)
+        with pytest.raises(OSError):
+            prov._put_bytes(name, b"x")
+    else:
+        (dest / (src.name + (".part" if link == "part" else ""))).symlink_to(victim)
+        prov.upload(src)
+        assert (dest / src.name).read_bytes() == b"backup" and not (dest / src.name).is_symlink()
+    assert victim.read_bytes() == b"original"
+
+
+def test_folder_target_cleans_up_own_part_files(app, tmp_path, monkeypatch):
+    dest = tmp_path / "nfs"
+    dest.mkdir()
+    prov = targets.FolderTarget(app.state.ctx.settings_store)
+    prov.save(path=str(dest))
+    src = tmp_path / "SlipSnap-Backup-2026-12-16_030000.slipsnap"
+    src.write_bytes(b"backup")
+    # Fehler beim Schreiben: nichts bleibt liegen
+    monkeypatch.setattr(targets.os, "replace", lambda *a: (_ for _ in ()).throw(OSError("voll")))
+    with pytest.raises(CloudError):
+        prov.upload(src)
+    assert list(dest.iterdir()) == []
+    monkeypatch.undo()
+    # Alte Reste abgebrochener Läufe (Container beendet) verschwinden, laufende Übertragungen und Fremdes nicht
+    running = "SlipSnap-Backup-2026-12-17_030000.slipsnap.0a1b2c3d.part"
+    old = ("SlipSnap-Backup-2026-12-15_030000.slipsnap.0a1b2c3d.part", "SlipSnap-Backup-2026-12-14_030000.slipsnap.part",
+           "film.part")
+    for name in (running, *old):
+        (dest / name).write_bytes(b"halb")
+    for name in old:
+        os.utime(dest / name, (0, 0))
+    prov.upload(src)
+    assert {p.name for p in dest.iterdir()} == {src.name, running, "film.part"}
+
+
 def test_settings_keep_password_and_hide_it(app, admin, monkeypatch):
     cl = admin.client
     r = cl.post("/api/backup/targets/smb/settings",

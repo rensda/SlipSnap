@@ -22,6 +22,7 @@ STOP = {"im", "am", "vom", "beim", "bei", "in", "von", "seit", "ab", "bis", "und
 N = r"(\d{1,6}(?:[.,]\d{1,2})?)"
 CUR = r"(?:\s*(?:€|eur\b|euro\b))"
 YEAR = r"((?:19|20)\d{2})"
+MAX_QUERY = 500  # Zeichen; jeder Treffer wird einzeln herausgeschnitten, das dauert bei sehr langer Eingabe Minuten
 
 
 @dataclass
@@ -75,7 +76,7 @@ def _month_range(y: int, m: int) -> tuple[str, str]:
 
 def parse(q: str, today: date | None = None) -> Query:
     today = today or date.today()
-    s = " " + re.sub(r"\s+", " ", q.lower()).strip() + " "
+    s = " " + re.sub(r"\s+", " ", q[:MAX_QUERY].lower()).strip() + " "
     out = Query()
 
     def take(pattern, fn):

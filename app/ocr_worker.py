@@ -11,7 +11,7 @@ import logging
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 
-from . import ai_vision, crypto, extract, ocr, rksv, storage
+from . import ai_vision, crypto, docmeta, extract, ocr, rksv, storage
 
 log = logging.getLogger("slipsnap.ocr")
 
@@ -101,7 +101,7 @@ class OcrWorker:
 
         text = ocr.recognize(contents)
         found = extract.extract(text, self._people())
-        ai = self._ai(doc_id, doc["visibility"], contents)
+        ai = self._ai(doc_id, doc["visibility"], gen, contents)
         if ai:
             # Werte der KI bevorzugen, wo sie gültig sind; ihren Volltext für die Suche anhängen
             found, fields = ai_vision.merge(found, ai)
@@ -139,7 +139,7 @@ class OcrWorker:
         log.info("Seite %s/%s aufrecht gedreht", doc_id, page_no)
         return "image/jpeg", content
 
-    def _ai(self, doc_id: str, visibility: str, contents: list[tuple[str, bytes]]) -> dict | None:
+    def _ai(self, doc_id: str, visibility: str, gen: int, contents: list[tuple[str, bytes]]) -> dict | None:
         """Optionale KI-Erkennung. Fehler dürfen die Texterkennung nie scheitern lassen."""
         try:
             cfg = ai_vision.normalize(self.ctx.settings_store.get(ai_vision.SETTINGS_KEY))
@@ -148,9 +148,19 @@ class OcrWorker:
             images = self._ai_images(contents)
             if not images:
                 return None
+
+            def allowed() -> bool:
+                """Texterkennung und jede Anfrage dauern: Der Beleg kann inzwischen auf „nur für mich“ gestellt
+                (dann mit neuer Dateigeneration) oder gelöscht worden sein."""
+                with self.ctx.db.connect() as conn:
+                    now = conn.execute("SELECT visibility, file_gen, deleted_at FROM documents WHERE id=?",
+                                       (doc_id,)).fetchone()
+                return (now is not None and now["deleted_at"] is None and now["file_gen"] == gen
+                        and (now["visibility"] == "shared" or cfg["include_private"]))
+
             with self.ctx.db.connect() as conn:
                 types = [r["key"] for r in conn.execute("SELECT key FROM doc_types ORDER BY sort")]
-            return ai_vision.recognize(images, cfg, transport=self.ai_transport, doc_types=types)
+            return ai_vision.recognize(images, cfg, transport=self.ai_transport, doc_types=types, allowed=allowed)
         except Exception as exc:  # noqa: BLE001
             log.warning("KI-Erkennung für %s übersprungen (%s)", doc_id, type(exc).__name__)
             return None
@@ -180,7 +190,7 @@ class OcrWorker:
             row = conn.execute("SELECT meta, ocr_text FROM documents WHERE id=?", (doc_id,)).fetchone()
             if row is None:
                 return  # inzwischen gelöscht
-            meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(doc_id, "meta")))
+            meta = docmeta.load(row["meta"], dek, doc_id)
             ocr_text = row["ocr_text"]
             # Kein Code auf den Seiten: ein nachträglich ergänzter QR-Code bleibt maßgeblich
             receipt = receipt or meta.get("rksv")
@@ -248,7 +258,7 @@ class OcrWorker:
                 row = conn.execute("SELECT meta, ocr_text, ocr_status FROM documents WHERE id=?", (doc_id,)).fetchone()
             if row is None or row["ocr_status"] != "done" or not row["ocr_text"]:
                 return
-            meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(doc_id, "meta")))
+            meta = docmeta.load(row["meta"], dek, doc_id)
             if meta.get("extract_version", 1) >= extract.VERSION:
                 return
             text = crypto.decrypt(dek, row["ocr_text"], _aad(doc_id, "text")).decode()
