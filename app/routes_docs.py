@@ -87,10 +87,19 @@ def _app_origin(value: str, pages: list) -> str:
     return "pdf" if pages and pages[0][0][1] == "application/pdf" else "photo"
 
 
+def _stored_meta(row, dek: bytes) -> dict:
+    """Gespeicherte Angaben lesen. Ältere Versionen übernahmen manches ungeprüft: Einzelne Surrogate würden die
+    ganze Liste sperren, ein unmöglicher Betrag jede Bearbeitung; er gilt deshalb als leer."""
+    meta = textsafe.clean_all(json.loads(crypto.decrypt(dek, row["meta"], _aad(row["id"], "meta"))))
+    for m in (meta, meta.get("extracted") or {}):
+        if m.get("amount") and abs(Decimal(m["amount"])) >= extract.MAX_AMOUNT:
+            m["amount"] = m["currency"] = None
+    return meta
+
+
 def _serialize(conn, row, dek: bytes, user: CurrentUser, with_text: bool = False, cats: dict | None = None,
                types: dict | None = None) -> dict:
-    # ein einziges Surrogat (aus Mails oder von älteren Versionen gespeichert) würde sonst die ganze Liste sperren
-    meta = textsafe.clean_all(json.loads(crypto.decrypt(dek, row["meta"], _aad(row["id"], "meta"))))
+    meta = _stored_meta(row, dek)
     meta.pop("doc_type_auto", None)
     if meta.get("items"):  # ältere Erkennung hielt „alter Preis: …“ für einen Artikel
         meta["items"] = extract.clean_items(meta["items"])
@@ -995,7 +1004,7 @@ def update_doc(doc_id: str, body: UpdateDoc, c: AppContext = Depends(ctx), user:
     try:
         with c.db.transaction() as conn:
             row, dek = _load(c, user, conn, doc_id)
-            meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(doc_id, "meta")))
+            meta = _stored_meta(row, dek)
             changes = body.model_dump(exclude_unset=True)
             visibility = changes.pop("visibility", None)
             origin = changes.pop("origin", None) or row["origin"]

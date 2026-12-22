@@ -45,6 +45,12 @@ def test_parse():
     assert rksv.parse(CODE.replace("12,30", "-12,30"))["amount"] == "-10.80"  # Storno
 
 
+def test_impossible_amount_is_no_receipt():
+    assert rksv.parse(CODE)["amount"] == "13.80"
+    for amounts in ("12345678901234,00_0,00_0,00_0,00_0,00", "600000000,00_600000000,00_0,00_0,00_0,00"):
+        assert rksv.parse("_".join(CODE.split("_")[:5]) + f"_{amounts}_x") is None
+
+
 def test_scan_photo_and_pdf():
     assert rksv.scan([("image/jpeg", jpeg(qr_receipt()))])["receipt_no"] == "4711"
     big = qr_receipt(size=(3000, 4000))

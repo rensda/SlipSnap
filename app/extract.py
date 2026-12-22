@@ -49,6 +49,7 @@ DATE_TEXT = re.compile(r"(?<!\d)(\d{1,2})\.?\s+([A-Za-zäÄöÖüÜ]{3,9})\.?\s+
 
 MAX_LINE = 500  # Zeichen
 MAX_TEXT = 200_000
+MAX_AMOUNT = Decimal(10) ** 9  # Beträge ab hier sind falsch gelesen (gleiche Grenze wie beim Eintippen)
 
 
 def bounded(text: str) -> str:
@@ -64,9 +65,10 @@ def bounded(text: str) -> str:
 
 def _to_decimal(whole: str, cents: str) -> Decimal | None:
     try:
-        return Decimal(re.sub(r"[.\s]", "", whole) + "." + cents)
+        amount = Decimal(re.sub(r"[.\s]", "", whole) + "." + cents)
     except InvalidOperation:
         return None
+    return amount if amount < MAX_AMOUNT else None
 
 
 # Wird erhöht, wenn sich die Felderkennung verbessert: gespeicherte Dokumente werden dann aus ihrem

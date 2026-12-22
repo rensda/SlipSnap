@@ -338,3 +338,11 @@ def test_item_quantity_is_always_a_usable_number():
     # schon gespeicherte Belege
     old = [{"name": "Milch", "qty": float(q), "price": "5.00"} for q in ("inf", "nan", "1e9", "2")]
     assert [i["qty"] for i in extract.clean_items(old)] == [1, 1, 1, 2]
+
+
+def test_impossible_amount_is_not_recognized():
+    assert extract.find_amount("Summe 12345678901234,00") is None
+    assert extract.find_amount("Summe 1.000.000.000,00") is None
+    assert extract.find_amount("Summe 999.999.999,99") == extract.Decimal("999999999.99")
+    found = extract.extract("Kassabon Musterfirma GmbH\nSumme 12345678901234,00 EUR")
+    assert found["amount"] is None and found["currency"] is None

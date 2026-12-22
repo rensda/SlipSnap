@@ -399,3 +399,19 @@ def test_lone_surrogates_do_not_break_the_list(app, family):
                           headers={"Content-Type": "application/json"})
     assert r.status_code == 200 and r.json()["meta"]["tags"] == ["Strom ?", "😀"]
     assert_everything_loads(family, doc_id)
+
+
+def test_stored_impossible_amount_counts_as_empty(app, family):
+    """Ältere Versionen übernahmen erkannte Beträge ungeprüft, danach ließ sich das Dokument nicht mehr bearbeiten."""
+    admin, anna = family
+    amount = {"amount": "12345678901234.00", "currency": "EUR"}
+    doc_id = store_raw(app, {"title": "Beleg", **amount, "extracted": dict(amount)})
+    listed = anna.client.get("/api/docs").json()
+    assert listed["summary"]["total"] == "0.00"
+    assert listed["documents"][0]["meta"]["amount"] is None
+    assert listed["documents"][0]["meta"]["extracted"]["amount"] is None  # auch kein Vorschlag
+    r = anna.client.patch(f"/api/docs/{doc_id}", json={"notes": "geprüft"})
+    assert r.status_code == 200, r.text
+    assert (r.json()["meta"]["title"], r.json()["meta"]["amount"]) == ("Beleg", None)
+    r = anna.client.patch(f"/api/docs/{doc_id}", json={"amount": "12,50"})
+    assert r.json()["meta"]["amount"] == "12.50"
