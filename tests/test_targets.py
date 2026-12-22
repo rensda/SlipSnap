@@ -114,7 +114,7 @@ def test_schedule_and_clock_changes():
     assert due(d, datetime(2027, 1, 5, 2, 0), "2035-01-01") and not due(d, datetime(2027, 1, 5, 9, 0), "2035-01-01")
 
 
-def test_folder_target_roundtrip_schedule_and_retention(app, admin, tmp_path):
+def test_folder_target_roundtrip_schedule_and_retention(app, admin, tmp_path, monkeypatch):
     c = app.state.ctx
     cl = admin.client
     _setup(admin)
@@ -143,20 +143,15 @@ def test_folder_target_roundtrip_schedule_and_retention(app, admin, tmp_path):
     assert cl.post("/api/backup/targets/nix/schedule", json=sched).status_code == 404
 
     admin.upload("private", title="Ordnerbeleg")
-    names = []
+    names = [f"SlipSnap-Backup-2026-12-{day}_030100.slipsnap" for day in (16, 23, 30)]
+    made = iter(names)
+    monkeypatch.setattr(backup, "backup_name", lambda now=None: next(made))
     for day in (16, 23, 30):  # drei Mittwoche
         assert c.backup.tick(datetime(2026, 12, day, 3, 1))
         assert not c.backup.tick(datetime(2026, 12, day, 3, 40))  # nur einmal am Tag
-        files = sorted(p.name for p in dest.iterdir())
-        names.append(files)
-        # eindeutige Namen erzwingen (Zeitstempel im Dateinamen in Sekunden)
-        for f in dest.iterdir():
-            if f.name not in sum(names[:-1], []):
-                f.rename(dest / f.name.replace("SlipSnap-Backup-", f"SlipSnap-Backup-{day}-"))
     assert not c.backup.tick(datetime(2026, 12, 17, 3, 1))  # Donnerstag
     files = sorted(p.name for p in dest.iterdir())
-    assert len(files) == 2, files  # Aufbewahrung: 2
-    assert not any(n.endswith(".part") for n in files)
+    assert files == names[1:]  # Aufbewahrung: 2, nichts Halbes bleibt liegen
     data = (dest / files[-1]).read_bytes()
     assert data.startswith(backup_crypto.MAGIC) and b"Ordnerbeleg" not in data
 
