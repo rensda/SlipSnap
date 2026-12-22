@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import email
 import imaplib
+import io
 import logging
 import re
 import ssl
@@ -91,6 +92,68 @@ def attachments(msg: Message) -> list[tuple[bytes, str, str]]:
     return out
 
 
+MIN_PHOTO_SIDE = 480  # kürzere Seite in Pixeln (iPhone-Größe „Mittel“); Logos und Banner sind schmäler
+BULK_HEADERS = ("List-Unsubscribe", "List-Id", "Auto-Submitted")
+# Gestaltete Mail oder Firmensignatur (Outlook, Gmail, Thunderbird): eingebettete Bilder gehören dort zum Layout
+DESIGNED = re.compile(r"<table|class=[\"']?(?:msonormal|gmail_signature|moz-signature)", re.I)
+
+
+def _is_photo(data: bytes) -> bool:
+    """HEIC (kommt nur aus der Kamera) oder ein Bild in Fotogröße; liest nur die Kopfdaten, ohne zu dekodieren."""
+    from PIL import Image
+
+    from .storage import is_heif
+    if len(data) < MIN_IMAGE:
+        return False
+    if is_heif(data):
+        return True
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            return min(im.size) >= MIN_PHOTO_SIDE
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def inline_photos(msg: Message) -> list[tuple[bytes, str, str]]:
+    """Fotos, die die iPhone-Mail-App in den Text einbettet („inline“) statt sie anzuhängen.
+
+    Nur JPEG/HEIC in Fotogröße aus schlichten, persönlichen Mails, keine Newsletter, Shopmails und Signaturen."""
+    if any(msg.get(h) for h in BULK_HEADERS) or (msg.get("Precedence") or "").strip().lower() in ("bulk", "list", "junk") \
+            or any(DESIGNED.search(p) for p in mail_pdf.html_parts(msg)):
+        return []
+    out = []
+    for part in msg.walk():
+        mime = (part.get_content_type() or "").lower()
+        if part.is_multipart() or mime not in ("image/jpeg", "image/heic", "image/heif"):
+            continue
+        data = part.get_payload(decode=True) or b""
+        if _is_photo(data):
+            out.append((data, mime, _text(part.get_filename()) or "foto"))
+    return out
+
+
+_BILL = r"(?:rechnung|honorarnote|vorschreibung|quittung|beleg|invoice|receipt)"
+_ENCLOSED = r"\b(?:anbei|beiliegend|im anhang|angehängt|als pdf|als anhang|attached|attachment)\b"
+ENCLOSED_BILL = re.compile(rf"{_ENCLOSED}.{{0,80}}{_BILL}|{_BILL}.{{0,80}}{_ENCLOSED}", re.I)
+
+
+def attachment_lost(msg: Message) -> bool:
+    """Weitergeleitete Rechnungsmail, bei der das PDF beim Weiterleiten verloren ging?
+
+    Nur wenn die Mail ausschließlich aus Text besteht und eine beigelegte Rechnung ankündigt oder eine Lücke hat:
+    Apple Mail setzt vor und nach jedem Anhang einen HTML-Teil, zwei direkt hintereinander heißen, dass dazwischen
+    etwas fehlt."""
+    parts = [p for p in msg.walk() if not p.is_multipart()]
+    kinds = [(p.get_content_type() or "").lower() for p in parts]
+    if any(k not in ("text/plain", "text/html") for k in kinds) or any(p.get_filename() for p in parts):
+        return False
+    text, subject = mail_pdf.detect_text(msg), _text(msg.get("Subject"))
+    if not mail_pdf.is_forwarded(text, subject):
+        return False
+    gap = any(a == b == "text/html" for a, b in zip(kinds, kinds[1:]))
+    return bool(ENCLOSED_BILL.search(text) or (gap and re.search(_BILL, subject, re.I)))
+
+
 # Beilagen, die mit Rechnungen mitgeschickt werden (AGB, Widerrufsbelehrung, Datenschutz …).
 # Erkannt am Dateinamen oder an der Überschrift auf Seite 1 eines PDFs.
 INVOICE_NAME = re.compile(r"rechnung|invoice|beleg|quittung|receipt|gutschrift|bestell|order|faktura|lieferschein", re.I)
@@ -112,8 +175,6 @@ EXTRA_LABELS = (("agb", "AGB"), ("bedingungen", "AGB"), ("terms", "AGB"), ("cond
 
 def _first_page_text(data: bytes) -> str:
     try:
-        import io
-
         from pypdf import PdfReader
 
         reader = PdfReader(io.BytesIO(data))
@@ -498,6 +559,7 @@ class MailImporter:
         extras: list[str] = []
         if skip_extras and files:
             files, extras = split_extras(files)
+        photos = inline_photos(msg) if not files and not extras and not junk else []
         from_body = False
         if not files and body_pdf:
             # Rechnung im Mailtext: die Mail selbst als PDF übernehmen, wenn sie nach Rechnung aussieht.
@@ -530,6 +592,8 @@ class MailImporter:
                     return
                 files = [(pdf, "application/pdf", mail_pdf.file_name(_text(msg.get("Subject"))))]
                 from_body = True
+        if photos:
+            files += photos  # neben einer Rechnung im Mailtext als weitere Seiten, damit kein Foto verloren geht
         if not files and extras:
             note_skip(msg, f"Nur Beilagen, keine Rechnung: {', '.join(extras)}", folder)
             conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
@@ -552,6 +616,9 @@ class MailImporter:
                 files, same = fresh, None
         if same:
             note_skip(msg, same["message"], folder)
+        elif not files and attachment_lost(msg):
+            note_skip(msg, "Der Anhang fehlt: beim Weiterleiten wurde das PDF nicht mitgeschickt. Bitte die Original-Mail "
+                           "öffnen, bis das PDF angezeigt wird, und nochmals weiterleiten", folder)
         elif not files:
             note_skip(msg, "Kein PDF- oder Bild-Anhang" + (
                 ", Mailtext sieht nicht nach Rechnung aus" if body_pdf and mail_pdf.body(msg) else ""), folder)

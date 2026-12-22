@@ -6,7 +6,7 @@ import pytest
 from PIL import Image
 
 from app import mail_pdf
-from app.mail_import import MailImporter, attachments
+from app.mail_import import MailImporter, attachment_lost, attachments
 
 from conftest import jpeg_bytes
 
@@ -856,6 +856,7 @@ def test_mail_text_analysis_is_linear(content):
         mail_pdf.body(m)
         mail_pdf.looks_like_invoice(mail_pdf.detect_text(m), " ".join(content.split()))
         mail_pdf.forwarded_headers(m)
+        attachment_lost(m)
         assert time.monotonic() - t < 2
 
 
@@ -897,6 +898,121 @@ def test_known_attachment_does_not_block_new_invoice(app, admin):
     r = mail.run()
     assert (r["imported"], r["skipped"]) == (0, 2), r
     assert all(e["reason"].startswith("Diese Datei ist schon gespeichert: ") for e in mail.config()["skipped_log"])
+
+
+def photo(width=1200, height=1600, fmt="JPEG"):
+    buf = io.BytesIO()
+    Image.effect_noise((width, height), 60).convert("RGB").save(buf, fmt)
+    return buf.getvalue()
+
+
+def photo_mail(data, name="image0.jpeg", mime="image/jpeg", subject="Bon", html=None, headers=()):
+    """Aufbau der iPhone-Mail-App: Text, eingebettetes Foto, Text."""
+    from email import encoders
+    from email.mime.base import MIMEBase
+    from email.mime.multipart import MIMEMultipart
+    from email.mime.text import MIMEText
+    m = MIMEMultipart("mixed")
+    m["From"], m["Subject"] = "Anna <anna@example.com>", subject
+    for k, v in headers:
+        m[k] = v
+    m.attach(MIMEText(html, "html") if html else MIMEText("\n\n", "plain"))
+    part = MIMEBase(*mime.split("/"), name=name)
+    part.set_payload(data)
+    encoders.encode_base64(part)
+    part.add_header("Content-Disposition", "inline", filename=name)
+    part.add_header("Content-ID", "<bild1>")
+    m.attach(part)
+    m.attach(MIMEText("\n\nVon meinem iPhone gesendet", "plain"))
+    return m.as_bytes()
+
+
+def heic_photo():
+    from pathlib import Path
+    data = (Path(__file__).parent / "fixtures" / "sample.heic").read_bytes()
+    return data + (40_000).to_bytes(4, "big") + b"free" + b"\0" * 39_992  # auf Fotogröße aufgefüllt
+
+
+def test_photo_from_iphone_mail_is_accepted():
+    """Die iPhone-Mail-App bettet Fotos ein („inline“) statt sie anzuhängen."""
+    import email
+
+    from app.mail_import import inline_photos
+    names = lambda raw: [n for _, _, n in inline_photos(email.message_from_bytes(raw))]
+    assert names(photo_mail(photo())) == ["image0.jpeg"]
+    assert names(photo_mail(photo(480, 640))) == ["image0.jpeg"]
+    assert names(photo_mail(heic_photo(), "IMG_0001.heic", "image/heic")) == ["IMG_0001.heic"]
+    assert names(photo_mail(photo(), html='<html><body dir="auto"><div>Bon<img src="cid:bild1"></div></body></html>')) == ["image0.jpeg"]
+    # Logo, Banner, zu kleines Bild, Newsletter, Shopmail und Firmensignatur
+    assert names(photo_mail(photo(800, 500, "PNG"), "logo.png", "image/png")) == []
+    assert names(photo_mail(photo(1200, 300))) == [] == names(photo_mail(photo(240, 320)))
+    assert names(photo_mail(photo(), headers=[("List-Unsubscribe", "<https://shop.example/x>")])) == []
+    assert names(photo_mail(photo(), headers=[("Precedence", "bulk")])) == []
+    assert names(photo_mail(photo(), html='<table><tr><td><img src="cid:bild1"></td></tr></table>')) == []
+    assert names(photo_mail(photo(), html='<p class="MsoNormal">Termin passt.</p><img src="cid:bild1">')) == []
+
+
+def test_inline_photo_only_without_other_content(app, admin):
+    invoice = photo_mail(photo(1300), html="<p>Rechnung Nr. 4711, Gesamtbetrag 12,00 €</p>", subject="Rechnung")
+    _, mail = mailbox(app, admin, {
+        "INBOX": {b"1": photo_mail(photo()), b"2": invoice}, "Junk": {b"1": photo_mail(photo(1250), subject="Spam-Foto")},
+    }, include_junk=True)
+    r = mail.run()
+    assert (r["imported"], r["skipped"]) == (2, 1), (r, mail.config()["skipped_log"])
+    names = sorted(admin.client.get(f"/api/docs/{d['id']}").json()["meta"]["original_names"]
+                   for d in admin.client.get("/api/docs").json()["documents"])
+    assert names == [["Rechnung.pdf", "image0.jpeg"], ["image0.jpeg"]]  # Rechnung im Mailtext: das Foto kommt dazu
+    assert mail.config()["skipped_log"][0]["subject"] == "Spam-Foto"
+
+
+def iphone_forward(subject, text, between=()):
+    """Weiterleitung aus der iPhone-Mail-App: Kopf und Text, Anhänge, leerer HTML-Teil."""
+    from email.mime.multipart import MIMEMultipart
+    from email.mime.text import MIMEText
+    m = MIMEMultipart("alternative")
+    m["From"], m["Subject"] = "Anna <anna@example.com>", "Fwd: " + subject
+    head = f"Anfang der weitergeleiteten Nachricht:\n\nVon: Shop <a@shop.example>\nBetreff: {subject}\n\n"
+    m.attach(MIMEText(head + text, "plain"))
+    mixed = MIMEMultipart("mixed")
+    mixed.attach(MIMEText((head + text).replace("\n", "<br>"), "html"))
+    for part in between:
+        mixed.attach(part)
+    mixed.attach(MIMEText("<html><body><br></body></html>", "html"))
+    m.attach(mixed)
+    return m.as_bytes()
+
+
+def test_lost_attachment_gets_its_own_reason(app, admin):
+    from email.mime.application import MIMEApplication
+
+    def file(name, subtype):
+        part = MIMEApplication(b"PK" + b"x" * 4000, subtype)
+        part.add_header("Content-Disposition", "attachment", filename=name)
+        return part
+    plain = lambda subject, text: html_mail(subject, f"<div>---------- Forwarded message ---------<br>Von: Shop<br><br>{text}</div>")
+    lost = "Der Anhang fehlt: beim Weiterleiten wurde das PDF nicht mitgeschickt"
+    other = "Kein PDF- oder Bild-Anhang, Mailtext sieht nicht nach Rechnung aus"
+    mails = [
+        (iphone_forward("Ihre Rechnung 4711", "Vielen Dank für Ihren Auftrag."), lost),
+        (iphone_forward("Dezember", "Anbei erhalten Sie Ihre Rechnung."), lost),
+        (plain("Fwd: Dezember", "Ihre Rechnung finden Sie im Anhang."), lost),
+        # Anhang ist da, nur in einem anderen Format
+        (iphone_forward("Ihre Rechnung 1", "Anbei die Rechnung.", [file("Rechnung.zip", "zip")]), other),
+        (iphone_forward("Honorarnote", "Anbei die Honorarnote.", [file("Honorarnote.docx", "msword")]), other),
+        # kein Hinweis auf eine Rechnung
+        (iphone_forward("Ihr Paket", "Ihr Paket kommt morgen."), other),
+        (plain("Fwd: Info", "Die neuen Bestimmungen finden Sie im Anhang unserer Website."), other),
+        (plain("Fwd: Paket", "Ihr Paket kommt morgen."), other),
+        # Rechnung nur im Portal, nicht weitergeleitet
+        (plain("Fwd: Rechnung online", "Ihre Rechnung steht im Kundenportal bereit."), other),
+        (message("Ihre Rechnung", parts=()), other),
+    ]
+    _, mail = mailbox(app, admin, {"INBOX": {str(i).encode(): raw for i, (raw, _) in enumerate(mails, start=1)}})
+    assert mail.run()["skipped"] == len(mails)
+    reasons = {e["uid"]: e["reason"] for e in mail.config()["skipped_log"]}
+    for i, (_, reason) in enumerate(mails, start=1):
+        assert reasons[i].startswith(reason), i
+    assert "nochmals weiterleiten" in reasons[1]
 
 
 def test_long_address_does_not_shrink_the_pdf():

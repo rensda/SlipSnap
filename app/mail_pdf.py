@@ -253,6 +253,10 @@ def plain_text(kind: str, content: str) -> str:
     return re.sub(r"(?<=\d) (?=[.,]\d{2}(?!\d))", "", content[:MAX_TEXT])  # „1.249 ,00 €“ aus getrennten <span>
 
 
+def html_parts(msg: Message) -> list[str]:
+    return _texts(msg)["html"]
+
+
 def detect_text(msg: Message) -> str:
     """Text aller Textteile (HTML und reiner Text) für die Rechnungserkennung."""
     found = _texts(msg)
