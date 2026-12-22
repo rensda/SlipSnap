@@ -22,6 +22,7 @@ class AppContext:
     backup: "object" = None
     mail: "object" = None
     trash: "object" = None
+    started: bool = False  # Hintergrunddienste laufen (in Tests ausgeschaltet)
 
     @classmethod
     def create(cls, settings: Settings) -> "AppContext":
@@ -55,3 +56,14 @@ class AppContext:
 
         ctx.trash = TrashJanitor(ctx)
         return ctx
+
+    def start(self) -> None:
+        """Hintergrunddienste starten: Backup-Zeitplan, E-Mail-Import, Papierkorb."""
+        self.started = True
+        self.backup.start_scheduler()
+        self.mail.start()
+        self.trash.start()
+
+    def stop(self) -> None:
+        for service in (self.backup, self.mail, self.trash):
+            service.stop()

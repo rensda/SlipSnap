@@ -153,6 +153,30 @@ def test_restore_checks_permission_again_before_replacing(app, settings, monkeyp
     assert not (settings.data_dir / ".restore-staging").exists()
 
 
+@pytest.mark.parametrize("scheduler", [True, False])
+def test_restore_restarts_background_services(settings, monkeypatch, scheduler):
+    """Backup-Zeitplan, E-Mail-Import und Papierkorb laufen nach dem Wiederherstellen mit den neuen Daten weiter."""
+    from app.main import create_app
+    monkeypatch.setattr(backup, "extract", lambda f, passphrase, staging: {})
+    monkeypatch.setattr(backup, "apply", lambda *a: None)
+    app = create_app(settings, start_scheduler=scheduler)
+    old = app.state.ctx
+    try:
+        r = new_client(app).post("/api/backup/restore", data={"passphrase": PASS},
+                                 files={"file": ("b.slipsnap", b"x", "application/octet-stream")})
+        assert r.status_code == 200, r.text
+        new = app.state.ctx
+        assert new is not old
+        for name in ("backup", "mail", "trash"):
+            assert getattr(old, name)._stop.is_set(), name
+            thread = getattr(new, name)._thread
+            assert (thread is not None and thread.is_alive()) if scheduler else thread is None, name
+    finally:
+        for ctx in (old, app.state.ctx):
+            for service in (ctx.backup, ctx.mail, ctx.trash):
+                service.stop()
+
+
 class FakeDrive:
     """Minimaler Google-Drive- und Token-Server für httpx.MockTransport."""
 

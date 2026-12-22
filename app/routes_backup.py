@@ -250,11 +250,12 @@ def _restore_from(request: Request, c: AppContext, src_path: Path, passphrase: s
         except HTTPException:
             shutil.rmtree(staging, ignore_errors=True)
             raise
-        c.backup.stop()
+        c.stop()
         backup.apply(c.settings, staging)
         new_ctx = AppContext.create(c.settings)
         request.app.state.ctx = new_ctx
-        new_ctx.backup.start_scheduler()
+        if c.started:
+            new_ctx.start()
         return {"ok": True, "manifest": manifest}
     finally:
         _restore_lock.release()
