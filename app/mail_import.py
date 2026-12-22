@@ -503,7 +503,7 @@ class MailImporter:
             # Rechnung im Mailtext: die Mail selbst als PDF übernehmen, wenn sie nach Rechnung aussieht.
             # Aus Spam/Junk nur mit eingeschaltetem Virenscan (wie PDF-Anhänge), Schlagwort „Spam“.
             found = mail_pdf.body(msg)
-            invoice = bool(found) and mail_pdf.looks_like_invoice(mail_pdf.detect_text(msg))
+            invoice = bool(found) and mail_pdf.looks_like_invoice(mail_pdf.detect_text(msg), _text(msg.get("Subject")))
             if invoice and junk and not self.ctx.virus.on("mail"):
                 note_skip(msg, "Spam-Ordner: wird nur mit eingeschaltetem Virenscan übernommen", folder)
                 conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")

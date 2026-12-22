@@ -548,6 +548,70 @@ def test_invoice_detection_without_currency_sign():
     assert not looks_like_invoice("Ihr Paket kommt am 17.09.2026, Sendungsnummer 123456")
 
 
+
+FOOTER = (" Haben Sie Fragen zu Ihrer Bestellung? Muster Handels GmbH, Auerstrasse 3, 4020 Linz, UID-Nr. ATU99999999, "
+          "USt-IdNr. DE999999999. AGB Datenschutz Impressum Newsletter abbestellen")
+
+
+@pytest.mark.parametrize("subject,text", [
+    ("Rechnung Heckenschnitt", "Heckenschnitt inkl. Entsorgung € 480,-- zahlbar binnen 14 Tagen"),
+    ("Dein Online-Skiticket", "Bestellnummer 55102 Tageskarte € 69 Tageskarte Kind € 29 Gesamt € 98"),
+    ("Auftragsbestätigung 5500123", "Esstisch Eiche 1.249 ,00 €"),
+    ("Your receipt from Example Tool", "Receipt number 2245-9917 Total $24.00"),
+    ("Honorarnote 2026/311", "für die Mundhygiene vom 1.12.2026 erlaube ich mir € 95,-- zu verrechnen."),
+    ("Mitgliedsbeitrag 2027", "Der Beitrag macht 45 Euro aus. Bitte überweisen auf AT12 3456 7890 1234 5678."),
+    ("Betriebskosten Jänner", "Die Vorschreibung lautet: Miete 720,00 Betriebskosten 184,10 Summe 904,10 EUR"),
+    # Zahlungsbestätigungen ohne Rechnungsnummer
+    ("Beleg für Ihre Zahlung an Musterladen", "Sie haben 34,00 € EUR an Musterladen gezahlt."),
+    ("Ihre Zahlung an Musterladen", "Sie haben 112,40 € EUR gesendet. Transaktionscode 1XY98765ZW"),
+    ("Danke! Ihre Buchung in Linz ist bestätigt", "Bestätigungsnummer: 3311.202.119 Preis € 212,40 Ortstaxe 21,00 €"),
+    ("Deine Mitgliedschaft", "Dein Monatsbeitrag von 29,90 € wurde am 01.12.2026 abgebucht."),
+    ("Dezember", "Wir buchen am 05.12. den Teilbetrag von 89,00 EUR für Strom von Ihrem Konto ab."),
+    # Versandmeldung mit Rechnungsnummer: ist die Rechnung
+    ("Ihre Sendung ist unterwegs", "Rechnungsnummer 2026-778812 Roman 14,40 € Gesamtbetrag 14,40 €"),
+])
+def test_direct_mail_with_invoice_is_recognised(subject, text):
+    for footer in ("", FOOTER):
+        assert mail_pdf.looks_like_invoice(mail_pdf.plain_text("text", text + footer), subject)
+
+
+@pytest.mark.parametrize("subject,text", [
+    ("Ab Montag: Winterzauber", "Lust auf Winter? Raclette-Grill statt 39,99 € 29,99 € Alle Preise inkl. MwSt."),
+    ("Nur heute: -20 % auf alles", "Pullover 63,96 € Kostenloser Versand ab 50,00 € Bestellwert. Kauf auf Rechnung."),
+    ("Raus im August", "Lissabon ab 49,99 € Gesamtpreis pro Person ab 89 € inkl. Steuern"),
+    ("Dein Warenkorb wartet", "Kaffeemaschine 129,00 €. Jetzt Bestellung abschließen!"),
+    ("Dein Paket wurde versandt!", "Bestellnr. 302-1234567 Gesamtbetrag: 54,99 € Zustellung morgen"),
+    ("Wie war Ihr Einkauf?", "Sie haben Wanderschuhe um 119,95 € gekauft. Sagen Sie uns Ihre Meinung."),
+    ("Kostenvoranschlag Bad", "Material 1.200,00 € Arbeit 1.800,00 € Summe netto 3.000,00 € zzgl. 20 % MwSt."),
+    ("Ihre Zahlung konnte nicht verarbeitet werden", "Bitte Zahlungsmethode ändern, damit wir 12,99 € abbuchen können."),
+    ("Wir passen unsere Preise an", "ab 15. Jänner kostet dein Abo 14,99 € statt 12,99 €. Eine Rechnung folgt."),
+    ("Helfen Sie mit", "Schon 20 Euro helfen. Bitte überweisen Sie auf IBAN AT12 3456 7890 1234 5678. Ihre Spende zählt."),
+    ("What's new", "In order to help you we rebuilt search. Plans start at €9.99 per month. Total control."),
+    ("Ihre Rechnung ist online", "Bitte melden Sie sich im Kundenportal an."),
+])
+def test_direct_mail_without_invoice_is_refused(subject, text):
+    for footer in ("", FOOTER):
+        assert not mail_pdf.looks_like_invoice(text + footer, subject)
+
+
+@pytest.mark.parametrize("text", [
+    "Ticket Wien Gesamtpreis € 58,90", "Rechnung für Reparatur € 204,-- zahlbar 14 Tage", "Betrag: 14,99 € Visa",
+    "Der Beitrag macht 45 Euro aus", "Dauer 1:32 h Kosten: 3,60 EUR", "Sie haben 15,00 € EUR an Musterladen gezahlt",
+])
+def test_forwarded_receipt_needs_only_amount_and_word(text):
+    assert mail_pdf.looks_like_invoice(text, "Fwd: Wien") and mail_pdf.looks_like_invoice(text, "WG: Wien")
+    assert mail_pdf.looks_like_invoice("Anfang der weitergeleiteten Nachricht: Von: Shop " + text, "Beleg")
+    assert not mail_pdf.looks_like_invoice("Sendungsnummer 123456, Zustellung am 17.09.2026", "Fwd: Ihr Paket")
+
+
+def test_euro_sign_in_mislabelled_charset():
+    """Als ISO-8859-1 bezeichnet, aber Windows-1252 gesendet: das €-Zeichen bleibt erhalten, auch im PDF."""
+    import email
+    raw = ("From: a@shop.example\nSubject: Ihre Bestellung\nContent-Type: text/plain; charset=iso-8859-1\n"
+           "Content-Transfer-Encoding: 8bit\n\nGrüner Tee 59,30 €, Summe 59,30 €").encode("cp1252")
+    assert mail_pdf.body(email.message_from_bytes(raw)) == ("text", "Grüner Tee 59,30 €, Summe 59,30 €")
+
+
 FWD_HEAD_HTML = ('<div>Anfang der weitergeleiteten Nachricht:</div><br><blockquote type="cite">'
                  '<div><span><b>Von: </b></span><span>WerksRaeder24 &lt;<a href="mailto:info@shop.example">'
                  'info@shop.example</a>&gt;</span></div>'
@@ -773,6 +837,13 @@ def test_iphone_forward_single_html_and_wide_table():
     "Begin forwarded message:\nVon: " + "<br" * 30_000,
     "1" + ",000" * 25_000 + ",00",
     "rechnung" + " " * 100_000,
+    "€" + "1" * 100_000,
+    "summe a " * 15_000,
+    "Gesamtbetrag ab " * 8_000,
+    "wir buchen " * 10_000,
+    "Ihre Zahlung an " * 8_000,
+    "AT12 1234 " * 10_000,
+    "anbei Rechnung " * 8_000,
 ])
 def test_mail_text_analysis_is_linear(content):
     """Präparierte Mailtexte dürfen die Auswertung (läuft im Serverprozess) nicht lahmlegen."""
@@ -783,7 +854,7 @@ def test_mail_text_analysis_is_linear(content):
         m.set_content(content, subtype=subtype)
         t = time.monotonic()
         mail_pdf.body(m)
-        mail_pdf.looks_like_invoice(mail_pdf.detect_text(m))
+        mail_pdf.looks_like_invoice(mail_pdf.detect_text(m), " ".join(content.split()))
         mail_pdf.forwarded_headers(m)
         assert time.monotonic() - t < 2
 def test_long_address_does_not_shrink_the_pdf():
