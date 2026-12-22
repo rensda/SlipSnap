@@ -1,6 +1,7 @@
 """Smarte Suche: Händler/Text, Zeitraum und Betrag in einem Suchfeld (lokal, ohne KI).
 
 Beispiele: „Spar Dezember über 50 €“, „BILLA letztes Monat“, „Rechnungen heuer ab 1.000“, „1.12. bis 24.12.“.
+Auch auf Englisch: „Spar december over €50“, „last 3 months“, „from 1 to 5 december“.
 """
 from __future__ import annotations
 
@@ -39,6 +40,32 @@ START, END = r"(?<![\w.,/-])", r"(?![\w/-]|[.,]\d)"
 # Zeitpunkt: gestern, letztes Monat | 5. Dezember 2026, Dez. 25 | 5.12., 5.12.2026 | 12/2026 | 2026
 POINT = (rf"(?:{RELATIVE}|(?:{DAY}(?:\. ?| ))?(?:{WORD})(?!\w)(?:\.? (?:{YEAR}|[2-4]\d))?\.?"
          rf"|{DAY}\.{MONTH}(?:\.? ?{YEAR}|\.\d\d)?\.?|{MONTH} ?[./] ?{YEAR}|{MONTH}/[2-4]\d|{YEAR})")
+# --- Englisch: _english() schreibt es in die deutschen Angaben um ---
+MONTH_NAMES_EN = "January February March April May June July August September October November December".split()
+MONTHS_EN = {"january": "jan", "february": "feb", "march": "mär", "mar": "mär", "may": "mai", "june": "jun", "july": "jul",
+             "october": "okt", "oct": "okt", "december": "dez", "dec": "dez",  # Kurzformen: der Text wird nicht länger
+             **{w: w for w in "jan feb april apr jun jul august aug september sept sep november nov".split()}}
+STOP_EN = {"the", "a", "an", "my", "our", "all", "everything", "of", "by", "from", "for", "at", "with", "and", "but", "during",
+           "document", "documents", "receipts", "expenses", "purchases"}  # „receipts“ meint wie „Belege“ alle Dokumente
+SINGULAR_EN = {"invoices": "invoice", "contracts": "contract", "certificates": "certificate", "warranties": "warranty"}
+NUMBERS_EN = {w: n for n, w in enumerate("two three four five six seven eight nine ten eleven twelve".split(), 2)}
+UNITS_EN = {"tage": "days", "wochen": "weeks", "monate": "months", "jahre": "years"}
+DAYS_EN = {"heute": "today", "gestern": "yesterday", "vorgestern": "day before yesterday"}
+AMBIGUOUS = {"mar", "march", "may", "oct", "dec"}  # auch Namen: die March, Lloret de Mar, Dr. May, OCT beim Augenarzt
+COMPARE_EN = {w: de for de, words in {
+    "über": "over|above|more than|greater than|bigger than|larger than|higher than|at least|minimum|no less than|not less than",
+    "unter": "under|below|less than|cheaper than|lower than|smaller than|at most|maximum|up to|no more than|not more than",
+    "etwa": "about|around|approximately|approx|roughly", "ab": "from"}.items() for w in words.split("|")}
+COMPARE = "|".join(sorted(COMPARE_EN, key=len, reverse=True))
+WEEKDAYS_EN = "monday|tuesday|wednesday|thursday|friday|saturday|sunday"
+NEW, OFF = r"(?<![\w-])", r"(?![\w'’-])"  # „Pull-Over 50“ und „Today’s“ sind Namen
+ALONE, OPEN = NEW + r"(?<!/)(?<![^\W\d_]\.)", r"(?!/|[.,]\d)"  # „Angern/March 2025“, „INV/2025/December/42“ bleiben, wie sie sind
+ANY_EN, ONLY_EN = ("(?:" + "|".join(words).replace("may", "(?<!karl )may") + ")" for words in (
+    sorted(MONTHS_EN, key=len, reverse=True), [w for w, de in MONTHS_EN.items() if w != de]))
+THOUSANDS = r"\d{1,3}(?:,\d{3})+(?:\.\d\d?)?(?![.,]?\d)(?!\.)"  # 1,000 | 1,234.50
+NUM = rf"(?:{THOUSANDS}|(?:{N[1:]})"
+SUM, PRICE = rf"(?:(?:€|eur) ?)?{NUM}{CUR}?", rf"(?:(?:€|eur) ?{NUM}|{NUM}{CUR})"
+NO_UNIT_EN = r"(?!\w| ?(?:percent|years?|months?|weeks?|days?|hours?|minutes?|items?|pieces?|pcs|[ap]m)\b)" + NO_UNIT
 MAX_QUERY = 300  # Zeichen; jeder Treffer wird einzeln herausgeschnitten, das dauert bei sehr langer Eingabe Minuten
 
 
@@ -124,7 +151,9 @@ def _num(s: str) -> Decimal:
     return Decimal(s.replace(",", "."))
 
 
-def _eur(d: Decimal) -> str:
+def _eur(d: Decimal, en: bool = False) -> str:
+    if en:
+        return f"€{d:,.2f}"
     return f"{d:,.2f} €".translate(str.maketrans(",.", ".,"))
 
 
@@ -134,15 +163,16 @@ def _month(index: int) -> tuple[date, date]:
     return first, date((index + 1) // 12, (index + 1) % 12 + 1, 1) - timedelta(days=1)
 
 
-def _label(span: tuple[date, date], edge: int | None = None) -> str:
+def _label(span: tuple[date, date], edge: int | None = None, en: bool = False) -> str:
     """„05.12.2026“, „Dezember 2026“, „2026“; eine Woche mit beiden Tagen oder nur dem ersten (edge=0) bzw. letzten (1)."""
     first, last = span
     days = (last - first).days
     if days == 6 and edge is None:
-        return f"{_label((first, first))} bis {_label((last, last))}"
+        return f"{_label((first, first), en=en)} {'to' if en else 'bis'} {_label((last, last), en=en)}"
     if days <= 6:
-        return f"{span[edge or 0]:%d.%m.%Y}"
-    return f"{MONTH_NAMES[first.month - 1]} {first.year}" if days < 31 else str(first.year)
+        day = span[edge or 0]
+        return f"{day.day} {MONTH_NAMES_EN[day.month - 1][:3]} {day.year}" if en else f"{day:%d.%m.%Y}"
+    return f"{(MONTH_NAMES_EN if en else MONTH_NAMES)[first.month - 1]} {first.year}" if days < 31 else str(first.year)
 
 
 @dataclass
@@ -188,10 +218,131 @@ def _point(t: str, today: date, year: int | None = None) -> Point | None:
     return Point("range" if day else "month", options, bool(year)) if options else None
 
 
-def parse(q: str, today: date | None = None) -> Query:
+def _english(s: str, today: date, en: bool) -> str:
+    """Englische Angaben in die deutschen umschreiben, die parse() versteht: „last 3 months“ → „letzte 3 monate“.
+
+    Das geschieht auch in der deutschen App, denn Favoriten merken sich die Sprache nicht. Was dort ein Name oder etwas
+    anderes sein kann (Karl May, Under Armour, Till, April 25), zählt nur mit einem Datum oder Betrag daneben oder gar nicht."""
+    until, owner = ("until|till|through|thru", r"(?:['’]s)?") if en else ("until|through|thru", "")
+
+    def sub(pattern, new):
+        nonlocal s
+        s = re.sub(pattern, new, s)
+
+    if en:  # ganze Sätze: „show me all invoices“, „what did I spend at Spar in December?“
+        sub(r"^ (?:(?:please|can you|could you|i need|i want|i['’]m looking for|let me see) )*"
+            r"(?:(?:show|give|find|get|list|search)(?: me)?(?: for)?|where (?:is|are)) ", " ")
+        sub(r"^ (?:what|how much)(?: money)? (?:did|do|have|has) (?:i|we|you|they) (?:spend|spent|pay|paid|buy|bought)(?: (?:at|on|for|in|to|with))? ", " ")
+        sub(r"[ ,]+please[ .?!]*$", " ")
+    # „December 2025 €50“, „iPhone 15 €999“: das Zeichen gehört zur Zahl danach
+    sub(r"(?:(?<=\d )|(?<=(?:st|nd|rd|th) ))€(\d+(?:[.,]\d+)*)(?! ?(?:€|eur))", r"\1 €")
+    # „€50 or more“, „€50+“, „€20 or less“
+    for de, words, short in (("over", "more|up|above|over|higher", r"\+|"), ("under", "less|under|below|lower|cheaper", "")):
+        sub(rf"{START}({PRICE})(?:{short} (?:or|and) (?:{words})){OFF}(?! ?(?:€|eur)? ?\d)", rf"{de} \1")
+
+    # --- Zeiträume rund um heute ---
+    sub(rf"{NEW}(?:(?:in|over|during|within|for) )?the past (week|month|year){OFF}",
+        lambda m: {"week": "letzte 7 tage", "month": "letzte 30 tage", "year": "letzte 12 monate"}[m[1]])
+
+    def named(m):  # „last December“: der letzte abgeschlossene
+        month = _MONTH_WORD[MONTHS_EN[m[2]]]
+        return f"{MONTHS_EN[m[2]]} {today.year - (m[1] != 'this' and month >= today.month)}"
+    sub(rf"{NEW}(?:the )?(this|last|past|previous) ({ANY_EN if en else ONLY_EN}){OFF}(?! \d)", named)
+
+    def period(m):
+        back, unit = 2 if m[3] else int(m[1] not in ("this", "current")), m[2] or m[3]
+        return str(today.year - back) if unit == "year" else \
+            ("diese", "letzte", "vorletzte")[back] + (" woche" if unit == "week" else " monat")
+    sub(rf"{NEW}(?:the )?(?:(this|current|last|past|previous) (week|month|year)|(week|month|year) before last){owner}{OFF}", period)
+    for unit, word in UNITS_EN.items():
+        sub(rf"{NEW}(?:(?:in|over|during|within|for) )?(?:the )?(?:last|past|previous) (\d{{1,3}}|{'|'.join(NUMBERS_EN)}) {word}{OFF}",
+            lambda m: f"letzte {NUMBERS_EN.get(m[1], m[1])} {unit}")
+    for de in ("vorgestern", "gestern", "heute"):
+        sub(rf"{ALONE}(?<!usa )(?:the )?{DAYS_EN[de]}{owner}{OFF}{OPEN}", de)
+
+    # --- Datum: December 5, 2026 | Dec 1-5 | (on) the 5th of December ---
+    ordinal, dash, link = "(?:st|nd|rd|th)", "(?:to|until|till|through|thru|-|–)", "since|until|before|after|between"
+    sub(rf"{NEW}on (?:the )?(?={DAY}(?:{ordinal}(?: of)? {ANY_EN}| (?:of )?{ONLY_EN})(?!\w)|{ONLY_EN}\.? {DAY}(?!\w))", "")
+
+    def name(word, start):  # „An der March 12“, „Lloret de Mar 2025“, „Augenarzt OCT 2025“, „Dr. May 2025“
+        return not en and word in AMBIGUOUS and re.search(
+            rf" (?!(?:{link}|through|thru|from|to|and|in|on|of|for|the|this|last|during|{'|'.join(MONTHS_EN)}) $)\S*[^\W\d_][.,]? $", s[:start])
+
+    def day_first(m):
+        month, first, a, last, b, comma, year = m.groups()
+        sure = en or a or b or comma  # „April 25“ ist auf Deutsch der April 2025
+        if not sure and (name(month, m.start())
+                         or month == MONTHS_EN[month] and not re.search(rf" (?:{link}|from|to|and) $", s[:m.start()])):
+            return m[0]
+        return f"{first}." + (f" bis {last}." if last else "") + f" {MONTHS_EN[month]}" + (f" {year}" if year else "")
+    sub(rf"{START}({ANY_EN})\.? ({DAY})({ordinal})?(?: ?{dash} ?({DAY})({ordinal})?)?{END}"
+        rf"(?!\. \w| (?:{WORD})(?!\w)|{CUR}|[.,][-–—]|\.? ?[-–] ?{DAY}\.{MONTH}| bis \d| ?{dash} ?{PRICE})"  # „May 25,- €“, „May 1.-24.12.“
+        rf"{NO_UNIT_EN}(?:(,)? ({YEAR}){END}(?!{CUR}))?", day_first)
+    sub(rf"(?<![\w.,/])(?:the )?({DAY})(?:{ordinal}(?: of)?| of) (?={ANY_EN}{OFF})", r"\1. ")
+    sub(rf"{START}({DAY}){ordinal}(?= ?(?:{dash}|and) ?{DAY}\.? {ANY_EN}{OFF})", r"\1")
+    if en:  # wie in der App der Tag zuerst; auf Deutsch eher eine Rechnungsnummer
+        sub(rf"{START}({DAY})/({MONTH})/({YEAR}|\d\d){END}", r"\1.\2.\3")
+        sub(rf"{START}({DAY})/({MONTH}){END}", r"\1.\2.")
+    sub(rf"{START}({ANY_EN})(-|–)(?={ANY_EN}{END})", r"\1 \2 ")
+
+    def month(m):  # „Mar“, „Dec“ und „May“ sind auch Namen oder Wortanfänge
+        if en or m[1] not in AMBIGUOUS \
+                or re.search(rf"{START}(?:(?:{DAY}-)?{DAY}\.?|{link}|{ANY_EN}(?: {YEAR})? (?:to|and|-|–)) $", s[:m.start()]) \
+                or not name(m[1], m.start()) and re.match(rf",? {YEAR}{END}(?!{CUR})| (?:to|and|-|–) {ANY_EN}{OFF}", s[m.end():]):
+            return MONTHS_EN[m[1]]
+        return m[0]
+    sub(rf"{START}({ANY_EN})/(?={ANY_EN}{END})", r"\1 ")
+    sub(rf"{ALONE}({ANY_EN if en else ONLY_EN})(?:,(?= {YEAR}{END}))?{OFF}{OPEN}", month)
+
+    # --- Zeiträume und Beträge: from … to …, since …, over … ---
+    def number(t: str) -> str:
+        return re.sub(rf"{THOUSANDS}|\d\.\d\d?(?!\d)", lambda m: m[0].translate(str.maketrans(",.", ".,")), t)
+
+    def amounts(m):
+        return f"{number(m[1])} bis {number(m[2])}"
+
+    def compare(m):  # „Under 18 Karte“, „Fit over 50 Kurs“: ohne Euro und mit einem Wort dahinter ist es auf Deutsch ein Name
+        if not en and m[2][0].isdigit() and m[2][-1].isdigit() and re.match(
+                rf" (?!(?:{WORD}|{RELATIVE}|{LAST}|{THIS}|seit|ab|bis|vor|nach|in|on)\b)[^\W\d_]", s[m.end():]):
+            return m[0]
+        return f"{COMPARE_EN[m[1]]} {number(m[2])}"
+
+    day = rf"(?:{POINT}|{YEAR}-{MONTH}-{DAY}){END}"
+    sure = rf"(?!{DAY}\.{MONTH}(?![\d.]| {YEAR})){day}"  # „from 5.10 to 7.12“ sind auf Englisch Beträge
+    first, to = rf"(?:the )?({sure}|{DAY}\.?)", "(?:to|-|–)" if en else "to"
+    sub(rf"{NEW}(?:on )?(?:{WEEKDAYS_EN}),? (?:the )?(?={DAY}(?:\. ?| )(?:{WORD})(?!\w)|{DAY}\.{MONTH}\.)", "")  # „Friday, 18 December“
+    sub(rf"{NEW}(?:(?:during|throughout|(?:the )?year|early|late|(?:the )?(?:beginning|start|middle|end|month) of) |mid[ -])(?=(?:the )?{day})", "")
+    sub(rf"{NEW}between {first} and (?:the )?(?={sure})", r"\1 bis ")
+    sub(rf"{NEW}from {first} ?{dash} ?(?:the )?(?={sure})", r"\1 bis ")
+    sub(rf"{START}{first} (?:to|{until}) (?:the )?(?={sure})", r"\1 bis ")
+    sub(rf"{START}({day}) and (?={day})", r"\1 und ")
+    sub(rf"{NEW}between ({SUM}) and ({SUM}){NO_UNIT_EN}", amounts)
+    sub(rf"{NEW}from ({SUM}) to ({SUM}){NO_UNIT_EN}", amounts)
+    sub(rf"{NEW}between ({SUM}) ?(?:-|–|to|&) ?({SUM}){NO_UNIT_EN}", amounts)
+    sub(rf"{START}({SUM}) ?{to} ?({PRICE})", amounts)
+    sub(rf"{START}({PRICE}) ?{to} ?(?!{DAY}\.? (?:{WORD})(?!\w))({NUM}){NO_UNIT_EN}", lambda m: amounts(m) + " €")  # „€20-50“
+    # „from November“ ist der November, „from November on“ alles seither
+    sub(rf"{NEW}from (?:the )?({sure}) (?:on|onwards?|forward){OFF}", r"ab \1")
+    sub(rf"{NEW}from (?:the )?(?!2000\b)(?={sure}(?!{CUR}))", "vom ")
+    for de, words, when in (("seit", "since", day), ("ab", "from", sure), ("bis", until, day), ("bis", "up to", sure), ("vor", "before", day),
+                            ("nach", "after", day)):
+        sub(rf"{NEW}(?:{words}) (?:the )?(?={when})", f"{de} ")
+    sub(rf"{NEW}exactly (?={SUM})", "")
+    no_year = "" if en else rf"(?!20[12]\d(?!\d|[.,]\d|{CUR}))"  # „Game Over 2025“
+    sub(rf"{NEW}(?:and )?(?<!pull )(?<!game )(?<!down )({COMPARE})\.? {no_year}({SUM}){NO_UNIT_EN}(?!/| ?(?:{dash}|bis) ?\d)", compare)
+    if en:
+        sub(rf"{NEW}on (?:the )?(?={day})", "am ")
+        sub(rf"{START}({SUM}) to ({SUM}){NO_UNIT_EN}", amounts)
+    # „1,599 €“ ist auf Deutsch ein Literpreis, „1,234.50 €“ kann nur Englisch sein
+    sub(rf"(?<![\w.,]){PRICE}", lambda m: number(m[0]) if en or re.search(r",\d{3}\.\d", m[0]) else m[0])
+    return s
+
+
+def parse(q: str, today: date | None = None, lang: str = "de") -> Query:
     today = today or date.today()
+    en = lang == "en"  # nur für die Anzeige und für Wörter, die sonst mehrdeutig wären
     s = unicodedata.normalize("NFC", q[:MAX_QUERY]).lower()
-    s = " " + re.sub(r"\s+", " ", s).strip() + " "
+    s = _english(" " + re.sub(r"\s+", " ", s).strip() + " ", today, en)
     out = Query()
 
     def take(pattern, fn):
@@ -227,20 +378,20 @@ def parse(q: str, today: date | None = None) -> Query:
 
     def between(m):
         lo, hi = sorted((_num(m[1]), _num(m[2])))
-        amount(lo, hi, f"{_eur(lo)} bis {_eur(hi)}")
+        amount(lo, hi, f"{_eur(lo, en)} {'to' if en else 'bis'} {_eur(hi, en)}")
 
     def around(m):
         n = _num(m[1])
-        amount(n * Decimal("0.9"), n * Decimal("1.1"), f"etwa {_eur(n)}")
-    minimum = lambda m: amount(_num(m[1]), out.amount_max, f"ab {_eur(_num(m[1]))}")  # noqa: E731
-    maximum = lambda m: amount(out.amount_min, _num(m[1]), f"bis {_eur(_num(m[1]))}")  # noqa: E731
+        amount(n * Decimal("0.9"), n * Decimal("1.1"), f"{'about' if en else 'etwa'} {_eur(n, en)}")
+    minimum = lambda m: amount(_num(m[1]), out.amount_max, f"{'from' if en else 'ab'} {_eur(_num(m[1]), en)}")  # noqa: E731
+    maximum = lambda m: amount(out.amount_min, _num(m[1]), f"{'up to' if en else 'bis'} {_eur(_num(m[1]), en)}")  # noqa: E731
     take(rf"{START}(?!20[12]\d ?(?:bis|-|–) ?\d{{1,3}}(?!\d)){N}{CUR}? ?(?:-|–|bis) ?{N}{CUR}", between)
     take(rf"(?:(?<!\w)(?:über|ueber|mehr als|größer als|teurer als|min\.?|mindestens)|[>≥]=?) ?{N}(?:{CUR}|{NO_UNIT})", minimum)
     take(rf"(?:(?<!\w)(?:unter|weniger als|kleiner als|billiger als|max\.?|maximal|höchstens|hoechstens)|[<≤]=?) ?{N}(?:{CUR}|{NO_UNIT})", maximum)
     take(rf"(?<!\w)(?:ca\.?|circa|etwa|ungefähr|rund|um die) {N}(?:{CUR}|{NO_UNIT})", around)
     take(rf"\bab {N}{CUR}", minimum)
     take(rf"\bbis {N}{CUR}", maximum)
-    take(rf"(?<![\w.,]){N}{CUR}", lambda m: amount(_num(m[1]), _num(m[1]), _eur(_num(m[1]))))
+    take(rf"(?<![\w.,]){N}{CUR}", lambda m: amount(_num(m[1]), _num(m[1]), _eur(_num(m[1]), en)))
 
     # --- Zeiträume ---
     def point(t: str, m) -> Point | None:
@@ -262,7 +413,7 @@ def parse(q: str, today: date | None = None) -> Query:
         else:
             first, last = _month(today.year * 12 + today.month - 1 - n * (12 if unit == "jahre" else 1))
             first = min(first + timedelta(days=today.day - 1), last)
-        set_range(first, today, f"Letzte {n} {unit.capitalize()}")
+        set_range(first, today, f"Last {n} {UNITS_EN[unit]}" if en else f"Letzte {n} {unit.capitalize()}")
     take(rf"\b(?:{LAST}|seit) (\d{{1,3}}|{'|'.join(NUMBERS)}) (tage|wochen|monate|jahre)n?\b", last_n)
 
     def span(m):
@@ -274,7 +425,7 @@ def parse(q: str, today: date | None = None) -> Query:
         first = a.begun(b.options[0][1] if b.fixed else today)
         last = next((o for o in reversed(b.options) if o[1] >= first[0]), b.options[0])
         first, last = sorted((first, last))
-        set_range(first[0], last[1], f"{_label(first, 0)} bis {_label(last, 1)}")
+        set_range(first[0], last[1], f"{_label(first, 0, en)} {'to' if en else 'bis'} {_label(last, 1, en)}")
     take(rf"{START}({POINT}) ?(?:bis|-|–) ?({POINT}){END}", span)
 
     def half_open(m):
@@ -286,7 +437,9 @@ def parse(q: str, today: date | None = None) -> Query:
         # ohne Jahr der letzte solche Tag; ein Ende darf auch kurz bevorstehen: „bis 24.12.“ am 22.12.
         o = p.begun(today + timedelta(days=31 if until else 0))
         day = o[edge] + timedelta(days={"vor": -1, "nach": 1}.get(word, 0))
-        set_range(None if until else day, day if until else None, f"{'seit' if word == 'ab' else word} {_label(o, edge)}")
+        said = "seit" if word == "ab" else word
+        said = {"seit": "since", "bis": "until", "vor": "before", "nach": "after"}[said] if en else said
+        set_range(None if until else day, day if until else None, f"{said} {_label(o, edge, en)}")
     take(rf"\b(?!(?:ab|bis) 2000\b)(seit|ab|bis|vor|nach) (?:dem |den |der )?({POINT}){END}", half_open)
 
     # „von 40 bis 70“, „ab 100“, „bis 20“: was kein Datum war, ist ein Betrag
@@ -302,11 +455,11 @@ def parse(q: str, today: date | None = None) -> Query:
             return
         o = p.begun(today)
         if p.kind == "range":
-            set_range(*o, t.capitalize() if t.endswith(("heute", "gestern")) else _label(o))
+            set_range(*o, (DAYS_EN[t] if en else t).capitalize() if t in DAYS_EN else _label(o, en=en))
             return
         if p.kind == "month":  # ohne Jahr: dieser Monat in allen Jahren
             out.months.add(o[0].month)
-            out.labels.append(_label(o) if p.fixed else MONTH_NAMES[o[0].month - 1])
+            out.labels.append(_label(o, en=en) if p.fixed else (MONTH_NAMES_EN if en else MONTH_NAMES)[o[0].month - 1])
         elif o[0].year not in out.years:
             out.labels.append(_label(o))
         if p.fixed:
@@ -315,7 +468,10 @@ def parse(q: str, today: date | None = None) -> Query:
     take(rf"\b(?:am|vom) ({POINT}){END}|{START}(?!{DAY}\.{MONTH}(?![\d.]| {YEAR}))({POINT}){END}", single)
 
     words = (w.strip(".,;:!?()'\"„“”»«#*+/-–€") for w in s.replace(" & ", "&").split())
-    out.terms = (out.terms + [SINGULAR.get(w, w) for w in words if w not in STOP and re.search(r"[^\W_]", w)])[:10]
+    if en:
+        words = (re.sub(r"['’]s$", "", w) for w in words)  # „Anna’s invoices“
+    stop, singular = (STOP | STOP_EN, SINGULAR | SINGULAR_EN) if en else (STOP, SINGULAR)
+    out.terms = (out.terms + [singular.get(w, w) for w in words if w not in stop and re.search(r"[^\W_]", w)])[:10]
     if out.smart and out.terms:
-        out.labels.insert(0, "„" + " ".join(out.terms) + "“")
+        out.labels.insert(0, ("“{}”" if en else "„{}“").format(" ".join(out.terms)))
     return out

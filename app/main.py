@@ -86,11 +86,12 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
-    # index.html mit Versions-Kennung an app.js/styles.css: jede neue Version hat eine neue URL
-    build = hashlib.sha256(b"".join((STATIC / f).read_bytes() for f in ("app.js", "styles.css"))).hexdigest()[:12]
-    index_html = (STATIC / "index.html").read_text(encoding="utf-8") \
-        .replace('/static/styles.css"', f'/static/styles.css?v={build}"') \
-        .replace('/static/app.js"', f'/static/app.js?v={build}"')
+    # index.html mit Versions-Kennung an den App-Dateien: jede neue Version hat eine neue URL
+    shell = ("styles.css", "en.js", "app.js")
+    build = hashlib.sha256(b"".join((STATIC / f).read_bytes() for f in shell)).hexdigest()[:12]
+    index_html = (STATIC / "index.html").read_text(encoding="utf-8")
+    for f in shell:
+        index_html = index_html.replace(f'/static/{f}"', f'/static/{f}?v={build}"')
 
     @app.get("/", include_in_schema=False)
     def index():

@@ -23,7 +23,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import FormData, UploadFile as StarletteUploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
-from . import ai_vision, crypto, docmeta, export, extract, ocr, rksv
+from . import ai_vision, crypto, docmeta, english, export, extract, ocr, rksv
 from . import audit, pdfsafe, smart_search, textsafe, virusscan
 from . import trash as trash_mod
 from . import routes_doc_types as dt
@@ -146,13 +146,18 @@ def doc_types(c: AppContext = Depends(ctx), _: CurrentUser = Depends(current_use
         return {"types": [t["name"] for t in dt.list_types(conn)]}
 
 
-def _matches(doc: dict, text: str, terms: list) -> bool:
+Lang = Literal["de", "en"]  # Sprache der App: für Suchwörter, Beschriftungen und Dateinamen
+
+
+def _matches(doc: dict, text: str, terms: list, lang: Lang = "de") -> bool:
     m = doc["meta"]
+    kind, category = m.get("doc_type"), (doc.get("category") or {}).get("name")
     hay = smart_search.fold(" ".join(str(x or "") for x in (
         m.get("title"), m.get("merchant"), re.sub(r"\W", "", m.get("merchant") or ""),  # „mediamarkt“ findet Media Markt
-        m.get("doc_type"), m.get("notes"), m.get("amount"), doc["owner"]["name"],
-        (doc.get("category") or {}).get("name"), " ".join(m.get("tags") or []),
+        kind, m.get("notes"), m.get("amount"), doc["owner"]["name"],
+        category, " ".join(m.get("tags") or []),
         " ".join(m.get("original_names") or []), text,
+        *((english.search_words(kind), english.search_words(category)) if lang == "en" else ()),  # so heißen sie in der App
     )))
     return all(found(hay) for found in terms)
 
@@ -243,9 +248,11 @@ class Filters:
         owner: int | None = None,
         merchant: str | None = Query(default=None, max_length=200),
         counted: Literal["yes", "no"] | None = None,
+        lang: Lang = "de",
     ):
         self.counted = counted
-        self.query = smart_search.parse(q)
+        self.lang = lang
+        self.query = smart_search.parse(q, lang=lang)
         self.merchant = merchant_key(merchant)
         self.terms = [smart_search.term_finder(t) for t in self.query.terms]
         self.year, self.month, self.category = year, month, category
@@ -276,7 +283,7 @@ class Filters:
             return False
         if self.counted and counted(doc) != (self.counted == "yes"):
             return False
-        if self.terms and not _matches(doc, _text(row, dek), self.terms):
+        if self.terms and not _matches(doc, _text(row, dek), self.terms, self.lang):
             return False
         return True
 
@@ -395,7 +402,7 @@ def _dup_refs(c: AppContext, user: CurrentUser, conn, doc: dict) -> list[dict]:
             continue
         meta = docmeta.load(row["meta"], dek, row["id"])
         if set(mine) & set(meta.get("hashes") or []):
-            out.append({"id": row["id"], "title": meta.get("title") or dt.display(dt.names(conn), meta.get("doc_type")),
+            out.append({"id": row["id"], "title": meta.get("title") or "", "doc_type": dt.display(dt.names(conn), meta.get("doc_type")),
                         "date": meta.get("doc_date") or row["created_at"][:10], "same_file": True})
     return out
 
@@ -423,8 +430,8 @@ def list_docs(f: Filters = Depends(), c: AppContext = Depends(ctx), user: Curren
                          "query": {"labels": f.query.labels} if f.query.smart else None})
 
 
-def _export_name(doc: dict) -> str:
-    title = doc["meta"].get("title") or doc["meta"].get("doc_type") or "Dokument"
+def _export_name(doc: dict, lang: Lang = "de") -> str:
+    title = doc["meta"].get("title") or english.name(doc["meta"].get("doc_type"), lang) or ("Document" if lang == "en" else "Dokument")
     return export.safe_filename(f"{doc_day(doc)} {title}")
 
 
@@ -468,35 +475,39 @@ class _SafeCsv:
 def export_zip(f: Filters = Depends(), c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     """Alle gefilterten Dokumente als ZIP mit PDFs und einer CSV-Übersicht."""
     tmp = tempfile.NamedTemporaryFile(prefix="slipsnap-export-", suffix=".zip", delete=False)
+    en = f.lang == "en"
     used: set[str] = set()
     rows_csv = io.StringIO()
     w = _SafeCsv(csv.writer(rows_csv, delimiter=";"))
-    w.writerow(["Datei", "Datum", "Titel", "Händler", "Art", "Kategorie", "Betrag", "Währung", "Schlagwörter", "Sichtbarkeit", "Besitzer", "Notizen",
+    w.writerow(["File", "Date", "Title", "Merchant", "Type", "Category", "Amount", "Currency", "Tags", "Visibility", "Owner", "Notes",
+                "Counted"] if en else
+               ["Datei", "Datum", "Titel", "Händler", "Art", "Kategorie", "Betrag", "Währung", "Schlagwörter", "Sichtbarkeit", "Besitzer", "Notizen",
                 "Mitgezählt"])
+    private, shared, yes, no = ("only me", "everyone", "yes", "no") if en else ("nur für mich", "für alle", "ja", "nein")
     try:
         with c.db.connect() as conn, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
             for row, dek, doc in _filtered(c, user, conn, f):
-                name = _export_name(doc)
+                name = _export_name(doc, f.lang)
                 fn, n = f"{name}.pdf", 2
                 while fn.lower() in used:
                     fn, n = f"{name} ({n}).pdf", n + 1
                 used.add(fn.lower())
                 z.writestr(fn, _doc_pdf(c, conn, row, dek, doc))
                 m = doc["meta"]
-                w.writerow([fn, doc_day(doc), m.get("title") or "", doc_merchant(m), m.get("doc_type") or "",
-                             (doc.get("category") or {}).get("name") or "",
+                w.writerow([fn, doc_day(doc), m.get("title") or "", doc_merchant(m), english.name(m.get("doc_type"), f.lang),
+                             english.name((doc.get("category") or {}).get("name"), f.lang),
                              (m.get("amount") or "").replace(".", ","), m.get("currency") or "",
-                             ", ".join(m.get("tags") or []), "nur für mich" if doc["visibility"] == "private" else "für alle",
+                             ", ".join(m.get("tags") or []), private if doc["visibility"] == "private" else shared,
                              doc["owner"]["name"], (m.get("notes") or "").replace("\n", " "),
-                             "ja" if counted(doc) else "nein"])
-            z.writestr("Übersicht.csv", "\ufeff" + rows_csv.getvalue())
+                             yes if counted(doc) else no])
+            z.writestr("Overview.csv" if en else "Übersicht.csv", "\ufeff" + rows_csv.getvalue())
     except BaseException:
         # halb geschriebene ZIP enthält entschlüsselte Belege: nicht liegen lassen
         tmp.close()
         os.unlink(tmp.name)
         raise
     tmp.close()
-    label = "-".join(str(x) for x in (f.year, f"{f.month:02d}" if f.month else None) if x) or "alle"
+    label = "-".join(str(x) for x in (f.year, f"{f.month:02d}" if f.month else None) if x) or ("all" if en else "alle")
     return TempFileResponse(tmp.name, tmp.name, media_type="application/zip", filename=f"SlipSnap-{label}.zip")
 
 
@@ -1049,7 +1060,7 @@ def render_page(doc_id: str, page_no: int, p: int = Query(1, ge=1, le=500), c: A
 
 
 @router.get("/{doc_id}/export.pdf")
-def export_pdf(doc_id: str, download: bool = False, c: AppContext = Depends(ctx),
+def export_pdf(doc_id: str, download: bool = False, lang: Lang = "de", c: AppContext = Depends(ctx),
                user: CurrentUser = Depends(current_user)):
     with c.db.connect() as conn:
         row, dek = _load(c, user, conn, doc_id)
@@ -1057,7 +1068,7 @@ def export_pdf(doc_id: str, download: bool = False, c: AppContext = Depends(ctx)
         pdf = _doc_pdf(c, conn, row, dek, doc)
     from urllib.parse import quote
 
-    fn = f"{_export_name(doc)}.pdf"
+    fn = f"{_export_name(doc, lang)}.pdf"
     disp = "attachment" if download else "inline"
     return Response(pdf, media_type="application/pdf", headers={
         "Content-Disposition": f"{disp}; filename=\"export.pdf\"; filename*=UTF-8''{quote(fn)}",
