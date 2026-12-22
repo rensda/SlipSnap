@@ -30,7 +30,9 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest -q
       - name: Abhängigkeiten auf bekannte Sicherheitslücken prüfen
-        run: pip-audit -r requirements.txt --strict
+        # CVE-2026-137940 (Pillow ImageMath): Update gibt es erst mit 13.1.0, das Modul fehlt im Image (Schritt „ImageMath“ unten).
+        # Mit Pillow 13.1.0 diese Ausnahme, den Schritt und die Zeile im Dockerfile wieder entfernen.
+        run: pip-audit -r requirements.txt --strict --ignore-vuln CVE-2026-137940
 
   scan:
     needs: test
@@ -58,6 +60,8 @@ jobs:
         run: |
           docker run --rm --entrypoint sh slipsnap:scan -c '! dpkg -l | grep -i x265'
           docker run --rm -v "$PWD/tests/fixtures:/fx:ro" slipsnap:scan python -c "from app.storage import normalize_upload; d, m, t = normalize_upload(open('/fx/sample.heic', 'rb').read(), 'image/heic'); assert m == 'image/jpeg' and d[:2] == bytes([255, 216]); print('HEIC ok')"
+      - name: ImageMath darf im Image nicht vorhanden sein (CVE-2026-137940)
+        run: docker run --rm slipsnap:scan python -c "import importlib.util as u; import PIL; assert not u.find_spec('PIL.ImageMath') and not u.find_spec('PIL._imagingmath')"
       - name: Texterkennung im Image prüfen (RapidOCR offline, als Nicht-root)
         run: |
           docker run --rm --network none --user 99:100 slipsnap:scan python -c "from PIL import Image, ImageDraw, ImageFont; from app import ocr; img = Image.new('RGB', (900, 300), 'white'); ImageDraw.Draw(img).text((40, 100), 'SUMME EUR 12,34', fill='black', font=ImageFont.load_default(48)); t = ocr.rapid_text(img); assert '12,34' in t, t; print('OCR ok:', t)"

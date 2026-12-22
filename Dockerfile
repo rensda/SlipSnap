@@ -23,9 +23,11 @@ RUN apt-get update \
 WORKDIR /app
 COPY requirements.txt .
 # pip und setuptools werden zur Laufzeit nicht gebraucht (weniger Angriffsfläche, keine veralteten Pakete im Image)
+# CVE-2026-137940: ImageMath in Pillow 13.0.0 kann abstürzen, SlipSnap nutzt es nicht → entfernen (entfällt mit Pillow 13.1.0)
 RUN pip install --no-cache-dir -r requirements.txt \
  && pip uninstall -y pip setuptools wheel \
- && rm -rf /usr/local/lib/python3.14/ensurepip/_bundled
+ && rm -rf /usr/local/lib/python3.14/ensurepip/_bundled \
+ && rm /usr/local/lib/python3.14/site-packages/PIL/ImageMath.py /usr/local/lib/python3.14/site-packages/PIL/_imagingmath.*.so
 COPY app ./app
 
 LABEL org.opencontainers.image.title="SlipSnap" \
