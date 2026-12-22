@@ -105,12 +105,13 @@ box(794,215,206,115,"Export","PDF (durchsuchbar), Drucken, ZIP mit PDFs + Übers
 prep=box(340,350,206,130,"Aufbereitung beim Erfassen","PDF entschärfen · Bild dekodieren, EXIF/GPS entfernen · Duplikate per SHA-256 · sofort verschlüsselt ablegen")
 ocrw=box(567,350,206,130,"OCR-Worker","Foto drehen, begradigen, zuschneiden ohne Textverlust, max. 3000 px · RapidOCR (ONNX) + Tesseract, Poppler · Händler, Datum, Betrag, Art, Kategorie · RKSV-Code (zxing-cpp) · optional KI")
 bg=box(794,350,206,130,"Hintergrunddienste","E-Mail-Import (IMAP): AGB & Co. weglassen, Rechnung im Mailtext → PDF (WeasyPrint, lädt nichts nach) · Backups nach Zeitplan, mit Nachholen und Belegprüfung · Papierkorb (30 Tage)")
-cr=box(340,500,660,120,"Verschlüsselung (AES-256-GCM · HKDF · Argon2id)",col="crypto",lines=[
+cr=box(340,500,660,136,"Verschlüsselung (AES-256-GCM · HKDF · Argon2id)",col="crypto",lines=[
  "• Master-Schlüssel (/keys) → Datenbank-Schlüssel (SQLCipher) und Familienschlüssel",
- "• Benutzerschlüssel pro Person, nur im Arbeitsspeicher: aus Passkey-PRF, Passphrase oder Wiederherstellungsschlüssel",
+ "• Benutzerschlüssel pro Person, nur im Arbeitsspeicher: per Passkey, Passphrase, Wiederherstellungs- oder Upload-Schlüssel",
  "• Dokumentschlüssel pro Dokument: verschlüsselt Dateien, Metadaten und erkannten Text",
  "\u00a0\u00a0\u00a0– „für alle“: eingepackt mit dem Familienschlüssel",
- "\u00a0\u00a0\u00a0– „nur für mich“: eingepackt mit dem Benutzerschlüssel (auch Admins können es nicht lesen)"])
+ "\u00a0\u00a0\u00a0– „nur für mich“: eingepackt mit dem Benutzerschlüssel (auch Admins können es nicht lesen)",
+ "• Backups: als Ganzes mit der Backup-Passphrase verschlüsselt (Argon2id), enthalten auch den Master-Schlüssel"])
 data=box(340,705,220,90,"/data","slipsnap.db (SQLCipher) · files/ (verschlüsselt) · backups/","vol",True)
 keys=box(575,705,125,90,"/keys","master.key (separat sichern!)","vol",True)
 certs=box(715,705,135,90,"/certs (nur lesen)","fullchain.pem, privkey.pem","vol",True)
@@ -123,7 +124,7 @@ group(1080,230,260,345,"Internet (optional)","ext",True)
 imap=box(1100,265,220,60,"E-Mail-Postfächer","IMAP, ein oder mehrere Konten, neue Mails","ext")
 od=box(1100,340,220,60,"OneDrive","Microsoft Graph, OAuth (eigene App-Registrierung)","ext")
 gd=box(1100,415,220,60,"Google Drive","Drive API, OAuth (nur eigene Dateien)","ext")
-ki=box(1100,490,220,70,"KI-Anbieter (EU)","Belegbild bzw. PDF-Seiten an OVHcloud, Mistral oder eigenen Anbieter · auch bei „Text neu“ · standardmäßig aus","ext")
+ki=box(1100,490,220,70,"KI-Anbieter","Belegbild bzw. PDF-Seiten an OVHcloud, Mistral oder eigenen Anbieter · auch bei „Text neu“ · standardmäßig aus","ext")
 group(1080,595,260,280,"GitHub","gh",True)
 ga=box(1100,630,220,105,"GitHub Actions","Tests · pip-audit · Trivy · CodeQL bei jedem Push und täglich (Neubau mit Sicherheitsupdates) · Dependabot","gh")
 gr=box(1100,755,220,85,"ghcr.io","Image rensda/slipsnap:latest","gh")
@@ -137,7 +138,7 @@ edge(bg,gd,1,95/130,0,0.5)
 edge(ocrw,ki,180/206,1,0,0.5,[(747,490),(1040,490),(1040,525)])
 edge(bg,bk,1,123/130,0.5,0,[(1010,473),(1010,690),(942.5,690)])
 edge(prep,av,0,0.5,0,0.5,[(330,415),(330,885)])
-text(345,808,250,20,"Virenscan beim Erfassen (INSTREAM)",11,color="#333333")
+text(345,808,250,20,"Virenscan: Erfassen, E-Mail, Bestand (INSTREAM)",11,color="#333333")
 edge(cr,data,110/660,1,0.5,0)
 edge(cr,keys,297.5/660,1,0.5,0)
 edge(ga,gr,0.5,1,0.5,0)
