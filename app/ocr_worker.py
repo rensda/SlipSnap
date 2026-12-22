@@ -101,7 +101,7 @@ class OcrWorker:
 
         text = ocr.recognize(contents)
         found = extract.extract(text, self._people())
-        ai = self._ai(doc_id, doc["visibility"], contents)
+        ai = self._ai(doc_id, doc["visibility"], gen, contents)
         if ai:
             # Werte der KI bevorzugen, wo sie gültig sind; ihren Volltext für die Suche anhängen
             found, fields = ai_vision.merge(found, ai)
@@ -139,7 +139,7 @@ class OcrWorker:
         log.info("Seite %s/%s aufrecht gedreht", doc_id, page_no)
         return "image/jpeg", content
 
-    def _ai(self, doc_id: str, visibility: str, contents: list[tuple[str, bytes]]) -> dict | None:
+    def _ai(self, doc_id: str, visibility: str, gen: int, contents: list[tuple[str, bytes]]) -> dict | None:
         """Optionale KI-Erkennung. Fehler dürfen die Texterkennung nie scheitern lassen."""
         try:
             cfg = ai_vision.normalize(self.ctx.settings_store.get(ai_vision.SETTINGS_KEY))
@@ -150,6 +150,14 @@ class OcrWorker:
                 return None
             with self.ctx.db.connect() as conn:
                 types = [r["key"] for r in conn.execute("SELECT key FROM doc_types ORDER BY sort")]
+                # Texterkennung und Seitenbilder dauern: Der Beleg kann inzwischen auf „nur für mich“ gestellt
+                # (dann mit neuer Dateigeneration) oder gelöscht worden sein
+                now = conn.execute("SELECT visibility, file_gen, deleted_at FROM documents WHERE id=?",
+                                   (doc_id,)).fetchone()
+            if now is None or now["deleted_at"] is not None or now["file_gen"] != gen:
+                return None
+            if now["visibility"] != "shared" and not cfg["include_private"]:
+                return None
             return ai_vision.recognize(images, cfg, transport=self.ai_transport, doc_types=types)
         except Exception as exc:  # noqa: BLE001
             log.warning("KI-Erkennung für %s übersprungen (%s)", doc_id, type(exc).__name__)
