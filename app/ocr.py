@@ -11,6 +11,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageFilter, ImageOps
 
+from . import limits
+
 LANGS = "deu+eng"
 TIMEOUT = 180
 MIN_PDF_TEXT = 40  # Zeichen; darunter gilt ein PDF als gescannt
@@ -50,10 +52,7 @@ def _flatten(img: Image.Image) -> Image.Image:
 
 
 def _tesseract(path: Path, psm: str) -> str:
-    out = subprocess.run(
-        ["tesseract", str(path), "stdout", "-l", LANGS, "--psm", psm],
-        capture_output=True, timeout=TIMEOUT, check=True,
-    )
+    out = limits.run(["tesseract", str(path), "stdout", "-l", LANGS, "--psm", psm], timeout=TIMEOUT, check=True)
     return out.stdout.decode("utf-8", "replace")
 
 
@@ -320,16 +319,15 @@ def pdf_text(data: bytes) -> str:
         pdf.write_bytes(data)
         text = ""
         if shutil.which("pdftotext"):
-            res = subprocess.run(["pdftotext", "-layout", "-l", str(MAX_PDF_PAGES), str(pdf), "-"],
-                                 capture_output=True, timeout=TIMEOUT)
+            res = limits.run(["pdftotext", "-layout", "-l", str(MAX_PDF_PAGES), str(pdf), "-"], timeout=TIMEOUT)
             text = res.stdout.decode("utf-8", "replace") if res.returncode == 0 else ""
         if len(text.strip()) >= MIN_PDF_TEXT:
             logo = _pdf_logo(pdf, Path(tmp), text)
             return f"{logo}\n{text}" if logo else text
         if not shutil.which("pdftoppm"):
             return text
-        subprocess.run(["pdftoppm", "-r", "300", "-scale-to", "3600", "-gray", "-png", "-l", str(MAX_PDF_PAGES), str(pdf), str(Path(tmp) / "p")],
-                       capture_output=True, timeout=TIMEOUT * 2, check=True)
+        limits.run(["pdftoppm", "-r", "300", "-scale-to", "3600", "-gray", "-png", "-l", str(MAX_PDF_PAGES), str(pdf), str(Path(tmp) / "p")],
+                   timeout=TIMEOUT * 2, check=True)
         parts = [ocr_image(p.read_bytes()) for p in sorted(Path(tmp).glob("p-*.png"))]
         return "\n\f\n".join(parts)
 
@@ -338,8 +336,8 @@ def _pdf_logo(pdf: Path, tmp: Path, text: str) -> str | None:
     """Händlerlogo oben auf Seite 1 eines Text-PDFs lesen (nur bekannte Ketten)."""
     if not shutil.which("pdftoppm") or not available():
         return None
-    res = subprocess.run(["pdftoppm", "-r", "300", "-scale-to", "2400", "-gray", "-png", "-f", "1", "-l", "1",
-                          "-singlefile", str(pdf), str(tmp / "logo")], capture_output=True, timeout=TIMEOUT)
+    res = limits.run(["pdftoppm", "-r", "300", "-scale-to", "2400", "-gray", "-png", "-f", "1", "-l", "1",
+                      "-singlefile", str(pdf), str(tmp / "logo")], timeout=TIMEOUT)
     out = tmp / "logo.png"
     if res.returncode != 0 or not out.exists():
         return None
@@ -353,8 +351,11 @@ def pdf_thumbnail(data: bytes, size=(480, 480)) -> bytes | None:
     with tempfile.TemporaryDirectory() as tmp:
         pdf = Path(tmp) / "doc.pdf"
         pdf.write_bytes(data)
-        res = subprocess.run(["pdftoppm", "-r", "60", "-scale-to", "600", "-png", "-f", "1", "-l", "1", "-singlefile", str(pdf), str(Path(tmp) / "t")],
-                             capture_output=True, timeout=60)
+        try:
+            res = limits.run(["pdftoppm", "-r", "60", "-scale-to", "600", "-png", "-f", "1", "-l", "1", "-singlefile", str(pdf), str(Path(tmp) / "t")],
+                             timeout=60)
+        except subprocess.TimeoutExpired:
+            return None
         out = Path(tmp) / "t.png"
         if res.returncode != 0 or not out.exists():
             return None
@@ -381,9 +382,11 @@ def render_pdf_page(data: bytes, page: int, long_side: int = 1800) -> bytes | No
     with tempfile.TemporaryDirectory() as tmp:
         pdf = Path(tmp) / "doc.pdf"
         pdf.write_bytes(data)
-        res = subprocess.run(["pdftoppm", "-r", "150", "-scale-to", str(long_side), "-jpeg", "-jpegopt", "quality=85",
-                              "-f", str(page), "-l", str(page), "-singlefile", str(pdf), str(Path(tmp) / "r")],
-                             capture_output=True, timeout=60)
+        try:
+            res = limits.run(["pdftoppm", "-r", "150", "-scale-to", str(long_side), "-jpeg", "-jpegopt", "quality=85",
+                              "-f", str(page), "-l", str(page), "-singlefile", str(pdf), str(Path(tmp) / "r")], timeout=60)
+        except subprocess.TimeoutExpired:
+            return None
         out = Path(tmp) / "r.jpg"
         if res.returncode != 0 or not out.exists():
             return None

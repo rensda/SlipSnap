@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import io
 import shutil
-import subprocess
 import tempfile
 from pathlib import Path
 
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
+
+from . import limits
 
 A4_DPI = 200
 
@@ -20,10 +21,7 @@ def _image_pdf(data: bytes) -> bytes:
             src = Path(tmp) / "page.jpg"
             src.write_bytes(data)
             out = Path(tmp) / "out"
-            res = subprocess.run(
-                ["tesseract", str(src), str(out), "-l", "deu+eng", "--dpi", str(A4_DPI), "pdf"],
-                capture_output=True, timeout=180,
-            )
+            res = limits.run(["tesseract", str(src), str(out), "-l", "deu+eng", "--dpi", str(A4_DPI), "pdf"], timeout=180)
             pdf = out.with_suffix(".pdf")
             if res.returncode == 0 and pdf.exists():
                 return pdf.read_bytes()
