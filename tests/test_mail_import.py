@@ -1015,6 +1015,76 @@ def test_lost_attachment_gets_its_own_reason(app, admin):
     assert "nochmals weiterleiten" in reasons[1]
 
 
+def test_deleted_mails_leave_retry_list(app, admin):
+    """Viele vorgemerkte, dann gelöschte Mails halten neue Rechnungen nicht auf; die Liste nennt den Grund."""
+    fake, mail = mailbox(app, admin, {"INBOX": {str(i).encode(): message(f"Info {i}") for i in range(1, 121)}})
+    mail.run()
+    assert len(mail.config()["uid_state"]["INBOX"]["retry"]) == 70
+    fake.folders["INBOX"] = {b"121": message("Rechnung", parts=[(pdf_bytes(), "application", "pdf", "r.pdf", False)])}
+    assert mail.run()["imported"] == 1
+    assert mail.config()["uid_state"]["INBOX"] == {"validity": "42", "last": 121, "retry": []}
+    gone = [e for e in mail.config()["skipped_log"] if "nicht mehr im Postfach" in e["reason"]]
+    assert len(gone) == 1  # ein Eintrag, nicht 70
+    assert mail.run() == {"ok": True, "imported": 0, "skipped": 0, "error": None}
+
+
+def test_repeated_attempt_replaces_its_entry(app, admin):
+    """Gescheiterter Versuch, dann gelöscht bzw. übernommen: der alte Eintrag bleibt nicht daneben stehen."""
+    from app import virusscan
+    raw = lambda color: message("Rechnung " + color, parts=[(pdf_bytes(color), "application", "pdf", "r.pdf", False)])
+    fake, mail = mailbox(app, admin, {"INBOX": {b"1": raw("red"), b"2": raw("green")}})
+
+    class Scanner:
+        down = True
+        def on(self, source):
+            return True
+        def blocker(self):
+            return None
+        def check(self, files, source="app"):
+            if self.down:
+                raise virusscan.Unavailable("Virenscan nicht erreichbar (clamav:3310)")
+    app.state.ctx.virus = Scanner()
+    assert mail.run()["skipped"] == 2
+    mail.update_account("1", skipped_log=[{**e, "at": "2026-12-01T10:00:00"} for e in mail.config()["skipped_log"]])
+    mail.run()  # noch immer nicht erreichbar: derselbe Eintrag, kein neuer Zeitpunkt
+    assert [e["at"] for e in mail.config()["skipped_log"]] == ["2026-12-01T10:00:00"] * 2
+    Scanner.down = False
+    del fake.folders["INBOX"][b"1"]
+    assert mail.run()["imported"] == 1
+    log = mail.config()["skipped_log"]
+    assert [(e["subject"], e["from"], e["reason"]) for e in log] == \
+        [("Rechnung red", "rechnung@shop.example", "E-Mail nicht mehr im Postfach (gelöscht oder verschoben)")]
+    assert mail.config()["uid_state"]["INBOX"]["retry"] == []
+    # „Neu einlesen“ meldet das ebenso und behält den Eintrag
+    r = mail.retry("1", 0)
+    assert r["ok"] is False and r["error"] == "E-Mail nicht mehr im Postfach gefunden"
+    assert mail.config()["skipped_log"] == log
+
+
+def test_folder_names_with_umlauts(app, admin):
+    from app.mail_import import _quote
+    assert _quote("Rechnungen für uns") == '"Rechnungen f&APw-r uns"'
+    assert _quote("Käufe & Belege") == '"K&AOQ-ufe &- Belege"'
+    assert _quote("Strom & Gas") == '"Strom &- Gas"'
+    assert _quote("Unerw&APw-nscht") == '"Unerw&APw-nscht"'  # Name aus LIST: schon kodiert
+    raw = lambda color: message(color, parts=[(pdf_bytes(color), "application", "pdf", "r.pdf", False)])
+    fake, mail = mailbox(app, admin, {"INBOX": {}, "Belege f&APw-r uns": {b"1": raw("red")}, "Archiv": {b"1": raw("green")}},
+                         folder="INBOX, Belege für uns, Archiv")
+    assert mail.run() == {"ok": True, "imported": 2, "skipped": 0, "error": None}
+
+
+def test_junk_folder_with_umlaut_typed_by_hand_stays_junk(app, admin):
+    class JunkImap(SocketLikeImap):
+        def list(self):
+            return "OK", [b'(\\Junk) "/" "Unerw&APw-nscht"']
+    fake, mail = mailbox(app, admin, {}, folder="INBOX, Unerwünscht", include_junk=True)
+    fake = JunkImap({"INBOX": {}, "Unerw&APw-nscht": {b"1": message("X", parts=[(pdf_bytes(), "application", "pdf", "r.pdf", False)])}})
+    mail._connect = lambda _: fake
+    r = mail.run()
+    assert (r["imported"], r["skipped"]) == (0, 1), r
+    assert mail.config()["skipped_log"][0]["reason"].startswith("Spam-Ordner: ")
+
+
 def test_long_address_does_not_shrink_the_pdf():
     import email
 

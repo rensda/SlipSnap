@@ -6,6 +6,7 @@ Einstellungen gewählten Benutzers. Der Besitzer kann sie danach auf „nur für
 """
 from __future__ import annotations
 
+import base64
 import email
 import imaplib
 import io
@@ -35,6 +36,7 @@ PDF_ALIASES = {"application/x-pdf", "application/acrobat", "application/vnd.pdf"
                "application/octet-stream", "binary/octet-stream", "application/download",
                "application/force-download", "application/x-download", "application/unknown"}
 INTERVALS = (5, 15, 30, 60)
+GONE = "E-Mail nicht mehr im Postfach (gelöscht oder verschoben)"
 
 
 def _text(value: str | None) -> str:
@@ -352,6 +354,17 @@ class MailImporter:
         skipped_log = list(cfg.get("skipped_log") or [])
         cur: dict = {}  # UID und UIDVALIDITY der gerade bearbeiteten Nachricht (für „Neu einlesen“)
 
+        def begin(uid, validity, folder, old=None):
+            """Nächste Nachricht. Ein früherer Eintrag dazu (old bzw. gleiche UID) kommt weg; bleibt sie abgelehnt,
+            behält der neue Eintrag Zeitpunkt, Absender und Betreff."""
+            cur.clear()
+            where = {"folder": folder, "uid": uid, "validity": validity}
+            old = old or next((e for e in skipped_log if all(e.get(k) == v for k, v in where.items())), None)
+            if old:
+                skipped_log[:] = [e for e in skipped_log if e != old]
+                cur.update({k: old[k] for k in ("at", "from", "subject", "parts") if k in old})
+            cur.update(uid=uid, validity=validity)
+
         def note_skip(msg, reason, folder, parts=None):
             sender = parseaddr(_text(msg.get("From"))) if msg is not None else ("", "")
             result["skipped"] += 1
@@ -379,9 +392,9 @@ class MailImporter:
             conn = self._connect(cfg)
             try:
                 if retry_entry:
-                    self._retry_one(conn, cfg, retry_entry, owner, result, note_skip, cur, skipped_log)
+                    self._retry_one(conn, cfg, retry_entry, owner, result, note_skip, begin)
                 else:
-                    self._new_messages(conn, cfg, state, owner, result, note_skip, cur)
+                    self._new_messages(conn, cfg, state, owner, result, note_skip, begin)
             finally:
                 try:
                     conn.logout()
@@ -395,7 +408,7 @@ class MailImporter:
                             skipped_log=skipped_log[:SKIP_LOG], uid_state=state)
         return result
 
-    def _new_messages(self, conn, cfg, state, owner, result, note_skip, cur) -> None:
+    def _new_messages(self, conn, cfg, state, owner, result, note_skip, begin) -> None:
         """Neue Nachrichten aller Ordner verarbeiten, egal ob gelesen oder ungelesen.
 
         SlipSnap merkt sich je Ordner die höchste verarbeitete UID (samt UIDVALIDITY) und Nachrichten, die
@@ -422,21 +435,28 @@ class MailImporter:
             else:
                 typ, data = conn.uid("SEARCH", None, f"UID {int(st['last']) + 1}:*")
                 todo = [u for u in (_uids(data) if typ == "OK" else []) if u > int(st["last"])]
-                todo = sorted(set(todo) | {int(u) for u in st.get("retry") or []})
+                again = {int(u) for u in st.get("retry") or []}
+                if again:
+                    # Inzwischen gelöscht oder verschoben: vermerken und nicht weiter versuchen
+                    typ, data = conn.uid("SEARCH", None, "ALL")
+                    gone = again - set(_uids(data)) if typ == "OK" else set()
+                    for uid in sorted(gone):
+                        begin(uid, validity, folder)
+                        note_skip(None, GONE, folder)
+                    again -= gone
+                todo = sorted(set(todo) | again)
                 start_last = int(st["last"])
             todo = sorted(todo)
             run_now = todo[:budget]
             budget -= len(run_now)
             retry = []
             for uid in run_now:
-                cur.clear()
-                cur.update(uid=uid, validity=validity)
+                begin(uid, validity, folder)
                 outcome = self._one(conn, str(uid).encode(), folder, owner, result, note_skip,
                                     junk=folder in self._junk, skip_extras=cfg.get("skip_extras", True),
                                     body_pdf=cfg.get("body_pdf", True))
                 if outcome == "retry":
                     retry.append(uid)
-            cur.clear()
             # Was wegen der Höchstzahl je Abruf nicht dran kam: neuere über „last“, ältere über die Wiederholliste
             left = [u for u in todo[len(run_now):] if u <= start_last]
             state[folder] = {"validity": validity, "last": max([start_last] + run_now),
@@ -499,7 +519,7 @@ class MailImporter:
         finally:
             self._lock.release()
 
-    def _retry_one(self, conn, cfg, entry, owner, result, note_skip, cur, skipped_log) -> None:
+    def _retry_one(self, conn, cfg, entry, owner, result, note_skip, begin) -> None:
         folder = entry.get("folder") or "INBOX"
         self.folders(conn, cfg)  # Spam/Junk-Ordner erkennen
         typ, _ = conn.select(_quote(folder))
@@ -508,26 +528,24 @@ class MailImporter:
             return
         validity = _uidvalidity(conn)
         uid = entry.get("uid") if entry.get("uid") and entry.get("validity") == validity else None
-        if uid is None:
+        if uid is None or uid not in _uids(conn.uid("SEARCH", None, "ALL")[1]):
             uid = _find(conn, entry)
         if uid is None:
             result.update(ok=False, error="E-Mail nicht mehr im Postfach gefunden")
             return
-        # alten Eintrag entfernen; bleibt die Nachricht abgelehnt, legt note_skip einen neuen an
-        skipped_log[:] = [e for e in skipped_log if e is not entry and e != entry]
-        cur.update(uid=int(uid), validity=validity)
+        begin(int(uid), validity, folder, old=entry)
         self._one(conn, str(uid).encode(), folder, owner, result, note_skip, junk=folder in self._junk,
                   skip_extras=cfg.get("skip_extras", True), body_pdf=cfg.get("body_pdf", True))
-        cur.clear()
 
     def folders(self, conn, cfg: dict) -> list[str]:
         """Eingestellte Ordner (durch Komma getrennt), auf Wunsch plus Spam/Junk-Ordner des Postfachs."""
         out = [f.strip() for f in (cfg.get("folder") or "INBOX").split(",") if f.strip()] or ["INBOX"]
         self._junk = set()
         if cfg.get("include_junk"):
+            typed = {_utf7(f): f for f in out}  # LIST nennt „Unerwünscht“ als „Unerw&APw-nscht“
             for name in junk_folders(conn):
-                self._junk.add(name)
-                if name not in out:
+                self._junk.add(typed.get(name, name))
+                if name not in typed:
                     out.append(name)
         return out
 
@@ -754,8 +772,16 @@ def _find(conn, entry: dict) -> int | None:
     return None
 
 
+def _utf7(name: str) -> str:
+    """Ordnername für IMAP (RFC 3501, „modified UTF-7“): Umlaute und & kodiert; Namen aus LIST sind es schon."""
+    if name.isascii():
+        return re.sub(r"&(?![A-Za-z0-9+,]*-)", "&-", name)
+    return re.sub(r"[^\x20-\x7e]+|&", lambda m: "&-" if m.group() == "&" else
+                  "&" + base64.b64encode(m.group().encode("utf-16-be")).decode().rstrip("=").replace("/", ",") + "-", name)
+
+
 def _quote(folder: str) -> str:
-    return '"' + folder.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return '"' + _utf7(folder).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def _message(exc: Exception) -> str:
