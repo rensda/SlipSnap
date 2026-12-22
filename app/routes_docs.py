@@ -23,7 +23,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import FormData, UploadFile as StarletteUploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
-from . import crypto, export, extract, ocr, rksv
+from . import ai_vision, crypto, export, extract, ocr, rksv
 from . import audit, pdfsafe, smart_search, virusscan
 from . import trash as trash_mod
 from . import routes_doc_types as dt
@@ -363,6 +363,7 @@ def _doc_pdf(c: AppContext, conn, row, dek, doc) -> bytes:
         contents, title=m.get("title") or m.get("doc_type") or "Dokument",
         subject=" · ".join(x for x in (m.get("doc_type"), (doc.get("category") or {}).get("name"), doc_day(doc)) if x),
         keywords=", ".join(m.get("tags") or []),
+        text=_text(row, dek).split(ai_vision.AI_TEXT_MARK, 1)[0] if row["ocr_status"] == "done" else None,
     )
 
 
