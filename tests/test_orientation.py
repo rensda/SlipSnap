@@ -1,11 +1,14 @@
 """Quer oder kopfstehend fotografierte Bons werden beim Speichern aufrecht gedreht."""
 import io
+import shutil
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from PIL import Image, ImageDraw, ImageFont
 
 from app import ocr
-from app.storage import normalize_upload
+from app.storage import UnsupportedFile, normalize_upload
 
 needs_rapid = pytest.mark.skipif(ocr._rapid() is None, reason="RapidOCR fehlt")
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
@@ -79,3 +82,71 @@ def test_rerun_ocr_turns_stored_sideways_receipt(admin, app, monkeypatch):
     assert thumb.height > thumb.width
     d = admin.client.get(f"/api/docs/{doc_id}").json()
     assert d["ocr_status"] == "done" and "3,27" in d["text"]
+
+
+class FakeEngine:
+    """Statt RapidOCR: merkt sich die Bildgrößen und meldet die dunkle Fläche als einzige Textstelle."""
+
+    def __init__(self):
+        self.sizes: list[tuple[int, int]] = []
+
+    def __call__(self, bgr, **_):
+        h, w = bgr.shape[:2]
+        self.sizes.append((w, h))
+        ys, xs = np.nonzero(bgr[:, :, 0] < 128)
+        if not len(xs):
+            return SimpleNamespace(boxes=None, txts=None)
+        x0, y0, x1, y1 = xs.min(), ys.min(), xs.max() + 1, ys.max() + 1
+        return SimpleNamespace(boxes=np.array([[[x0, y0], [x1, y0], [x1, y1], [x0, y1]]], dtype=float), txts=("Text",))
+
+
+@pytest.fixture
+def engine(monkeypatch):
+    fake = FakeEngine()
+    monkeypatch.setattr(ocr, "_rapid", lambda: fake)
+    return fake
+
+
+@pytest.mark.parametrize("size", [(3000, 1), (1, 3000), (31, 1200)])
+def test_upload_without_room_for_text_is_rejected(engine, size):
+    buf = io.BytesIO()
+    Image.new("RGB", size, "white").save(buf, "PNG")
+    with pytest.raises(UnsupportedFile, match="zu klein"):
+        normalize_upload(buf.getvalue(), "image/png")
+    assert engine.sizes == []
+
+
+@pytest.mark.parametrize("size", [(32, 1280), (1280, 32), (1, 3000), (3000, 1), (400, 40000)])
+def test_narrow_images_are_padded_for_rapidocr(engine, size):
+    """RapidOCR vergrößert die kurze Seite auf 736 Punkte: ein schmaler Streifen würde sonst viele GB belegen."""
+    img = Image.new("RGB", size, "white")
+    ocr.orientation(img)
+    ocr.rapid_text(img)
+    ocr.text_boxes(img)
+    ocr._read_score(engine, img)
+    assert len(engine.sizes) == 4
+    for w, h in engine.sizes:
+        assert max(w, h) <= 8 * min(w, h) and max(w, h) <= max(size)
+        assert w * h <= 4_000_000
+
+
+@pytest.mark.parametrize("size, mark", [((400, 1200), (100, 300, 200, 330)), ((100, 1200), (20, 1100, 80, 1150)),
+                                        ((400, 9000), (90, 8100, 270, 8190)), ((9000, 400), (8100, 90, 8190, 270))])
+def test_text_boxes_match_the_original_image(engine, size, mark):
+    img = Image.new("RGB", size, "white")
+    img.paste("black", mark)
+    (box,) = ocr.text_boxes(img)
+    assert all(abs(a - b) <= 5 for a, b in zip(box, mark)), box
+
+
+@pytest.mark.skipif(not shutil.which("pdftoppm"), reason="Poppler fehlt")
+def test_narrow_pdf_page_is_padded_for_rapidocr(engine, monkeypatch):
+    from pypdf import PdfWriter
+
+    monkeypatch.setattr(ocr, "available", lambda: False)  # ohne Tesseract-Lesarten
+    w = PdfWriter()
+    w.add_blank_page(25, 3000)
+    buf = io.BytesIO()
+    w.write(buf)
+    ocr.pdf_text(buf.getvalue())
+    assert engine.sizes and all(max(s) <= 8 * min(s) for s in engine.sizes)

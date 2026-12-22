@@ -23,6 +23,7 @@ PDF_MIME = "application/pdf"
 # 50 Megapixel: reicht für 48-MP-Handyfotos (8064×6048 ≈ 48,8 MP), begrenzt aber den
 # Arbeitsspeicher beim Dekodieren (RGB: ca. 150 MB pro Bild).
 MAX_PIXELS = 50_000_000
+MIN_SIDE = 32  # darunter ist kein Text und kein Code lesbar (z. B. Trennlinien)
 # Gespeicherte Bilder: 3000 px an der langen Seite (A4 ≈ 250 dpi) und JPEG-Qualität 82.
 # Ein 12-MP-Handyfoto wird dadurch etwa 3-mal kleiner, Text und Texterkennung bleiben gleich gut.
 STORE_MAX_SIDE = 3000
@@ -142,6 +143,8 @@ def open_image(data: bytes) -> Image.Image:
             img = _decode_heif(data) if heif else Image.open(io.BytesIO(data))
             if img.width * img.height > MAX_PIXELS:
                 raise UnsupportedFile(f"Bild ist zu groß (max. {MAX_PIXELS // 1_000_000} Megapixel)")
+            if min(img.size) < MIN_SIDE:
+                raise UnsupportedFile(f"Bild ist zu klein (mindestens {MIN_SIDE} Pixel je Seite)")
             img.load()
     except UnsupportedFile:
         raise

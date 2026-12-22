@@ -121,6 +121,8 @@ def _complete(text: str, other: str) -> str:
     return "\n".join(head + [text.rstrip()] + tail) if head or tail else text
 
 
+RAPID_MAX_SIDE = 2000  # größere Bilder verkleinert RapidOCR selbst auf diese Länge
+RAPID_MAX_RATIO = 8  # schmalere Bilder füllt RapidOCR selbst nur auf, wenn sie quer liegen
 RAPID_MIN_SCORE = 0.8  # unsichere Boxen verwerfen (v. a. stilisierte Logos wie „Jkb“ über dem Händlernamen)
 _rapid_engine = None
 _rapid_lock = threading.Lock()
@@ -141,6 +143,24 @@ def _rapid():
         return _rapid_engine or None
 
 
+def _rapid_input(img: Image.Image) -> tuple[np.ndarray, float]:
+    """(BGR-Bild für die Engine, Faktor für die Boxen zurück auf das Original).
+
+    Die Engine vergrößert die kurze Seite auf 736 Punkte. Bei sehr schmalen Streifen würde die lange Seite dabei
+    riesig (ein Bild mit 1 × 3000 Punkten belegt viele GB), deshalb werden sie auf 1:4 weiß aufgefüllt – nur
+    rechts bzw. unten, damit die Koordinaten der Boxen stimmen."""
+    img, scale = img.convert("RGB"), 1.0
+    if max(img.size) > RAPID_MAX_RATIO * min(img.size):
+        if max(img.size) > RAPID_MAX_SIDE:
+            scale = max(img.size) / RAPID_MAX_SIDE
+            img.thumbnail((RAPID_MAX_SIDE, RAPID_MAX_SIDE))
+        side = max(img.size) // 4
+        padded = Image.new("RGB", (max(img.width, side), max(img.height, side)), "white")
+        padded.paste(img, (0, 0))
+        img = padded
+    return np.asarray(img)[:, :, ::-1].copy(), scale
+
+
 def rapid_text(img: Image.Image) -> str | None:
     engine = _rapid()
     if engine is None:
@@ -149,7 +169,7 @@ def rapid_text(img: Image.Image) -> str | None:
 
     with _rapid_lock:  # die Engine ist nicht für parallele Aufrufe gedacht
         # Schalter immer explizit: die Engine merkt sich sonst die Werte des letzten Aufrufs (text_boxes)
-        r = engine(np.asarray(img.convert("RGB"))[:, :, ::-1].copy(), use_det=True, use_cls=True, use_rec=True)  # BGR
+        r = engine(_rapid_input(img)[0], use_det=True, use_cls=True, use_rec=True)
     if r.boxes is None:
         return ""
     return "\n".join(group_lines(r.boxes.tolist(), list(r.txts)))
@@ -161,12 +181,13 @@ def text_boxes(img: Image.Image) -> list[tuple[int, int, int, int]] | None:
     engine = _rapid()
     if engine is None:
         return None
+    bgr, scale = _rapid_input(img)
     with _rapid_lock:
-        r = engine(np.asarray(img.convert("RGB"))[:, :, ::-1].copy(), use_cls=False, use_rec=False)
+        r = engine(bgr, use_cls=False, use_rec=False)
     if r.boxes is None:
         return []
     return [(int(min(p[0] for p in b)), int(min(p[1] for p in b)), int(max(p[0] for p in b)), int(max(p[1] for p in b)))
-            for b in r.boxes.tolist()]
+            for b in (r.boxes * scale).tolist()]
 
 
 ORIENT_WORK = 1280  # Analysegröße (längste Seite) für die Lage-Erkennung
@@ -189,7 +210,7 @@ def _vertical_boxes(boxes) -> tuple[int, int]:
 def _read_score(engine, img: Image.Image) -> int:
     """Zahl der sicher gelesenen Zeichen ohne Lagekorrektur der Zeilen: kopfstehender Text
     wird dann kaum sicher gelesen (unsichere Boxen verwirft die Engine, RAPID_MIN_SCORE)."""
-    r = engine(np.asarray(img.convert("RGB"))[:, :, ::-1].copy(), use_det=True, use_cls=False, use_rec=True)
+    r = engine(_rapid_input(img)[0], use_det=True, use_cls=False, use_rec=True)
     return sum(len(t.strip()) for t in (r.txts or ())) if r.boxes is not None else 0
 
 
@@ -206,7 +227,7 @@ def orientation(img: Image.Image) -> int:
     small = img.convert("RGB")
     small.thumbnail((ORIENT_WORK, ORIENT_WORK))
     with _rapid_lock:
-        r = engine(np.asarray(small)[:, :, ::-1].copy(), use_cls=False, use_rec=False)
+        r = engine(_rapid_input(small)[0], use_cls=False, use_rec=False)
         boxes = r.boxes.tolist() if r.boxes is not None else []
         n, v = _vertical_boxes(boxes)
         if n < 5:
