@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import tempfile
+import threading
 import zipfile
 from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -659,6 +660,7 @@ def _products(docs: list[dict], limit: int = 15) -> list[dict]:
 UPLOAD_SLOTS = 2
 FORM_FIELD_LIMIT = 64 * 1024  # Textfelder (Titel, Notizen …) eines Uploads
 _upload_sems: dict = {}
+_store_lock = threading.Lock()  # Prüfung auf gleiche Datei und Speichern gehören zusammen
 
 
 def _upload_semaphore() -> asyncio.Semaphore:
@@ -752,9 +754,12 @@ def _create_doc(c: AppContext, user: CurrentUser, raw: list, visibility: str, fi
                         "tags": fields.get("tags", "").split(",")}
                        | ({"merchant": fields["merchant"]} if "merchant" in fields else {}))
     wrap_key = c.family_key if visibility == "shared" else user.key
-    doc_id, dek = store_document(c, user.id, visibility, wrap_key, pages, meta,
-                                 auto_type=not doc_type.strip(), auto_category=not category_id.strip(),
-                                 origin=_app_origin(fields.get("origin", ""), pages), quick=True)
+    with _store_lock:
+        # „Nochmal“ nach abgebrochener Verbindung: der erste Versuch kann inzwischen fertig geworden sein
+        reject_same_file(c, raw, user.id, user.key)
+        doc_id, dek = store_document(c, user.id, visibility, wrap_key, pages, meta,
+                                     auto_type=not doc_type.strip(), auto_category=not category_id.strip(),
+                                     origin=_app_origin(fields.get("origin", ""), pages), quick=True)
     with c.db.connect() as conn:
         row = conn.execute("SELECT * FROM documents WHERE id=?", (doc_id,)).fetchone()
         result = _serialize(conn, row, dek, user)
@@ -1092,6 +1097,8 @@ def update_doc(doc_id: str, body: UpdateDoc, c: AppContext = Depends(ctx), user:
             visibility = changes.pop("visibility", None)
             origin = changes.pop("origin", None) or row["origin"]
             before = dict(meta)
+            if changes:
+                meta.setdefault("merchant", meta.get("title") or "")  # ältere Dokumente: bisher galt der Titel
             if "doc_type" in changes:
                 changes["doc_type"] = dt.key_for(conn, changes["doc_type"])
             if changes:

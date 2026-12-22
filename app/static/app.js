@@ -90,14 +90,43 @@ function toast(msg) {
   toast._t = setTimeout(() => t.classList.remove("show"), 2600);
 }
 
+// Server nicht erreichbar (Handy nicht im Heimnetz, Container startet gerade): verständlich melden statt „Failed to fetch“
+const unreachable = (msg = "SlipSnap ist nicht erreichbar. Bist du im Heim-WLAN?") => Object.assign(new Error(msg), { offline: true });
+const loginNeeded = () => { sessionLost(); return Object.assign(new Error("Bitte neu anmelden"), { status: 401 }); };
+let shownAt = 0; // wann die App zuletzt in den Vordergrund kam
+
+/** fetch mit Zeitgrenze (ms). Beim Lesen gilt immer eine, Hochladen und Speichern dürfen ohne Angabe beliebig dauern. */
+async function request(path, init = {}, wait = 0) {
+  const t = Date.now(), read = !init.method || init.method === "GET";
+  if (read && !wait) wait = 15000;
+  const stop = new AbortController();
+  if (wait) setTimeout(() => stop.abort(), wait);
+  try { return await fetch(path, { ...init, signal: stop.signal }); }
+  catch {
+    // iOS trennt Verbindungen, solange die App im Hintergrund ist: Lesen dann einmal wiederholen
+    if (read && shownAt > t) return request(path, init, wait);
+    throw unreachable();
+  }
+}
+
+function showFail(el, e, again) {
+  el.innerHTML = `<div class="empty">${icon("cloud", "big")}<h2>${e.offline ? "Keine Verbindung" : "Das hat nicht geklappt"}</h2><p>${esc(e.message)}</p>
+    <button class="btn primary-cta" id="retry">Nochmal versuchen</button></div>`;
+  $("#retry", el).onclick = (ev) => busy(ev.currentTarget, async () => again());
+}
+
 async function api(path, opts = {}) {
-  const init = { method: opts.method || "GET", headers: {}, credentials: "same-origin" };
+  const init = { method: opts.method || "GET", headers: {}, credentials: "same-origin" }, from = location.hash;
   if (opts.json !== undefined) { init.headers["Content-Type"] = "application/json"; init.body = JSON.stringify(opts.json); }
   if (opts.form) init.body = opts.form;
-  const res = await fetch(path, init);
-  if (res.status === 401 && !opts.allow401) { state.user = null; route(); throw new Error("Bitte neu anmelden"); }
+  const res = await request(path, init, opts.wait);
+  if (res.status === 401 && !opts.allow401) throw loginNeeded();
   const ct = res.headers.get("content-type") || "";
-  const data = ct.includes("json") ? await res.json() : null;
+  const data = ct.includes("json") ? await res.json().catch(() => { throw unreachable(); }) : null;
+  // Fehlerseite des Proxys, z. B. während des täglichen Neustarts
+  if (!data && res.status >= 502 && res.status <= 504) throw unreachable("SlipSnap antwortet gerade nicht. Bitte gleich nochmals versuchen.");
+  // Ansicht inzwischen verlassen: ihre späte Antwort darf die neue nicht überschreiben (der Anmeldestatus gilt überall)
+  if (init.method === "GET" && !opts.allow401 && location.hash !== from) return new Promise(() => {});
   if (!res.ok) {
     const d = data && data.detail;
     const err = new Error(typeof d === "string" ? d : Array.isArray(d) ? d.map((x) => x.msg).join(", ") : d && d.message ? d.message : `Fehler ${res.status}`);
@@ -218,6 +247,9 @@ function openSheet(html, onMount) {
   return close;
 }
 
+// Ansicht gewechselt: Ein offenes Blatt gehört zur vorigen (sonst löscht „Löschen“ in der Liste noch den vorigen Beleg)
+function closeSheets() { $$("#sheet-root .backdrop:not([data-keep])").forEach((b) => b.remove()); }
+
 function sheetNav(title, left = "Abbrechen", right = "") {
   return `<div class="navbar"><div class="row"><button class="navbtn" data-close>${esc(left)}</button>
     <div class="title-inline">${esc(title)}</div><span class="navbtn right">${right}</span></div></div>`;
@@ -282,13 +314,16 @@ function showRecoveryCode(code) {
       };
       setTimeout(() => { const b = $("#rcok", el); if (b) b.disabled = false; }, 4000);
       $("#rcok", el).onclick = () => { close(); resolve(); };
+      el.dataset.keep = "1"; // wird nur einmal angezeigt: bleibt auch bei „Zurück“ offen
       el.onclick = null;
     });
   });
 }
 
 // ---------------------------------------------------------------- Zustand und Routing
+const CAPTURE_FORM = { vis: "shared", ty: "", ca: "", t: "", dt: "" }; // Standard: für die ganze Familie
 const state = { user: null, setupRequired: false, version: "", docs: null, summary: null, filter: "all", query: "", capture: [],
+  form: { ...CAPTURE_FORM }, uploads: [], picking: false, draft: null, place: null, back: "", last: null, build: "",
   filters: { year: "", month: "", category: "", doc_type: "", tag: "", owner: "", merchant: "", counted: "" }, ovOwner: "", ovMerchant: "", owners: {}, categories: null, types: null };
 
 async function loadCategories(force = false) {
@@ -307,10 +342,50 @@ const dot = (color) => `<span class="dot" data-color="${esc(color || "#C7C7CC")}
 function paintDots(root = document) { $$(".dot[data-color]", root).forEach((d) => (d.style.background = d.dataset.color)); }
 
 async function refreshStatus() {
-  const s = await api("/api/status", { allow401: true });
-  state.user = s.user; state.setupRequired = s.setup_required; state.version = s.version;
-  state.statusAt = Date.now();
+  const s = await api("/api/status", { allow401: true, wait: 6000 });
+  state.setupRequired = s.setup_required; state.version = s.version;
+  state.build = state.build || s.version; // mit dieser Version wurde die App geöffnet
+  if (state.user && !s.user) throw loginNeeded();
+  state.user = s.user; state.statusAt = Date.now();
 }
+
+// Sitzung weg (z. B. täglicher Neustart des Containers): nach dem Anmelden dort weitermachen, wo man war
+function sessionLost() {
+  if (!state.user) return;
+  const mine = location.hash.startsWith("#/dokument/") && viewDoc.mine ? viewDoc.mine() : null;
+  state.draft = mine && Object.keys(mine).length ? { id: location.hash.split("/")[2], mine } : null;
+  state.back = location.hash;
+  state.user = null;
+  closeSheets(); route();
+}
+
+function signedIn() {
+  const other = state.last && state.last !== state.user.id;
+  const open = state.capture.length || state.uploads.length || state.draft;
+  const back = (!other && state.back) || "#/";
+  state.back = "";
+  if (other || (state.build !== state.version && !open)) {
+    // Ganz neu laden: Jemand anderer soll nichts vom Vorigen vorfinden (Fotos, Eingaben, Suche), und nach einem
+    // Update liefe sonst bis zum Beenden der App das alte Programm weiter
+    history.replaceState(null, "", back);
+    return location.reload();
+  }
+  if (location.hash === back) route(); else location.hash = back;
+  resend();
+}
+
+// Zurück in der App oder im Netz: Fehlgeschlagenes wiederholen und die Sitzung gleich prüfen, nicht erst,
+// wenn der Beleg schon fotografiert ist. Solange die Kamera offen ist, bleibt die Ansicht unberührt.
+async function resume() {
+  if (document.visibilityState !== "visible") return;
+  shownAt = Date.now();
+  const retry = $("#retry");
+  if (retry) return retry.click();
+  if (!state.user || state.picking) return;
+  try { await refreshStatus(); drawNotices(); resend(); } catch (e) { if (e.status === 401) toast(e.message); }
+}
+document.addEventListener("visibilitychange", resume);
+window.addEventListener("online", resume);
 
 // Hinweise für Administratoren über der Belegliste (app/health.py). Solche mit „once“ blendet dieser
 // Browser aus, sobald ihr Ziel geöffnet wurde.
@@ -347,7 +422,6 @@ async function refreshNotices() {
     if (user && state.user) { state.user.warnings = user.warnings; drawNotices(); }
   } catch { /* offline: beim nächsten Mal */ }
 }
-document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshNotices(); });
 
 function setTabs(active) {
   const bar = $("#tabbar");
@@ -360,8 +434,18 @@ function setTabs(active) {
 function render(html) { $("#app").innerHTML = html; window.scrollTo(0, 0); }
 
 async function route() {
+  const from = location.hash;
+  try { await show(); }
+  catch (e) { if (e.status !== 401 && location.hash === from) showFail($("#app"), e, route); }
+}
+
+async function show() {
   const hash = location.hash.replace(/^#/, "") || "/";
   const app = $("#app");
+  if (state.user) state.last = state.user.id; else state.docs = state.favs = null;
+  // Dokument aus der Liste geöffnet: Stelle merken, damit „Zurück“ wieder dort landet (nur auf direktem Weg)
+  if (hash.startsWith("/dokument/")) { if ($("#list")) state.place = listPlace(); }
+  else if (hash !== "/") state.place = null;
   if (state.sel) { state.sel = null; drawSelBar(); }
   markNotices();
   if (hash.startsWith("/einladung/")) return viewInvite(hash.split("/")[2]);
@@ -392,7 +476,8 @@ async function route() {
   if (hash.split("?")[0] === "/backup" && state.user.is_admin) return viewBackup(new URLSearchParams(hash.split("?")[1] || ""));
   app.innerHTML = ""; location.hash = "#/";
 }
-window.addEventListener("hashchange", route);
+window.addEventListener("hashchange", () => { closeSheets(); route(); });
+history.scrollRestoration = "manual"; // die Stelle in der Liste stellt viewDocs selbst wieder her
 
 // ---------------------------------------------------------------- Anmeldung, Einrichtung, Einladung
 function hero(sub) {
@@ -405,7 +490,7 @@ function viewLogin() {
     <div class="auth-actions stack-gap"><button class="btn" id="login">${icon("key")} Mit Passkey anmelden</button>
     <a class="linkbtn" href="#/wiederherstellen">Neues Gerät? Mit Wiederherstellungsschlüssel anmelden</a></div>`);
   $("#login").onclick = (e) => busy(e.currentTarget, async () => {
-    if (await loginPasskey()) { await refreshStatus(); location.hash = "#/"; route(); }
+    if (await loginPasskey()) { await refreshStatus(); signedIn(); }
   });
 }
 
@@ -430,14 +515,14 @@ function viewSetup() {
 async function viewInvite(token) {
   setTabs(null);
   let info;
-  try { info = await api("/api/invite/info", { method: "POST", json: { token } }); }
-  catch (e) { render(`${hero(esc(e.message))}<div class="auth-actions"><a class="btn secondary" href="#/">Zur Anmeldung</a></div>`); return; }
+  try { info = await api("/api/invite/info", { method: "POST", json: { token }, wait: 15000 }); }
+  catch (e) { if (e.offline) throw e; render(`${hero(esc(e.message))}<div class="auth-actions"><a class="btn secondary" href="#/">Zur Anmeldung</a></div>`); return; }
   render(`${hero(`Hallo ${esc(info.display_name)}! Du wurdest zu SlipSnap eingeladen. Erstelle jetzt deinen Passkey für <b>${esc(info.username)}</b>.`)}
     <div class="auth-actions"><button class="btn" id="go">${icon("key")} Passkey erstellen</button></div>`);
   $("#go").onclick = (e) => busy(e.currentTarget, async () => {
     const res = await registerPasskey(() => api("/api/invite/begin", { method: "POST", json: { token } }));
     await showRecoveryCode(res.recovery_code);
-    await refreshStatus(); location.hash = "#/";
+    await refreshStatus(); signedIn();
   });
 }
 
@@ -455,7 +540,7 @@ function viewRecover() {
     toast("Angemeldet");
     try { await registerPasskey(() => api("/api/passkeys/begin", { method: "POST" })); toast("Neuer Passkey gespeichert"); }
     catch (err) { toast("Passkey nicht erstellt: " + err.message); }
-    location.hash = "#/";
+    signedIn();
   });
 }
 
@@ -521,8 +606,11 @@ async function viewDocs() {
     b.classList.toggle("on", b.dataset.f === state.filter);
     b.onclick = () => { state.filter = b.dataset.f; $$("#seg button").forEach((x) => x.classList.toggle("on", x === b)); loadDocs(); };
   });
-  await Promise.all([loadCategories().catch(() => {}), loadFavs()]);
-  drawChips();
+  // Zurück aus einem Dokument: die schon geladene Liste sofort an derselben Stelle zeigen, frische Daten kommen gleich nach.
+  // Nach „Sichern“ wird stattdessen der gesicherte Beleg gezeigt (state.flash).
+  if (state.place && !state.flash && state.docs && state.docsKey === docParams().toString()) { drawChips(); drawList(); toPlace(state.place); }
+  state.place = null;
+  Promise.all([loadCategories().catch(() => {}), loadFavs()]).then(drawChips);
   $("#q").oninput = (e) => {
     state.query = e.target.value;
     clearTimeout(viewDocs._t);
@@ -539,19 +627,37 @@ function docParams() {
   return params;
 }
 
-async function loadDocs() {
+// Stelle in der Liste: oberste sichtbare Zeile und ihr Abstand zum Rand (stimmt auch, wenn darüber etwas dazukommt)
+function listPlace() {
+  const row = $$("#list .swipe").find((r) => r.getBoundingClientRect().bottom > 0);
+  return { y: scrollY, id: row && row.dataset.id, top: row && row.getBoundingClientRect().top };
+}
+function toPlace({ y, id, top }) {
+  const row = y && id && $(`#list .swipe[data-id="${CSS.escape(id)}"]`);
+  if (row) scrollBy(0, row.getBoundingClientRect().top - top); else scrollTo(0, y);
+}
+
+async function loadDocs(quiet = false) {
+  clearTimeout(loadDocs._t);
+  const seq = (loadDocs.seq = (loadDocs.seq || 0) + 1), key = docParams().toString();
   try {
-    const params = docParams();
-    const res = await api("/api/docs" + (params.toString() ? `?${params}` : ""));
-    state.docs = res.documents; state.summary = res.summary; state.smart = res.query;
+    const res = await api("/api/docs" + (key ? `?${key}` : ""));
+    if (seq !== loadDocs.seq) return; // späte Antwort auf eine ältere Suche
+    const place = key === state.docsKey && !state.flash && $("#list .swipe") ? listPlace() : null;
+    state.docs = res.documents; state.summary = res.summary; state.smart = res.query; state.docsKey = key;
     if (res.uncategorized !== state.uncat) { state.uncat = res.uncategorized; drawChips(); }
     if (state.sel) { const ids = new Set(state.docs.map((d) => d.id)); state.sel = new Set([...state.sel].filter((id) => ids.has(id))); drawSelBar(); }
-  } catch (e) { toast(e.message); state.docs = []; state.smart = null; }
-  drawList();
+    drawList();
+    if (place) toPlace(place);
+  } catch (e) {
+    if (seq !== loadDocs.seq || !$("#list")) return;
+    // Nie „Noch keine Dokumente“ zeigen, nur weil der Server nicht antwortet
+    if (key !== state.docsKey || !$("#list .swipe")) return showFail($("#list"), e, () => loadDocs());
+    if (!quiet) toast(e.message); // die Liste am Schirm stimmt noch, nur das Auffrischen ging nicht
+  }
   // Solange Texte erkannt werden, Liste gelegentlich aktualisieren
-  clearTimeout(loadDocs._t);
   if ((state.docs || []).some((d) => d.ocr_status === "pending") && location.hash.replace(/^#/, "") in { "": 1, "/": 1 }) {
-    loadDocs._t = setTimeout(loadDocs, 4000);
+    loadDocs._t = setTimeout(() => loadDocs(true), 4000);
   }
 }
 
@@ -636,8 +742,8 @@ function skeletonList(n = 6) {
 
 function drawList() {
   const list = $("#list");
-  if (!list) return;
-  const docs = state.docs || [];
+  if (!list || !state.docs) return;
+  const docs = state.docs;
   const smart = state.smart && state.query.trim() ? `<div class="smart-hint">${icon("search")}<span>Gesucht: ${state.smart.labels.map((l) => `<b>${esc(l)}</b>`).join(" · ")}</span></div>` : "";
   const filtered = state.query.trim() || state.filter !== "all" || Object.values(state.filters).some((v) => v !== "");
   if (!docs.length) {
@@ -764,7 +870,7 @@ function bulkCountedSheet() {
 
 async function loadFavs() {
   if (state.favs) return state.favs;
-  try { state.favs = (await api("/api/filters")).filters; } catch { state.favs = []; }
+  try { state.favs = (await api("/api/filters")).filters; } catch { /* nächstes Mal wieder versuchen */ }
   return state.favs;
 }
 
@@ -873,10 +979,12 @@ async function viewOverview() {
   setTabs("overview");
   render(`<div class="navbar large"><h1>Übersicht</h1><div class="segmented hidden" id="ovseg"></div></div><main id="ov"><div class="empty"><span class="spinner dark"></span></div></main>`);
   let ov;
-  const oq = new URLSearchParams();
+  const oq = new URLSearchParams(), seq = (viewOverview.seq = (viewOverview.seq || 0) + 1);
   if (state.ovOwner) oq.set("owner", state.ovOwner);
   if (state.ovMerchant) oq.set("merchant", state.ovMerchant);
-  try { ov = await api(`/api/docs/overview${oq.toString() ? `?${oq}` : ""}`); } catch (e) { toast(e.message); return; }
+  try { ov = await api(`/api/docs/overview${oq.toString() ? `?${oq}` : ""}`); }
+  catch (e) { if (seq === viewOverview.seq && $("#ov")) showFail($("#ov"), e, viewOverview); return; }
+  if (seq !== viewOverview.seq) return; // inzwischen andere Person oder anderer Händler gewählt
   ov.owners.forEach((o) => { state.owners[o.id] = o.name; });
   if (state.ovOwner && !ov.owners.some((o) => String(o.id) === String(state.ovOwner))) { state.ovOwner = ""; return viewOverview(); }
   const seg = $("#ovseg");
@@ -1154,13 +1262,62 @@ function categorySheet(cat) {
 const blobUrls = [];
 function revokeBlobs() { while (blobUrls.length) URL.revokeObjectURL(blobUrls.pop()); }
 
+// Felder der Dokumentansicht: Element, Wert aus dem Dokument, Wert für die API (falls anders als im Feld).
+// „Sichern“ schickt nur, was hier jemand geändert hat: sonst würde es die Vorschläge der Texterkennung abschalten
+// und überschreiben, was jemand anderer inzwischen eingetragen hat.
+const DOC_FIELDS = {
+  title: ["#t", (d) => d.meta.title],
+  merchant: ["#mer", (d) => d.meta.merchant ?? d.meta.title],
+  doc_date: ["#dt", (d) => d.meta.doc_date, (v) => v || null],
+  amount: ["#am", (d) => d.meta.amount && String(d.meta.amount).replace(".", ","), (v) => v.trim() || null],
+  currency: ["#cu", (d) => d.meta.currency || "EUR"],
+  uncounted: ["#cnt", (d) => !d.meta.uncounted, (v) => !v],
+  doc_type: ["#ty", (d) => d.meta.doc_type],
+  category_id: ["#ca", (d) => d.meta.category_id, (v) => (v ? Number(v) : null)],
+  origin: ["#or", (d) => d.origin],
+  visibility: ["#vis", (d) => d.visibility],
+  tags: ["#tg", (d) => (d.meta.tags || []).join(", "), (v) => v.split(",").map((t) => t.trim()).filter(Boolean)],
+  notes: ["#n", (d) => d.meta.notes],
+};
+const readField = (el) => (el.type === "checkbox" ? el.checked : el.matches(".segmented") ? $(".on", el).dataset.v : el.value);
+function setField(el, v) {
+  if (el.type === "checkbox") el.checked = v;
+  else if (el.matches(".segmented")) $$("button", el).forEach((b) => b.classList.toggle("on", b.dataset.v === v));
+  else el.value = v ?? "";
+}
+// Eintrag ergänzen, den es beim Öffnen des Dokuments noch nicht gab
+function needOption(sel, value, label) {
+  if (value && ![...sel.options].some((o) => o.value === String(value))) sel.add(new Option(label, value));
+}
+
+// Inhalt tauschen, ohne dass am Bildschirm verrutscht, was gerade getippt oder gelesen wird (Safari gleicht das nicht aus)
+function steady(change) {
+  const act = document.activeElement, y = act.getBoundingClientRect().top;
+  const at = scrollY > 0 && document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+  const ref = act.matches(".doc-side :is(input, textarea, select)") && y > 0 && y < innerHeight ? act : at && at.closest(".doc-side .cell, .doc-side");
+  const before = ref && ref.getBoundingClientRect().top;
+  change();
+  if (ref && ref.getClientRects().length) scrollBy(0, ref.getBoundingClientRect().top - before);
+}
+
+// Seite erst fertig laden und dann einsetzen: So steht ihre Höhe schon fest
+async function pageImage(blob, no) {
+  const img = new Image();
+  img.alt = `Seite ${no}`; img.src = URL.createObjectURL(blob);
+  blobUrls.push(img.src);
+  await img.decode().catch(() => {});
+  return img;
+}
+
 async function viewDoc(id) {
+  clearTimeout(viewDoc._t);
   setTabs("docs");
   revokeBlobs();
   let d;
-  try { d = await api(`/api/docs/${id}`); } catch (e) { toast(e.message); location.hash = "#/"; return; }
+  try { d = await api(`/api/docs/${id}`); } catch (e) { if (e.status !== 404) throw e; toast(e.message); location.hash = "#/"; return; }
   const types = await loadTypes();
-  await loadCategories();
+  // neu laden, wenn jemand anderer inzwischen eine Kategorie angelegt hat
+  await loadCategories(!!d.category && !(state.categories || []).some((c) => c.id === d.category.id));
   if (location.hash !== `#/dokument/${id}`) return; // inzwischen weiternavigiert
   const sugg = suggestionChips(d);
   render(`<div class="navbar doc-nav"><div class="row"><a class="navbtn" href="#/">${icon("back")} Dokumente</a>
@@ -1173,7 +1330,7 @@ async function viewDoc(id) {
       <a href="/api/docs/${esc(id)}/export.pdf?download=true" data-file>${icon("share")}<span>Teilen</span></a>
       <a href="/api/docs/${esc(id)}/export.pdf" data-file="print">${icon("printer")}<span>Drucken</span></a>
       <a href="/api/docs/${esc(id)}/export.pdf?download=true" data-file="save">${icon("download")}<span>Als PDF</span></a>
-      ${d.ocr_status !== "pending" ? `<button id="reocr">${icon("search")}<span>Text neu</span></button>` : ""}
+      <button id="reocr"${d.ocr_status === "pending" ? ' class="hidden"' : ""}>${icon("search")}<span>Text neu</span></button>
       ${d.is_owner || state.user.is_admin ? `<button id="del" class="danger">${icon("trash")}<span>Löschen</span></button>` : ""}
     </div>
     <div class="group">
@@ -1192,19 +1349,11 @@ async function viewDoc(id) {
       <div class="cell"><label for="tg">Schlagwörter</label><input id="tg" placeholder="z. B. Steuer 2026" value="${esc((d.meta.tags || []).join(", "))}"></div>
       <div class="cell stack"><textarea id="n" class="compact" placeholder="Notizen">${esc(d.meta.notes)}</textarea></div>
     </div>
-    ${itemsHtml(d.meta)}
-    ${rksvHtml(d.meta.rksv, d.ocr_status === "pending")}
-    <div class="group">
-      ${d.ocr_status === "pending" ? '<div class="cell sub"><span class="spinner dark"></span> Text wird erkannt…</div>'
-        : d.ocr_status === "failed" ? '<div class="cell sub warn">Texterkennung fehlgeschlagen</div>'
-        : d.text && d.text.trim() ? `<details class="cell stack"><summary>Erkannter Text <span class="sub">· ${esc(d.text.trim().split("\n").length)} Zeilen</span></summary><pre class="ocr">${esc(d.text.trim())}</pre></details>`
-        : '<div class="cell sub">Kein Text gefunden</div>'}
-      ${d.meta.ai ? `<div class="cell sub">KI: ${esc(d.meta.ai.provider)} · ${esc(d.meta.ai.model)}</div>` : ""}</div>
+    <div id="found">${foundHtml(d)}</div>
     <div class="footer-note">Erfasst am ${esc(fmtDate(d.created_at))}${ORIGINS[d.origin] ? ` ${ORIGINS[d.origin].label}` : ""}${d.meta.original_names && d.meta.original_names[0] ? ` · ${esc(d.meta.original_names.join(", "))}` : ""}</div></div></div></main>`);
-  let vis = d.visibility;
   $$("#vis button").forEach((b) => {
-    b.classList.toggle("on", b.dataset.v === vis);
-    b.onclick = () => { vis = b.dataset.v; $$("#vis button").forEach((x) => x.classList.toggle("on", x === b)); };
+    b.classList.toggle("on", b.dataset.v === d.visibility);
+    b.onclick = () => setField($("#vis"), b.dataset.v);
   });
   // Die Zifferntastatur des iPhones hat kein Minus
   $("#neg").onclick = () => {
@@ -1213,18 +1362,27 @@ async function viewDoc(id) {
     a.dispatchEvent(new Event("input", { bubbles: true }));
     if (!v) a.focus();
   };
+  const view = $(".doc-main");
+  const fields = Object.entries(DOC_FIELDS).map(([k, [sel, from, to]]) => ({ k, el: $(sel), from, to: to || ((v) => v) })).filter((f) => f.el);
+  const saved = Object.fromEntries(fields.map((f) => [f.k, readField(f.el)])); // Stand am Server, wie ihn das Feld zeigt
+  const mine = () => Object.fromEntries(fields.map((f) => [f.k, readField(f.el)]).filter(([k, v]) => v !== saved[k]));
+  viewDoc.mine = () => (view.isConnected ? mine() : {});
+  if (state.draft && state.draft.id === id) {
+    // Sitzung war beim Bearbeiten abgelaufen
+    for (const f of fields) if (f.k in state.draft.mine) setField(f.el, state.draft.mine[f.k]);
+    toast("Nicht gesicherte Eingaben sind wieder da");
+  }
+  state.draft = null;
   $("#save").onclick = (e) => busy(e.currentTarget, async () => {
-    const body = { title: $("#t").value, merchant: $("#mer").value, doc_type: $("#ty").value, doc_date: $("#dt").value || null, notes: $("#n").value, amount: $("#am").value.trim() || null, currency: $("#cu").value,
-      category_id: $("#ca").value ? Number($("#ca").value) : null, tags: $("#tg").value.split(",").map((t) => t.trim()).filter(Boolean), uncounted: !$("#cnt").checked };
-    if (d.is_owner) body.visibility = vis;
-    if ($("#or").value && $("#or").value !== d.origin) body.origin = $("#or").value;
-    await api(`/api/docs/${id}`, { method: "PATCH", json: body });
-    // zurück zur Liste, der gesicherte Beleg wird dort kurz hervorgehoben
-    state.flash = id; hud("Gesichert"); location.hash = "#/";
+    const now = mine(), body = {};
+    for (const f of fields) if (f.k in now) body[f.k] = f.to(now[f.k]);
+    if (Object.keys(body).length) await api(`/api/docs/${id}`, { method: "PATCH", json: body, wait: 60000 });
+    hud("Gesichert");
+    // zurück zur Liste, der gesicherte Beleg wird dort kurz hervorgehoben (außer man ist schon woanders)
+    if (location.hash === `#/dokument/${id}`) { state.flash = id; location.hash = "#/"; } else if ($("#list")) loadDocs();
   });
-  const re = $("#reocr");
-  if (re) re.onclick = () => busy(re, async () => { await api(`/api/docs/${id}/ocr`, { method: "POST" }); viewDoc(id); });
-  $$("[data-apply]").forEach((b) => (b.onclick = () => {
+  $("#reocr").onclick = (e) => busy(e.currentTarget, async () => { await api(`/api/docs/${id}/ocr`, { method: "POST" }); await refresh(true); });
+  const wireSuggestions = () => $$("[data-apply]").forEach((b) => (b.onclick = () => {
     const [field, value] = [b.dataset.apply, b.dataset.value];
     if (field === "title") $("#t").value = value;
     if (field === "merchant") $("#mer").value = value;
@@ -1235,9 +1393,11 @@ async function viewDoc(id) {
     haptic();
     toast("Übernommen – zum Speichern auf „Sichern“ tippen");
   }));
+  wireSuggestions();
   // QR-Code der Registrierkasse nachträglich fotografieren (lange Bons passen oft nicht auf ein Foto)
-  const qrIn = $("#qrIn");
-  if (qrIn) {
+  const wireQr = () => {
+    const qrIn = $("#qrIn");
+    if (!qrIn) return;
     let qrBtn = null;
     $$("[data-rksv]").forEach((b) => (b.onclick = () => { qrBtn = b; qrIn.click(); }));
     qrIn.onchange = () => {
@@ -1249,49 +1409,74 @@ async function viewDoc(id) {
         fd.append("file", f, f.name || "qr.jpg");
         await api(`/api/docs/${id}/rksv`, { method: "POST", form: fd });
         hud("Code übernommen"); // hud() löst selbst haptic() aus
-        viewDoc(id);
+        await refresh(true);
       });
     };
-  }
-  if (d.ocr_status === "pending") {
+  };
+  wireQr();
+  // Neuer Stand vom Server (Text erkannt, Bild zugeschnitten): an Ort und Stelle einsetzen. Eingaben, Tastatur und
+  // Position bleiben, nur unberührte Felder werden nachgefüllt.
+  const images = (x) => x.pages.map((p) => `${x.updated_at || ""}-${p.size}`); // Bild-Adressen: neu nach Drehen und Zuschneiden
+  const newImages = (n) => String(images(n)) !== String(images(d));
+  const update = (n) => {
+    const newPages = newImages(n);
+    d = n;
+    steady(() => {
+      $(".doc-nav .title-inline").textContent = docTitle(d);
+      $("#t").placeholder = d.meta.doc_type;
+      $("#reocr").classList.toggle("hidden", d.ocr_status === "pending");
+      needOption($("#ty"), d.meta.doc_type, d.meta.doc_type);
+      needOption($("#cu"), d.meta.currency, d.meta.currency);
+      if (d.category) needOption($("#ca"), d.category.id, d.category.name);
+      for (const f of fields) {
+        const v = f.from(d);
+        const fill = () => { if (readField(f.el) === saved[f.k]) { setField(f.el, v); saved[f.k] = readField(f.el); } };
+        // gerade angetippt: nichts unter dem Finger ändern, erst beim Verlassen des Feldes
+        if (f.el === document.activeElement && f.el.type !== "checkbox") f.el.addEventListener("blur", fill, { once: true }); else fill();
+      }
+      $$(".sugg-row").forEach((r) => r.remove());
+      for (const [k, html] of Object.entries(suggestionChips(d))) $(DOC_FIELDS[k][0]).closest(".cell").insertAdjacentHTML("afterend", html);
+      $("#found").innerHTML = foundHtml(d);
+    });
+    wireSuggestions(); wireQr();
+    if (newPages) loadPages(true);
+  };
+  const refresh = async (always = false) => {
+    const n = await api(`/api/docs/${id}`);
+    if (!view.isConnected) return;
+    if (always || n.ocr_status !== d.ocr_status || newImages(n)) update(n);
+    if (n.ocr_status === "pending") poll();
+  };
+  const poll = () => {
     clearTimeout(viewDoc._t);
-    const poll = async () => {
-      if (location.hash !== `#/dokument/${id}`) return;
-      try {
-        const n = await api(`/api/docs/${id}`);
-        // Foto inzwischen gedreht und zugeschnitten: nur das Bild tauschen, Eingaben bleiben stehen
-        n.pages.forEach((p, i) => { if (p.size !== d.pages[i].size) showPage(p, i, n.updated_at); });
-        d.pages = n.pages;
-        if (n.ocr_status !== "pending") viewDoc(id); else viewDoc._t = setTimeout(poll, 3000);
-      } catch { /* */ }
-    };
-    viewDoc._t = setTimeout(poll, 3000);
-  }
+    viewDoc._t = setTimeout(() => refresh().catch((e) => { if (!e.status && view.isConnected) poll(); }), 3000);
+  };
+  if (d.ocr_status === "pending") poll();
   const del = $("#del");
   if (del) del.onclick = () => openSheet(`<main><p></p><div class="group"><div class="cell sub">Das Dokument kommt in den Papierkorb und kann 30 Tage lang wiederhergestellt werden.</div>
       <button class="cell destructive" id="really">Löschen</button></div><p></p><div class="group"><button class="cell action" data-close>Abbrechen</button></div></main>`,
-    (el, close) => { $("#really", el).onclick = async () => { try { await api(`/api/docs/${id}`, { method: "DELETE" }); close(); state.docs = null; toast("In den Papierkorb verschoben"); location.hash = "#/"; } catch (err) { toast(err.message); } }; });
+    (el, close) => { $("#really", el).onclick = async () => { try { await api(`/api/docs/${id}`, { method: "DELETE" }); close(); state.docs = state.docs && state.docs.filter((x) => x.id !== id); toast("In den Papierkorb verschoben"); if (location.hash === `#/dokument/${id}`) location.hash = "#/"; else if ($("#list")) loadDocs(true); } catch (err) { toast(err.message); } }; });
   // Seiten laden (bei mehreren Dateien je Karte: Kopfzeile oben, Inhalt darunter)
   const pages = $$("#pages .page-body");
   const heads = $$("#pages .page-head .cnt");
-  const showPage = async (p, i, version) => {
+  const loadPages = (again = false) => d.pages.forEach(async (p, i) => {
+    const v = images(d)[i];
     try {
       if (p.mime === "application/pdf") {
+        if (again) return; // nur Fotos werden nach dem Speichern noch gedreht und zugeschnitten
         // PDFs als Bilder anzeigen – iOS Safari stellt PDFs in iframes nicht zuverlässig dar
         const load = async (n) => {
-          const r = await fetch(`/api/docs/${encodeURIComponent(id)}/pages/${p.page_no}/render?p=${n}`, { credentials: "same-origin" });
+          const r = await request(`/api/docs/${encodeURIComponent(id)}/pages/${p.page_no}/render?p=${n}`, { credentials: "same-origin" }, 60000);
           if (!r.ok) throw new Error();
-          const u = URL.createObjectURL(await r.blob());
-          blobUrls.push(u);
-          return [u, Number(r.headers.get("X-Page-Count") || 1)];
+          return [await pageImage(await r.blob(), n), Number(r.headers.get("X-Page-Count") || 1)];
         };
         const [first, count] = await load(1);
         pages[i].classList.add("pdf");
-        pages[i].innerHTML = `<img src="${first}" alt="Seite 1">`;
+        steady(() => pages[i].replaceChildren(first));
         for (let n = 2; n <= Math.min(count, 30); n++) {
           if (!pages[i].isConnected) return;
-          const [u] = await load(n);
-          pages[i].insertAdjacentHTML("beforeend", `<img src="${u}" alt="Seite ${n}">`);
+          const [img] = await load(n);
+          steady(() => pages[i].append(img));
         }
         if (heads[i]) heads[i].textContent = count === 1 ? "1 Seite" : `${count} Seiten`;
         const open = `<a class="linkbtn" href="/api/docs/${esc(id)}/pages/${p.page_no}" data-file="print">PDF öffnen${count > 30 ? ` (${count} Seiten)` : ""}</a>`;
@@ -1299,17 +1484,26 @@ async function viewDoc(id) {
         if (!heads[i] || count > 30) pages[i].insertAdjacentHTML("beforeend", open);
         return;
       }
-      // v: nach dem Drehen und Zuschneiden nicht das zwischengespeicherte alte Bild zeigen
-      const res = await fetch(`/api/docs/${encodeURIComponent(id)}/pages/${p.page_no}?v=${encodeURIComponent(version || "")}-${p.size}`, { credentials: "same-origin" });
+      // v: nach dem Drehen („Text neu“) nicht das zwischengespeicherte alte Bild zeigen
+      const res = await request(`/api/docs/${encodeURIComponent(id)}/pages/${p.page_no}?v=${encodeURIComponent(v)}`, { credentials: "same-origin" }, 60000);
       if (!res.ok) throw new Error();
-      const blob = await res.blob();
-      if (p.size !== d.pages[i].size) return; // inzwischen durch das fertige Bild ersetzt
-      const url = URL.createObjectURL(blob);
-      blobUrls.push(url);
-      pages[i].innerHTML = `<img src="${url}" alt="Seite ${p.page_no}">`;
-    } catch { pages[i].textContent = "Seite konnte nicht geladen werden"; }
-  };
-  d.pages.forEach((p, i) => showPage(p, i, d.updated_at));
+      const img = await pageImage(await res.blob(), p.page_no);
+      if (view.isConnected && v === images(d)[i]) steady(() => pages[i].replaceChildren(img));
+    } catch { if (!again || !$("img", pages[i])) pages[i].textContent = "Seite konnte nicht geladen werden"; }
+  });
+  loadPages();
+}
+
+// Was die Erkennung gefunden hat (wird nach der Texterkennung an Ort und Stelle erneuert)
+function foundHtml(d) {
+  return `${itemsHtml(d.meta)}
+    ${rksvHtml(d.meta.rksv, d.ocr_status === "pending")}
+    <div class="group">
+      ${d.ocr_status === "pending" ? '<div class="cell sub"><span class="spinner dark"></span> Text wird erkannt…</div>'
+        : d.ocr_status === "failed" ? '<div class="cell sub warn">Texterkennung fehlgeschlagen</div>'
+        : d.text && d.text.trim() ? `<details class="cell stack"><summary>Erkannter Text <span class="sub">· ${esc(d.text.trim().split("\n").length)} Zeilen</span></summary><pre class="ocr">${esc(d.text.trim())}</pre></details>`
+        : '<div class="cell sub">Kein Text gefunden</div>'}
+      ${d.meta.ai ? `<div class="cell sub">KI: ${esc(d.meta.ai.provider)} · ${esc(d.meta.ai.model)}</div>` : ""}</div>`;
 }
 
 // Vorschau: eine Karte je Datei. Bei mehreren Dateien (z. B. Mail-Anhänge) trägt jede Karte
@@ -1414,7 +1608,8 @@ async function viewCapture() {
   await loadShared(); // z. B. wenn vor dem Teilen erst angemeldet werden musste
   const types = await loadTypes();
   await loadCategories();
-  render(`<div class="navbar large"><h1>Erfassen</h1></div><main>
+  if (location.hash !== "#/erfassen") return; // inzwischen weiternavigiert
+  render(`<div class="navbar large"><h1>Erfassen</h1></div><main><div id="uploads"></div>
     <div class="stack-gap"><button class="btn" id="cam">${icon("camera")} Foto aufnehmen</button>
     <button class="btn secondary" id="pick">${icon("folder")} Fotos oder PDFs wählen</button></div>
     <input id="camIn" type="file" accept="image/*" capture="environment" class="hidden">
@@ -1422,7 +1617,7 @@ async function viewCapture() {
     <div class="section-title" id="pagesTitle">Seiten</div><div class="capture-pages" id="cp"></div>
     <div class="section-foot" id="pagesHint">Mehrseitige Dokumente: einfach weitere Fotos aufnehmen – sie werden als Seiten angehängt.</div>
     <div class="section-title">Sichtbarkeit</div>
-    <div class="segmented" id="vis"><button data-v="private">${"Nur für mich"}</button><button data-v="shared" class="on">Für alle</button></div>
+    <div class="segmented" id="vis"><button data-v="private">${"Nur für mich"}</button><button data-v="shared">Für alle</button></div>
     <div class="section-foot" id="visHint"></div>
     <div class="section-title">Details</div><div class="group">
       <div class="cell"><label for="ty">Art</label><select id="ty"><option value="" selected>Automatisch</option>${typeOptions(types, "")}</select></div>
@@ -1432,37 +1627,90 @@ async function viewCapture() {
     </div>
     <div class="section-foot">Leere Felder füllt SlipSnap nach der Texterkennung automatisch aus.</div>
     <div class="stack-gap"><p></p><button class="btn" id="save" disabled>Dokument sichern</button></div></main>`);
-  let vis = "shared"; // Standard: für die ganze Familie
-  const visHint = () => ($("#visHint").textContent = vis === "private"
-    ? "Wird mit deinem persönlichen Schlüssel verschlüsselt. Niemand sonst kann es sehen – auch kein Admin."
-    : "Alle Familienmitglieder können dieses Dokument sehen.");
-  visHint();
-  $$("#vis button").forEach((b) => (b.onclick = () => { vis = b.dataset.v; $$("#vis button").forEach((x) => x.classList.toggle("on", x === b)); visHint(); }));
-  $("#cam").onclick = () => $("#camIn").click();
-  $("#pick").onclick = () => $("#pickIn").click();
-  const add = (from) => (e) => { for (const f of e.target.files) state.capture.push(withOrigin(f, from)); e.target.value = ""; drawCapture(); };
-  $("#camIn").onchange = add("camera");
-  $("#pickIn").onchange = add("pick");
+  // Eingaben gehören zu den Fotos: Wie diese überstehen sie einen Wechsel der Ansicht und eine neue Anmeldung
+  const form = state.form;
+  const drawVis = () => {
+    $$("#vis button").forEach((b) => b.classList.toggle("on", b.dataset.v === form.vis));
+    $("#visHint").textContent = form.vis === "private"
+      ? "Wird mit deinem persönlichen Schlüssel verschlüsselt. Niemand sonst kann es sehen – auch kein Admin."
+      : "Alle Familienmitglieder können dieses Dokument sehen.";
+  };
+  drawVis();
+  $$("#vis button").forEach((b) => (b.onclick = () => { form.vis = b.dataset.v; drawVis(); }));
+  for (const k of ["ty", "ca", "t", "dt"]) {
+    const el = $(`#${k}`), keep = () => { form[k] = el.value; };
+    el.value = form[k]; el.oninput = el.onchange = keep;
+    if (el.selectedIndex < 0) { el.selectedIndex = 0; keep(); } // gemerkte Art oder Kategorie gibt es nicht mehr
+  }
+  state.picking = false;
+  for (const [btn, sel, from] of [["#cam", "#camIn", "camera"], ["#pick", "#pickIn", "pick"]]) {
+    const input = $(sel);
+    $(btn).onclick = () => { state.picking = true; input.click(); };
+    input.addEventListener("cancel", () => { state.picking = false; });
+    input.onchange = () => { state.picking = false; for (const f of input.files) state.capture.push(withOrigin(f, from)); input.value = ""; drawCapture(); };
+  }
   drawCapture();
-  $("#save").onclick = (e) => busy(e.currentTarget, async () => {
-    const fd = new FormData();
-    state.capture.forEach((f) => fd.append("files", f, f.name || "foto.jpg"));
-    fd.append("visibility", vis);
-    fd.append("origin", captureOrigin(state.capture[0]));
-    fd.append("doc_type", $("#ty").value);
-    fd.append("title", $("#t").value);
-    fd.append("doc_date", $("#dt").value);
-    fd.append("category_id", $("#ca").value);
-    let d;
-    try { d = await api("/api/docs", { method: "POST", form: fd }); } catch (err) {
-      if (err.status !== 409 || !err.detail || !err.detail.id) throw err;
-      // gleiche Datei gibt es schon: nicht nochmals anlegen, vorhandenes Dokument zeigen
-      state.capture = []; haptic(); toast(err.message); location.hash = `#/dokument/${err.detail.id}`; return;
+  drawUploads();
+  $("#save").onclick = () => {
+    if (!state.capture.length) return;
+    const u = { files: state.capture, form: state.form, error: "", retry: false };
+    state.capture = []; state.form = { ...CAPTURE_FORM }; // sofort frei für den nächsten Beleg
+    state.uploads.push(u);
+    viewCapture();
+    upload(u);
+  };
+}
+
+// Belege gehen im Hintergrund an den Server und bleiben samt Eingaben erhalten, bis er sie bestätigt hat
+async function upload(u) {
+  u.error = ""; drawUploads();
+  const fd = new FormData();
+  u.files.forEach((f) => fd.append("files", f, f.name || "foto.jpg"));
+  fd.append("visibility", u.form.vis);
+  fd.append("origin", captureOrigin(u.files[0]));
+  fd.append("doc_type", u.form.ty);
+  fd.append("title", u.form.t);
+  fd.append("doc_date", u.form.dt);
+  fd.append("category_id", u.form.ca);
+  let id, msg = "";
+  try {
+    // nach 5 Minuten aufgeben, bei großen Dateien später (für eine langsame Leitung mit 50 KB/s)
+    const d = await api("/api/docs", { method: "POST", form: fd, wait: 300000 + u.files.reduce((n, f) => n + f.size, 0) / 50 });
+    id = d.id;
+    if (d.duplicates && d.duplicates.length) msg = "Gesichert – diesen Beleg gibt es vermutlich schon";
+  } catch (err) {
+    if (err.status !== 409 || !err.detail || !err.detail.id) {
+      // ohne Verbindung oder Anmeldung: später von selbst wiederholen (resend), sonst entscheidet der Benutzer
+      u.error = err.message; u.retry = !err.status || err.status === 401;
+      drawUploads(); toast(`Beleg noch nicht gesichert: ${err.message}`); return;
     }
-    state.capture = [];
-    if (d.duplicates && d.duplicates.length) { haptic(); toast("Gesichert – diesen Beleg gibt es vermutlich schon"); } else hud("Gesichert");
-    location.hash = `#/dokument/${d.id}`;
-  });
+    // gleiche Datei gibt es schon: nicht nochmals anlegen, vorhandenes Dokument zeigen
+    id = err.detail.id; msg = err.message;
+  }
+  state.uploads = state.uploads.filter((x) => x !== u);
+  drawUploads();
+  if (msg) { haptic(); toast(msg); } else hud("Gesichert");
+  // Fertiges Dokument nur öffnen, wenn hier niemand schon den nächsten Beleg begonnen hat
+  const next = state.uploads.length || state.capture.length || state.picking || Object.keys(CAPTURE_FORM).some((k) => state.form[k] !== CAPTURE_FORM[k]);
+  if (location.hash === "#/erfassen" && !next) location.hash = `#/dokument/${id}`;
+  else if ($("#list") && !state.sel) loadDocs(true);
+}
+function resend() { state.uploads.filter((u) => u.error && u.retry).forEach(upload); }
+
+function drawUploads() {
+  const cta = $("#tabbar .cta"), failed = state.uploads.some((u) => u.error), el = $("#uploads");
+  cta.classList.toggle("failed", failed);
+  cta.setAttribute("aria-label", failed ? "Erfassen, ein Beleg ist noch nicht gesichert" : "Erfassen");
+  if (!el) return;
+  el.innerHTML = state.uploads.length ? `<div class="group">${state.uploads.map((u, i) => `<div class="cell">${u.error ? "" : '<span class="spinner dark"></span>'}
+    <div class="grow"><div class="ellipsis">${esc(u.form.t || (u.files.length === 1 ? "1 Seite" : `${u.files.length} Seiten`))}${u.form.vis === "private" ? " · Nur für mich" : ""}</div>
+    <div class="sub">${u.error ? `Noch nicht gesichert: ${esc(u.error)}` : "Wird gesichert…"}</div></div></div>
+    ${u.error ? `<div class="cell"><button class="navbtn" data-again="${i}">Nochmal versuchen</button><span class="grow"></span><button class="navbtn destructive-text" data-drop="${i}">Verwerfen</button></div>` : ""}`).join("")}</div><p></p>` : "";
+  $$("[data-again]", el).forEach((b) => (b.onclick = () => upload(state.uploads[+b.dataset.again])));
+  $$("[data-drop]", el).forEach((b) => (b.onclick = () => {
+    if (b.dataset.confirm !== "1") { b.dataset.confirm = "1"; b.textContent = "Wirklich?"; return; }
+    state.uploads.splice(+b.dataset.drop, 1); drawUploads();
+  }));
 }
 
 // Herkunft je Datei merken; fürs Dokument zählt die erste Seite
@@ -1522,7 +1770,7 @@ function viewSettings() {
       <button class="cell action" id="go">Neuen Schlüssel erzeugen</button></div><p></p><div class="group"><button class="cell action" data-close>Abbrechen</button></div></main>`,
     (el, close) => { $("#go", el).onclick = async () => { try { const r = await api("/api/recovery-code", { method: "POST" }); close(); await showRecoveryCode(r.recovery_code); tokenRevoked(r); } catch (e) { toast(e.message); } }; });
   $("#pp").onclick = async () => { const p = await askPassphrase(); if (p) { try { const r = await api("/api/passphrase", { method: "POST", json: { passphrase: p } }); toast("Passphrase gespeichert"); tokenRevoked(r); } catch (e) { toast(e.message); } } };
-  $("#lo").onclick = async () => { await api("/api/logout", { method: "POST" }); state.user = null; state.docs = null; state.favs = null; location.hash = "#/"; route(); };
+  $("#lo").onclick = async () => { try { await api("/api/logout", { method: "POST" }); } catch (e) { toast(e.message); return; } state.user = null; state.docs = null; state.favs = null; location.hash = "#/"; route(); };
 }
 
 // ---------------------------------------------------------------- E-Mail-Import (Admin)
@@ -1534,6 +1782,7 @@ function mailStatus(a) {
 }
 
 async function viewMailAccounts() {
+  if (location.hash !== "#/email-import") return; // während eines langen Abrufs weiternavigiert
   setTabs("settings");
   const [{ accounts }, { users }] = await Promise.all([api("/api/mail-import"), api("/api/users")]);
   const owner = (id) => (users.find((u) => u.id === id) || {}).display_name || "";
@@ -1553,6 +1802,7 @@ async function viewMailAccounts() {
 }
 
 async function viewMailImport(id) {
+  if (location.hash !== `#/email-import/${id}`) return; // während eines langen Abrufs weiternavigiert
   setTabs("settings");
   const isNew = id === "neu";
   const [{ accounts, intervals }, { users }] = await Promise.all([api("/api/mail-import"), api("/api/users")]);
@@ -1631,6 +1881,7 @@ async function viewMailImport(id) {
 
 // ---------------------------------------------------------------- KI-Erkennung (Admin)
 async function viewAiSettings(results = null) {
+  if (location.hash !== "#/ki-erkennung") return; // während eines langen Tests weiternavigiert
   setTabs("settings");
   const cfg = await api("/api/ai-settings");
   const sw = (id, label, on) => `<div class="cell"><span class="grow">${label}</span><label class="switch"><input type="checkbox" id="${id}" ${on ? "checked" : ""}><span></span></label></div>`;
@@ -1688,7 +1939,7 @@ async function viewAiSettings(results = null) {
     const sel = $(".psel", g);
     if (!sel || !$(".purl", g).value) { if (sel) sel.closest(".cell").remove(); return; }
     try {
-      const { models } = await api(`/api/ai-settings/models/${encodeURIComponent(g.dataset.pid)}`);
+      const { models } = await api(`/api/ai-settings/models/${encodeURIComponent(g.dataset.pid)}`, { wait: 60000 });
       const cur = $(".pmod", g).value.split(",").map((m) => m.trim()).filter(Boolean);
       const label = (m) => `${m.id}${m.vision === true ? " · Bild" : m.vision === false ? " · nur Text" : ""}`;
       sel.innerHTML = `<option value="">${models.length ? "Modell wählen …" : "Keine Modelle gefunden"}</option>` +
@@ -1936,14 +2187,14 @@ function fileNameFrom(res, fallback) {
 }
 
 async function fetchFile(url) {
-  const res = await fetch(url, { credentials: "same-origin" });
-  if (res.status === 401) { state.user = null; route(); throw new Error("Bitte neu anmelden"); }
+  const res = await request(url, { credentials: "same-origin" }, 1800000); // ein großer Export darf dauern
+  if (res.status === 401) throw loginNeeded();
   if (!res.ok) {
     let msg = `Fehler ${res.status}`;
     try { const j = await res.json(); if (typeof j.detail === "string") msg = j.detail; } catch { /* */ }
     throw new Error(msg);
   }
-  const blob = await res.blob();
+  const blob = await res.blob().catch(() => { throw unreachable(); });
   return new File([blob], fileNameFrom(res, url.split("/").pop().split("?")[0]), { type: blob.type || "application/octet-stream" });
 }
 
@@ -2146,7 +2397,7 @@ function targetSetupSheet(pid, t, redirect, onDone) {
 }
 
 async function targetFilesSheet(pid, t) {
-  const { files } = await api(`/api/backup/targets/${pid}/files`);
+  const { files } = await api(`/api/backup/targets/${pid}/files`, { wait: 120000 });
   openSheet(`${sheetNav(`Backups in ${t.name}`, "Fertig")}<main>
     <div class="section-title"></div><div class="group">${files.length ? files.map((f, i) => `
       <button class="cell" data-i="${i}"><div class="grow"><div class="ellipsis">${esc(f.name.replace("SlipSnap-Backup-", "").replace(".slipsnap", "").replace("_", " "))}</div>
@@ -2246,4 +2497,9 @@ async function viewBackup(params) {
 
 // ---------------------------------------------------------------- Start
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
-refreshStatus().then(route).catch((e) => { $("#app").innerHTML = `<div class="empty"><h2>Keine Verbindung</h2><p>${esc(e.message)}</p></div>`; });
+async function start() {
+  const slow = setTimeout(() => { if (!$("#app").innerHTML) $("#app").innerHTML = '<div class="empty"><span class="spinner dark"></span> Verbinde…</div>'; }, 700);
+  try { await refreshStatus(); } catch (e) { return showFail($("#app"), e, start); } finally { clearTimeout(slow); }
+  return route();
+}
+start();

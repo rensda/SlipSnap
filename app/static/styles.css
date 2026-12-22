@@ -332,6 +332,10 @@ select.plain { background: none; border: 0; color: var(--accent); font: inherit;
   .tabbar a.cta.on span:last-child { color: var(--accent); }
 }
 
+/* Beleg noch nicht gesichert: Punkt am Kamera-Button */
+.tabbar a.cta.failed .ico { position: relative; }
+.tabbar a.cta.failed .ico::after { content: ""; position: absolute; top: 1px; right: 1px; width: 14px; height: 14px; border-radius: 50%; background: var(--red); border: 2px solid var(--card); }
+
 /* „Gesichert“-Bestätigung */
 .hud { position: fixed; left: 50%; top: 42%; z-index: 120; transform: translate(-50%, -50%) scale(.85); opacity: 0; pointer-events: none;
   width: 156px; padding: 22px 12px 18px; border-radius: 18px; text-align: center; color: var(--label); font-weight: 600; font-size: 16px;

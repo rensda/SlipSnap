@@ -4,6 +4,7 @@
 const CACHE = "slipsnap-shell-v3";
 const SHARE = "slipsnap-share";
 const SHELL = ["/", "/static/styles.css", "/static/app.js", "/static/icons/icon-512.png", "/manifest.webmanifest"];
+let silentUntil = 0;
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -29,11 +30,19 @@ self.addEventListener("fetch", (e) => {
     return;
   }
   if (e.request.method !== "GET" || url.origin !== location.origin || url.pathname.startsWith("/api/")) return;
-  // Netzwerk zuerst (damit Updates sofort ankommen), Cache nur offline
-  e.respondWith(
-    fetch(e.request).then((res) => {
-      if (res.ok && SHELL.includes(url.pathname)) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
-      return res;
-    }).catch(() => caches.match(e.request, { ignoreSearch: true }))
-  );
+  // Netzwerk zuerst (damit Updates sofort ankommen). Antwortet der Server nicht (Handy nicht im Heimnetz) oder nur der
+  // Proxy davor (Neustart), kommt nach höchstens 3 Sekunden die gespeicherte Hülle statt einer weißen Seite
+  const net = fetch(e.request).then((res) => {
+    if (res.ok && SHELL.includes(url.pathname)) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
+    return res;
+  });
+  e.waitUntil(net.catch(() => {}));
+  const late = new Promise((r) => setTimeout(r, Date.now() < silentUntil ? 0 : 3000));
+  e.respondWith((async () => {
+    const res = await Promise.race([net, late]).catch(() => null);
+    if (res && res.status < 500) return res;
+    silentUntil = Date.now() + 5000; // die übrigen Dateien der Hülle nicht nochmals je 3 Sekunden abwarten
+    // zuerst genau diese Version: sonst käme die älteste gespeicherte
+    return (await caches.match(e.request)) || (await caches.match(e.request, { ignoreSearch: true })) || net;
+  })());
 });
