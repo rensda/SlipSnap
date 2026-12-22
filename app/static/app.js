@@ -322,7 +322,7 @@ function showRecoveryCode(code) {
 
 // ---------------------------------------------------------------- Zustand und Routing
 const CAPTURE_FORM = { vis: "shared", ty: "", ca: "", t: "", dt: "" }; // Standard: für die ganze Familie
-const state = { user: null, setupRequired: false, version: "", docs: null, summary: null, filter: "all", query: "", capture: [],
+const state = { user: null, setupRequired: false, version: "", docs: null, summary: null, filter: "all", query: "", capture: [], shared: [],
   form: { ...CAPTURE_FORM }, uploads: [], picking: false, draft: null, place: null, back: "", last: null, build: "",
   filters: { year: "", month: "", category: "", doc_type: "", tag: "", owner: "", merchant: "", counted: "" }, ovOwner: "", ovMerchant: "", owners: {}, categories: null, types: null };
 
@@ -361,7 +361,7 @@ function sessionLost() {
 
 function signedIn() {
   const other = state.last && state.last !== state.user.id;
-  const open = state.capture.length || state.uploads.length || state.draft;
+  const open = state.capture.length || state.shared.length || state.uploads.length || state.draft;
   const back = (!other && state.back) || "#/";
   state.back = "";
   if (other || (state.build !== state.version && !open)) {
@@ -463,7 +463,7 @@ async function show() {
   if (hash === "/" || hash === "") return viewDocs();
   if (hash.startsWith("/dokument/")) return viewDoc(hash.split("/")[2]);
   if (hash === "/erfassen") return viewCapture();
-  if (hash === "/geteilt") return takeShared();
+  if (hash === "/geteilt") return location.replace("#/erfassen"); // holt die geteilten Dateien ab
   if (hash === "/uebersicht") return viewOverview();
   if (hash.split("?")[0] === "/trends") return viewTrends(new URLSearchParams(hash.split("?")[1] || ""));
   if (hash === "/kategorien") return viewCategories();
@@ -1587,23 +1587,21 @@ function typeOptions(types, current) {
 }
 
 // ---------------------------------------------------------------- Erfassen
-// Über das Teilen-Menü (Android) empfangene Dateien vom Service Worker übernehmen
-async function takeShared() {
-  await loadShared();
-  location.replace("#/erfassen");
-}
-
+// Über das Teilen-Menü (Android) empfangene Dateien vom Service Worker abholen. Auch eine fremde Webseite
+// kann an /share senden, ohne dass sich das unterscheiden lässt: erst nach „Übernehmen“ werden es Seiten.
 async function loadShared() {
   if (!window.caches) return;
   try {
     if (await caches.has("slipsnap-share")) {
       const cache = await caches.open("slipsnap-share");
+      const files = [];
       for (const req of await cache.keys()) {
         const res = await cache.match(req);
         const blob = await res.blob();
-        state.capture.push(withOrigin(new File([blob], decodeURIComponent(res.headers.get("X-Name") || "datei"), { type: blob.type }), "share"));
+        files.push(withOrigin(new File([blob], decodeURIComponent(res.headers.get("X-Name") || "datei"), { type: blob.type }), "share"));
       }
       await caches.delete("slipsnap-share");
+      state.shared.push(...files);
     }
   } catch (e) { toast("Geteilte Dateien konnten nicht übernommen werden"); }
 }
@@ -1615,6 +1613,7 @@ async function viewCapture() {
   await loadCategories();
   if (location.hash !== "#/erfassen") return; // inzwischen weiternavigiert
   render(`<div class="navbar large"><h1>Erfassen</h1></div><main><div id="uploads"></div>
+    <div id="shared"></div>
     <div class="stack-gap"><button class="btn" id="cam">${icon("camera")} Foto aufnehmen</button>
     <button class="btn secondary" id="pick">${icon("folder")} Fotos oder PDFs wählen</button></div>
     <input id="camIn" type="file" accept="image/*" capture="environment" class="hidden">
@@ -1696,7 +1695,7 @@ async function upload(u) {
   drawUploads();
   if (msg) { haptic(); toast(msg); } else hud("Gesichert");
   // Fertiges Dokument nur öffnen, wenn hier niemand schon den nächsten Beleg begonnen hat
-  const next = state.uploads.length || state.capture.length || state.picking || Object.keys(CAPTURE_FORM).some((k) => state.form[k] !== CAPTURE_FORM[k]);
+  const next = state.uploads.length || state.capture.length || state.shared.length || state.picking || Object.keys(CAPTURE_FORM).some((k) => state.form[k] !== CAPTURE_FORM[k]);
   if (location.hash === "#/erfassen" && !next) location.hash = `#/dokument/${id}`;
   else if ($("#list") && !state.sel) loadDocs(true);
 }
@@ -1730,12 +1729,24 @@ function drawCapture() {
   const cp = $("#cp");
   if (!cp) return;
   revokeBlobs();
-  cp.innerHTML = state.capture.map((f, i) => {
-    let inner = `${icon("pdf")}`;
-    if (f.type.startsWith("image/") && !/hei[cf]/.test(f.type)) { const u = URL.createObjectURL(f); blobUrls.push(u); inner = `<img src="${u}" alt="">`; }
-    else if (f.type.startsWith("image/")) inner = `${icon("photo")}`;
-    return `<div class="cp">${inner}<span class="no">${i + 1}</span><button class="rm" data-i="${i}" aria-label="Entfernen">${icon("x")}</button></div>`;
-  }).join("");
+  const preview = (f) => {
+    if (!f.type.startsWith("image/")) return icon("pdf");
+    if (/hei[cf]/.test(f.type)) return icon("photo");
+    const u = URL.createObjectURL(f); blobUrls.push(u);
+    return `<img src="${u}" alt="">`;
+  };
+  const sh = $("#shared"), n = state.shared.length;
+  sh.innerHTML = n ? `<div class="section-title">${n === 1 ? "Geteilte Datei" : `${n} geteilte Dateien`}</div>
+    <div class="group">${state.shared.map((f) => `<div class="cell shared-file"><span class="thumb">${preview(f)}</span>
+      <div class="grow"><div class="ellipsis">${esc(f.name)}</div><div class="sub">${fmtSize(f.size)}</div></div></div>`).join("")}</div>
+    <div class="section-foot">Hast du ${n === 1 ? "diese Datei" : "diese Dateien"} gerade selbst geteilt? Wenn nicht, bitte verwerfen.</div>
+    <div class="stack-gap shared-ask"><button class="btn" id="shOk">Übernehmen</button><button class="btn secondary" id="shNo">Verwerfen</button></div>` : "";
+  if (n) {
+    $("#shOk").onclick = () => { state.capture.push(...state.shared); state.shared = []; drawCapture(); };
+    $("#shNo").onclick = () => { state.shared = []; drawCapture(); toast("Verworfen"); };
+  }
+  cp.innerHTML = state.capture.map((f, i) =>
+    `<div class="cp">${preview(f)}<span class="no">${i + 1}</span><button class="rm" data-i="${i}" aria-label="Entfernen">${icon("x")}</button></div>`).join("");
   $$(".rm", cp).forEach((b) => (b.onclick = () => { state.capture.splice(+b.dataset.i, 1); drawCapture(); }));
   const has = state.capture.length > 0;
   $("#save").disabled = !has;
