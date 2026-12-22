@@ -1319,8 +1319,9 @@ async function viewDoc(id) {
   clearTimeout(viewDoc._t);
   setTabs("docs");
   revokeBlobs();
+  const url = `/api/docs/${encodeURIComponent(id)}`; // id kommt aus der Adresszeile
   let d;
-  try { d = await api(`/api/docs/${id}`); } catch (e) { if (e.status !== 404) throw e; toast(e.message); location.hash = "#/"; return; }
+  try { d = await api(url); } catch (e) { if (e.status !== 404) throw e; toast(e.message); location.hash = "#/"; return; }
   const types = await loadTypes();
   // neu laden, wenn jemand anderer inzwischen eine Kategorie angelegt hat
   await loadCategories(!!d.category && !(state.categories || []).some((c) => c.id === d.category.id));
@@ -1389,17 +1390,17 @@ async function viewDoc(id) {
     document.activeElement.blur(); // Safari lässt das Feld aktiv: erst nachfüllen, was update() dafür aufgeschoben hat
     if (d.ocr_status === "pending" && mine().amount) {
       // Vielleicht ist die Erkennung eben fertig geworden: neuen Stand holen, sonst käme deren Währung zum eigenen Betrag
-      const r = await request(`/api/docs/${id}`), n = r.ok && await r.json().catch(() => null);
+      const r = await request(url), n = r.ok && await r.json().catch(() => null);
       if (n && n.ocr_status !== "pending" && view.isConnected) update(n);
     }
     const now = mine(), body = {};
     for (const f of fields) if (f.k in now) body[f.k] = f.to(now[f.k]);
-    if (Object.keys(body).length) await api(`/api/docs/${id}`, { method: "PATCH", json: body, wait: 60000 });
+    if (Object.keys(body).length) await api(url, { method: "PATCH", json: body, wait: 60000 });
     hud("Gesichert");
     // zurück zur Liste, der gesicherte Beleg wird dort kurz hervorgehoben (außer man ist schon woanders)
     if (location.hash === `#/dokument/${id}`) { state.flash = id; location.hash = "#/"; } else if ($("#list")) loadDocs();
   });
-  $("#reocr").onclick = (e) => busy(e.currentTarget, async () => { await api(`/api/docs/${id}/ocr`, { method: "POST" }); await refresh(true); });
+  $("#reocr").onclick = (e) => busy(e.currentTarget, async () => { await api(`${url}/ocr`, { method: "POST" }); await refresh(true); });
   const wireSuggestions = () => $$("[data-apply]").forEach((b) => (b.onclick = () => {
     const [field, value] = [b.dataset.apply, b.dataset.value];
     if (field === "title") $("#t").value = value;
@@ -1425,7 +1426,7 @@ async function viewDoc(id) {
       busy(qrBtn, async () => {
         const fd = new FormData();
         fd.append("file", f, f.name || "qr.jpg");
-        await api(`/api/docs/${id}/rksv`, { method: "POST", form: fd });
+        await api(`${url}/rksv`, { method: "POST", form: fd });
         hud("Code übernommen"); // hud() löst selbst haptic() aus
         await refresh(true);
       });
@@ -1468,7 +1469,7 @@ async function viewDoc(id) {
     if (newPages) loadPages(true);
   };
   const refresh = async (always = false) => {
-    const n = await api(`/api/docs/${id}`);
+    const n = await api(url);
     if (!view.isConnected) return;
     if (always || n.ocr_status !== d.ocr_status || newImages(n)) update(n);
     if (n.ocr_status === "pending") poll();
@@ -1481,7 +1482,7 @@ async function viewDoc(id) {
   const del = $("#del");
   if (del) del.onclick = () => openSheet(`<main><p></p><div class="group"><div class="cell sub">Das Dokument kommt in den Papierkorb und kann 30 Tage lang wiederhergestellt werden.</div>
       <button class="cell destructive" id="really">Löschen</button></div><p></p><div class="group"><button class="cell action" data-close>Abbrechen</button></div></main>`,
-    (el, close) => { $("#really", el).onclick = async () => { try { await api(`/api/docs/${id}`, { method: "DELETE" }); close(); state.docs = state.docs && state.docs.filter((x) => x.id !== id); toast("In den Papierkorb verschoben"); if (location.hash === `#/dokument/${id}`) location.hash = "#/"; else if ($("#list")) loadDocs(true); } catch (err) { toast(err.message); } }; });
+    (el, close) => { $("#really", el).onclick = async () => { try { await api(url, { method: "DELETE" }); close(); state.docs = state.docs && state.docs.filter((x) => x.id !== id); toast("In den Papierkorb verschoben"); if (location.hash === `#/dokument/${id}`) location.hash = "#/"; else if ($("#list")) loadDocs(true); } catch (err) { toast(err.message); } }; });
   // Seiten laden (bei mehreren Dateien je Karte: Kopfzeile oben, Inhalt darunter)
   const pages = $$("#pages .page-body");
   const heads = $$("#pages .page-head .cnt");
