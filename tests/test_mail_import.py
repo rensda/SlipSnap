@@ -819,3 +819,36 @@ def test_unclosed_encoded_words_in_subject_and_sender_are_fast():
     assert _text("=?x?q?a" * 30_000).startswith("=?x?q?a")
     assert time.monotonic() - t < 1
     assert _text("=?utf-8?q?Rechnung_f=C3=BCr?= Anna") == "Rechnung für Anna"
+
+
+def start_import(app, admin, fake, **cfg):
+    """Postfach einrichten und die Antwort eines Abrufs liefern."""
+    ctx = app.state.ctx
+    ctx.mail = MailImporter(ctx, connect_fn=lambda cfg: fake)
+    me = next(u["id"] for u in admin.client.get("/api/users").json()["users"])
+    ctx.mail.save(**{"owner_id": me, "host": "imap.example.com", "username": "x", "password": "y", **cfg})
+    return ctx.mail.run()
+
+
+def test_broken_characters_in_headers_do_not_break_lists(app, admin):
+    """Einzelne Surrogate (hier aus utf-7) lassen sich nicht als UTF-8 ausliefern: Listen müssen trotzdem laden."""
+    raw = message("PLATZ", parts=[(pdf_bytes(), "application", "pdf", "r.pdf", False)])
+    raw = raw.replace(b"Subject: PLATZ", b"Subject: Rechnung =?utf-7?q?+2AA-?=")
+    raw = raw.replace(b'filename="r.pdf"', b"filename*=utf-7''r+2AA-.pdf")
+    fake = FakeImap({
+        b"1": raw,
+        b"2": b"From: =?utf-7?q?+2AA-?= <a@b.c>\r\nSubject: =?utf-7?q?+2AA-?=\r\n"
+              b"Content-Type: text/x-foo; name*=utf-7''+2AA-\r\n\r\nhi\r\n",
+    })
+    r = start_import(app, admin, fake)
+    assert (r["ok"], r["imported"], r["skipped"]) == (True, 1, 1), r
+    docs = admin.client.get("/api/docs").json()["documents"]
+    assert docs[0]["meta"]["notes"] == "Per E-Mail von rechnung@shop.example: Rechnung ?"
+    assert docs[0]["meta"]["original_names"] == ["r?.pdf"]
+    entry = first(admin)["skipped_log"][0]
+    assert entry["subject"] == "?" and entry["parts"] == ["text/x-foo (?)"]
+
+
+def test_undecodable_header_is_returned_clean():
+    from app.mail_import import _text
+    assert _text("=?undefined?q?x?= \ud800") == "=?undefined?q?x?= ?"

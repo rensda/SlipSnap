@@ -17,7 +17,7 @@ from email.header import decode_header, make_header
 from email.message import Message
 from email.utils import parseaddr
 
-from . import mail_pdf
+from . import mail_pdf, textsafe
 
 log = logging.getLogger("slipsnap.mail")
 
@@ -42,9 +42,9 @@ def _text(value: str | None) -> str:
         return ""
     value = str(value)[:MAX_HEADER]
     try:
-        return str(make_header(decode_header(value)))
+        return textsafe.clean(str(make_header(decode_header(value))))
     except Exception:  # noqa: BLE001
-        return value
+        return textsafe.clean(value)
 
 
 def _sniff(data: bytes) -> str | None:
