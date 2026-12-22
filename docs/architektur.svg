@@ -32,8 +32,9 @@
 <rect x="320" y="105" width="700" height="575" rx="6" fill="#d5e8d4" stroke="#82b366"/>
 <text x="332" y="127" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1a1a1a">Container SlipSnap · ghcr.io/rensda/slipsnap · Python 3.14 · läuft als 99:100 · read-only</text>
 <rect x="340" y="145" width="660" height="50" rx="8" fill="#d5e8d4" stroke="#82b366"/>
-<text x="670.0" y="166.6" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Uvicorn + FastAPI · HTTPS :8443</text>
-<text x="670.0" y="180.7" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Content-Security-Policy · Origin-Prüfung bei schreibenden Aufrufen · Sitzungen nur im Arbeitsspeicher</text>
+<text x="670.0" y="159.7" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Uvicorn + FastAPI · HTTPS :8443</text>
+<text x="670.0" y="173.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">CSP · Origin-Prüfung bei schreibenden Aufrufen · Sitzungen nur im Arbeitsspeicher · Hinweise für Admins</text>
+<text x="670.0" y="187.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">(Zertifikat, Backup, Platz)</text>
 <rect x="340" y="215" width="206" height="115" rx="8" fill="#d5e8d4" stroke="#82b366"/>
 <text x="443.0" y="255.3" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Anmeldung</text>
 <text x="443.0" y="269.4" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Passkeys, Benutzer und Admin,</text>
@@ -50,27 +51,28 @@
 <text x="897.0" y="276.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">PDF (durchsuchbar), Drucken, ZIP</text>
 <text x="897.0" y="290.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">mit PDFs + Übersicht.csv</text>
 <rect x="340" y="350" width="206" height="130" rx="8" fill="#d5e8d4" stroke="#82b366"/>
-<text x="443.0" y="384.1" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Aufbereitung beim Erfassen</text>
-<text x="443.0" y="398.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">PDF entschärfen · Bild aufrecht</text>
-<text x="443.0" y="411.9" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">drehen, EXIF/GPS entfernen,</text>
-<text x="443.0" y="425.7" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">begradigen, zuschneiden ohne</text>
-<text x="443.0" y="439.4" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Textverlust · max. 3000 px ·</text>
-<text x="443.0" y="453.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Duplikate per SHA-256</text>
+<text x="443.0" y="390.9" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Aufbereitung beim Erfassen</text>
+<text x="443.0" y="405.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">PDF entschärfen · Bild</text>
+<text x="443.0" y="418.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">dekodieren, EXIF/GPS entfernen ·</text>
+<text x="443.0" y="432.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Duplikate per SHA-256 · sofort</text>
+<text x="443.0" y="446.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">verschlüsselt ablegen</text>
 <rect x="567" y="350" width="206" height="130" rx="8" fill="#d5e8d4" stroke="#82b366"/>
-<text x="670.0" y="384.1" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">OCR-Worker</text>
-<text x="670.0" y="398.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">RapidOCR (ONNX) + Tesseract,</text>
-<text x="670.0" y="411.9" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Poppler · Händler, Datum, Betrag,</text>
-<text x="670.0" y="425.7" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Art · RKSV-QR-/Strichcode</text>
-<text x="670.0" y="439.4" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">(zxing-cpp) · optional</text>
-<text x="670.0" y="453.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">KI-Erkennung</text>
+<text x="670.0" y="370.3" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">OCR-Worker</text>
+<text x="670.0" y="384.4" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Foto drehen, begradigen,</text>
+<text x="670.0" y="398.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">zuschneiden ohne Textverlust,</text>
+<text x="670.0" y="411.9" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">max. 3000 px · RapidOCR (ONNX) +</text>
+<text x="670.0" y="425.7" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Tesseract, Poppler · Händler,</text>
+<text x="670.0" y="439.4" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Datum, Betrag, Art, Kategorie ·</text>
+<text x="670.0" y="453.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">RKSV-Code (zxing-cpp) · optional</text>
+<text x="670.0" y="466.9" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">KI</text>
 <rect x="794" y="350" width="206" height="130" rx="8" fill="#d5e8d4" stroke="#82b366"/>
 <text x="897.0" y="377.2" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Hintergrunddienste</text>
 <text x="897.0" y="391.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">E-Mail-Import (IMAP): AGB &amp; Co.</text>
 <text x="897.0" y="405.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">weglassen, Rechnung im Mailtext →</text>
 <text x="897.0" y="418.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">PDF (WeasyPrint, lädt nichts</text>
-<text x="897.0" y="432.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">nach) · Backups nach Zeitplan mit</text>
-<text x="897.0" y="446.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Aufbewahrung · Papierkorb leeren</text>
-<text x="897.0" y="460.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">(30 Tage)</text>
+<text x="897.0" y="432.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">nach) · Backups nach Zeitplan,</text>
+<text x="897.0" y="446.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">mit Nachholen und Belegprüfung ·</text>
+<text x="897.0" y="460.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Papierkorb (30 Tage)</text>
 <rect x="340" y="500" width="660" height="120" rx="8" fill="#ffe6cc" stroke="#d79b00"/>
 <text x="670.0" y="519.0" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Verschlüsselung (AES-256-GCM · HKDF · Argon2id)</text>
 <text x="354.0" y="541.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="start" fill="#1a1a1a">• Master-Schlüssel (/keys) → Datenbank-Schlüssel (SQLCipher) und Familienschlüssel</text>
@@ -112,8 +114,8 @@
 <text x="1092" y="252" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1a1a1a">Internet (optional)</text>
 <rect x="1100" y="265" width="220" height="60" rx="8" fill="#f5f5f5" stroke="#666666"/>
 <text x="1210.0" y="284.7" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">E-Mail-Postfächer</text>
-<text x="1210.0" y="298.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">IMAP, ein oder mehrere Konten, nur</text>
-<text x="1210.0" y="312.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">ungelesene Mails</text>
+<text x="1210.0" y="298.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">IMAP, ein oder mehrere Konten, neue</text>
+<text x="1210.0" y="312.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Mails</text>
 <rect x="1100" y="340" width="220" height="60" rx="8" fill="#f5f5f5" stroke="#666666"/>
 <text x="1210.0" y="359.7" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">OneDrive</text>
 <text x="1210.0" y="373.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Microsoft Graph, OAuth (eigene</text>
