@@ -739,7 +739,8 @@ function applyParams(qs) {
 
 function saveFavSheet() {
   const params = docParams().toString();
-  const suggestion = state.query.trim() || (state.filters.year ? `${state.filters.tag || "Belege"} ${state.filters.year}` : "");
+  const { year, merchant, tag } = state.filters;
+  const suggestion = (state.query.trim() || (year || merchant ? `${merchant || tag || "Belege"} ${year}`.trim() : "")).slice(0, 40);
   openSheet(`${sheetNav("Als Favorit merken", "Abbrechen", '<button class="navbtn right" id="ok">Sichern</button>')}<main>
     <div class="section-title"></div><div class="group"><div class="cell"><input id="fn" class="left" placeholder="Name, z. B. Steuer 2026" maxlength="40" value="${esc(suggestion)}"></div></div>
     <div class="section-foot">Speichert die aktuelle Suche und alle Filter. Nur du siehst deine Favoriten.</div></main>`, (el, close) => {

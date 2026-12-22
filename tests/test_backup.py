@@ -122,6 +122,33 @@ def test_restore_on_fresh_install(tmp_path, settings, admin):
     app2.state.ctx.ocr.wait(60)
 
 
+def test_restore_of_older_backup_migrates(app, settings, family):
+    """Backup aus der Zeit vor Migration 12: beim Einspielen kommt die Datenbank auf den aktuellen Stand."""
+    admin, _ = family
+    c = admin.client
+    cat = c.post("/api/categories", json={"name": "Hund", "color": "#123456"}).json()["id"]
+    doc = admin.upload("shared", title="Tierarzt", category_id=str(cat)).json()["id"]
+    c.post("/api/filters", json={"name": "Hund", "params": f"category={cat}"})
+    with app.state.ctx.db.transaction() as conn:  # Stand vor Migration 12
+        conn.execute("CREATE TABLE alt (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, "
+                     "color TEXT NOT NULL DEFAULT '#8E8E93', sort INTEGER NOT NULL DEFAULT 0)")
+        conn.execute("INSERT INTO alt SELECT id, name, color, sort FROM categories")
+        conn.execute("DROP TABLE categories")
+        conn.execute("ALTER TABLE alt RENAME TO categories")
+        conn.execute("DELETE FROM schema_version WHERE version > 11")
+    c.post("/api/backup/passphrase", json={"passphrase": PASS})
+    blob = c.get("/api/backup/download").content
+    r = c.post("/api/backup/restore", data={"passphrase": PASS}, files={"file": ("b.slipsnap", blob, "application/octet-stream")})
+    assert r.status_code == 200 and r.json()["manifest"]["schema_version"] == 11
+    assert app.state.ctx.db.current_version() >= 12
+    assert admin.login().status_code == 200
+    assert c.get(f"/api/docs/{doc}").json()["category"] == {"id": cat, "name": "Hund", "color": "#123456"}
+    assert c.get("/api/filters").json()["filters"][0]["params"] == f"category={cat}"
+    c.delete(f"/api/categories/{cat}")
+    assert c.post("/api/categories", json={"name": "Schule"}).json()["id"] > cat
+    assert c.get(f"/api/docs/{doc}").json()["category"] is None
+
+
 class FakeDrive:
     """Minimaler Google-Drive- und Token-Server für httpx.MockTransport."""
 

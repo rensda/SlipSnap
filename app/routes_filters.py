@@ -12,7 +12,7 @@ from .context import AppContext
 from .deps import CurrentUser, ctx, current_user
 
 router = APIRouter(prefix="/api/filters")
-KEYS = {"q", "year", "month", "category", "doc_type", "tag", "visibility", "owner"}
+KEYS = {"q", "year", "month", "category", "doc_type", "tag", "visibility", "owner", "merchant", "counted"}
 MAX = 30
 
 
@@ -38,7 +38,7 @@ class SavedFilter(BaseModel):
         pairs = [(k, val) for k, val in parse_qsl(v, keep_blank_values=False) if k in KEYS and val.strip()]
         if not pairs:
             raise ValueError("Keine Filter gewählt")
-        return urlencode(pairs)
+        return urlencode(pairs, safe="*")  # wie URLSearchParams im Browser, der den aktiven Favoriten daran erkennt
 
 
 def _list(c: AppContext, user: CurrentUser, conn) -> list[dict]:

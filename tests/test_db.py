@@ -66,3 +66,47 @@ def test_fresh_install_does_not_reuse_deleted_max_id(tmp_path):
         conn.execute("DELETE FROM users WHERE id=?", (b,))
         c = conn.execute("INSERT INTO users(username, display_name, webauthn_handle) VALUES ('c','C',x'03')").lastrowid
     assert c == b + 1
+
+
+def _db_before_12(tmp_path, monkeypatch):
+    import app.db as dbmod
+    all_migrations = dbmod._migrations()
+    monkeypatch.setattr(dbmod, "_migrations", lambda: [m for m in all_migrations if m[0] <= 11])
+    db = Database(tmp_path / "x.db", crypto.random_key(), tmp_path / "b")
+    db.migrate()
+    monkeypatch.setattr(dbmod, "_migrations", lambda: all_migrations)
+    return db
+
+
+def test_category_ids_are_never_reused_after_migration(tmp_path, monkeypatch):
+    """Migration 12: Kategorien, Favoriten und Belege bleiben; Nummern früher gelöschter Kategorien kommen nicht wieder."""
+    db = _db_before_12(tmp_path, monkeypatch)
+    with db.transaction() as conn:
+        _user(conn, 1, "rene")
+        conn.execute("DELETE FROM categories WHERE id=4")
+        conn.execute("UPDATE categories SET name='Kinder', color='#123456', sort=20 WHERE id=5")
+        hund = conn.execute("INSERT INTO categories(name) VALUES ('Hund')").lastrowid
+        conn.execute("DELETE FROM categories WHERE id=?", (hund,))  # Belege tragen die Nummer weiter verschlüsselt in sich
+        conn.execute("INSERT INTO saved_filters(user_id, data) VALUES (1, x'0102')")
+        conn.execute("INSERT INTO documents(id, owner_id, visibility, wrapped_key, meta) VALUES ('d1', 1, 'shared', x'00', x'00')")
+        tables = ("categories", "saved_filters", "documents", "users")
+        before = {t: [tuple(r) for r in conn.execute(f"SELECT * FROM {t} ORDER BY id")] for t in tables}
+
+    assert 12 in db.migrate()
+    with db.transaction() as conn:
+        assert {t: [tuple(r) for r in conn.execute(f"SELECT * FROM {t} ORDER BY id")] for t in tables} == before
+        a = conn.execute("INSERT INTO categories(name) VALUES ('Schule')").lastrowid
+        assert a > hund
+        conn.execute("DELETE FROM categories WHERE id=?", (a,))
+        assert conn.execute("INSERT INTO categories(name) VALUES ('Urlaub')").lastrowid == a + 1
+        # Name bleibt eindeutig, Groß-/Kleinschreibung egal
+        assert conn.execute("SELECT id FROM categories WHERE name='kinder'").fetchone()[0] == 5
+
+
+def test_category_migration_without_any_category(tmp_path, monkeypatch):
+    db = _db_before_12(tmp_path, monkeypatch)
+    with db.transaction() as conn:
+        conn.execute("DELETE FROM categories")
+    assert 12 in db.migrate()
+    with db.transaction() as conn:
+        assert conn.execute("INSERT INTO categories(name) VALUES ('Neu')").lastrowid > 13
