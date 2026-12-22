@@ -15,7 +15,10 @@ import threading
 from datetime import datetime
 from email.header import decode_header, make_header
 from email.message import Message
+from email.parser import BytesHeaderParser
 from email.utils import parseaddr
+
+import sqlcipher3
 
 from . import mail_pdf, textsafe
 
@@ -45,6 +48,16 @@ def _text(value: str | None) -> str:
         return textsafe.clean(str(make_header(decode_header(value))))
     except Exception:  # noqa: BLE001
         return textsafe.clean(value)
+
+
+def _sender(msg: Message) -> str:
+    """Adresse des Absenders, sonst sein Name."""
+    value = _text(msg.get("From"))
+    try:
+        name, addr = parseaddr(value)
+    except RecursionError:  # hunderte verschachtelte Klammern
+        return value[:200]
+    return addr or name
 
 
 def _sniff(data: bytes) -> str | None:
@@ -294,10 +307,9 @@ class MailImporter:
         cur: dict = {}  # UID und UIDVALIDITY der gerade bearbeiteten Nachricht (für „Neu einlesen“)
 
         def note_skip(msg, reason, folder, parts=None):
-            sender = parseaddr(_text(msg.get("From"))) if msg is not None else ("", "")
             result["skipped"] += 1
             entry = {"at": datetime.now().isoformat(timespec="seconds"), "folder": folder,
-                     "from": (sender[1] or sender[0])[:200],
+                     "from": _sender(msg)[:200] if msg is not None else "",
                      "subject": _text(msg.get("Subject")).strip()[:200] if msg is not None else "",
                      "reason": reason,
                      "parts": parts if parts is not None else (parts_summary(msg) if msg is not None else []),
@@ -472,19 +484,36 @@ class MailImporter:
                     out.append(name)
         return out
 
-    def _one(self, conn, uid, folder, owner, result, note_skip, junk: bool = False,
-             skip_extras: bool = True, body_pdf: bool = True) -> str | None:
+    def _one(self, conn, uid, folder, owner, result, note_skip, **options) -> str | None:
         """Eine Nachricht übernehmen oder mit Grund als „nicht übernommen“ vermerken.
 
         Gibt „retry“ zurück, wenn die Nachricht beim nächsten Abruf nochmals versucht werden soll
-        (Virenscan nicht erreichbar, Abruf oder Speichern fehlgeschlagen).
+        (Virenscan nicht erreichbar, Abruf oder Speichern fehlgeschlagen). Eine unlesbare Nachricht wird nur
+        vermerkt, damit sie die folgenden nicht aufhält."""
+        size, head = _size_and_header(conn, uid)
+        try:
+            return self._take(conn, uid, size, head, folder, owner, result, note_skip, **options)
+        except (imaplib.IMAP4.abort, OSError, sqlcipher3.DatabaseError):
+            raise  # Verbindung oder Datenbank weg: Abruf beenden, der nächste holt die Nachrichten nochmals
+        except imaplib.IMAP4.error as exc:
+            log.warning("E-Mail-Import: Nachricht nicht abrufbar: %s", exc)
+            note_skip(head, "Nachricht konnte nicht abgerufen werden", folder, parts=[])
+            return "retry"
+        except Exception as exc:  # noqa: BLE001
+            log.warning("E-Mail-Import: Nachricht nicht lesbar: %s", exc)
+            # Nur Absender und Betreff anzeigen: die übrigen Kopfzeilen können dieselbe Ausnahme nochmals auslösen
+            note_skip(head, "Nachricht konnte nicht gelesen werden", folder, parts=[])
+            conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
+
+    def _take(self, conn, uid, size, head, folder, owner, result, note_skip, junk: bool = False,
+              skip_extras: bool = True, body_pdf: bool = True) -> str | None:
+        """Inhalt der Nachricht abrufen, prüfen und speichern (Rückgabe wie bei _one).
 
         Aus Spam/Junk-Ordnern nur PDFs und nur mit eingeschaltetem Virenscan; sie bekommen das Schlagwort „Spam“."""
         from fastapi import HTTPException
 
         from . import routes_docs as docs
 
-        size, head = _size_and_header(conn, uid)
         if size is not None and size > MAX_MESSAGE:
             note_skip(head, f"Nachricht zu groß ({size / 1024 / 1024:.0f} MB, höchstens "
                             f"{MAX_MESSAGE // 1024 // 1024} MB)", folder, parts=[])
@@ -564,9 +593,8 @@ class MailImporter:
             except Exception:  # noqa: BLE001 – unbrauchbarer Anhang: Nachricht überspringen
                 note_skip(msg, "Anhang konnte nicht gelesen werden", folder)
             else:
-                sender = parseaddr(_text(msg.get("From")))
                 subject = _text(msg.get("Subject")).strip()
-                note = f"Per E-Mail von {sender[1] or sender[0]}" + (f": {subject}" if subject else "")
+                note = f"Per E-Mail von {_sender(msg)}" + (f": {subject}" if subject else "")
                 if from_body:
                     note += "\nAus dem Mailtext als PDF erstellt (ohne Bilder aus dem Internet)"
                 meta = docs._clean_meta({
@@ -613,7 +641,7 @@ def _size_and_header(conn, uid) -> tuple[int | None, Message | None]:
             m = _SIZE.search(meta)
             size = int(m.group(1)) if m else None
         if isinstance(item, tuple) and head is None and isinstance(item[1], bytes):
-            head = email.message_from_bytes(item[1])
+            head = BytesHeaderParser().parsebytes(item[1])
     return size, head
 
 
@@ -676,9 +704,8 @@ def _find(conn, entry: dict) -> int | None:
         _, head = _size_and_header(conn, str(uid).encode())
         if head is None:
             continue
-        sender = parseaddr(_text(head.get("From")))
         if (_text(head.get("Subject")).strip()[:200] == entry.get("subject", "")
-                and (sender[1] or sender[0])[:200] == entry.get("from", "")):
+                and _sender(head)[:200] == entry.get("from", "")):
             return uid
     return None
 

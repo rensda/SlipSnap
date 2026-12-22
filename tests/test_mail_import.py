@@ -852,3 +852,91 @@ def test_broken_characters_in_headers_do_not_break_lists(app, admin):
 def test_undecodable_header_is_returned_clean():
     from app.mail_import import _text
     assert _text("=?undefined?q?x?= \ud800") == "=?undefined?q?x?= ?"
+
+
+def nested_mail(depth):
+    out = b"From: evil@x.example\r\nSubject: Verschachtelt\r\nMIME-Version: 1.0\r\n"
+    for i in range(depth):
+        out += b"Content-Type: multipart/mixed; boundary=b%d\r\n\r\n--b%d\r\n" % (i, i)
+    return out + b"Content-Type: text/plain\r\n\r\nx"
+
+
+def test_unreadable_mail_does_not_block_the_mailbox(app, admin):
+    head = b"From: evil@x.example\r\nMIME-Version: 1.0\r\n"
+    fake = FakeImap({
+        b"1": head + b"Subject: Zeichensatz\r\nContent-Type: text/plain; charset=undefined\r\n\r\nhallo\r\n",
+        b"2": head + b"Subject: Zahl\r\nContent-Type: text/html\r\n\r\n<p>&#" + b"1" * 5000 + b";</p>\r\n",
+        b"3": head + b"Subject: Dateiname\r\nContent-Type: application/pdf\r\n"
+                     b"Content-Disposition: attachment; filename*" + b"1" * 5000 + b"=x\r\n\r\nx\r\n",
+        b"4": nested_mail(1100),
+        b"5": b"From: " + b"(" * 900 + b")" * 900 + b"\r\nSubject: Klammern\r\n\r\nhallo\r\n",
+        b"6": message("Rechnung", parts=[(pdf_bytes(), "application", "pdf", "r.pdf", False)]),
+    })
+    r = start_import(app, admin, fake)
+    assert (r["ok"], r["imported"], r["skipped"]) == (True, 1, 5), r
+    log = {e["subject"]: e for e in first(admin)["skipped_log"]}
+    for subject, uid in (("Zahl", 2), ("Dateiname", 3), ("Verschachtelt", 4)):
+        e = log[subject]
+        assert (e["reason"], e["from"], e["uid"]) == \
+            ("Nachricht konnte nicht gelesen werden", "evil@x.example", uid)
+    # unbekannter Zeichensatz oder Absender: der Rest der Nachricht wird trotzdem ausgewertet
+    for subject in ("Zeichensatz", "Klammern"):
+        assert log[subject]["reason"].startswith("Kein PDF- oder Bild-Anhang")
+    # jede nur einmal, „Neu einlesen“ behält den Eintrag
+    ctx = app.state.ctx
+    assert ctx.mail.run() == {"ok": True, "imported": 0, "skipped": 0, "error": None}
+    acc = first(admin)
+    index = [e["subject"] for e in acc["skipped_log"]].index("Dateiname")
+    assert ctx.mail.retry(acc["id"], index)["ok"] is True
+    assert "Dateiname" in [e["subject"] for e in first(admin)["skipped_log"]]
+
+
+class FailingImap(FakeImap):
+    """Wirft beim Abruf des Inhalts der Nachrichten in errors deren Ausnahme."""
+    errors: dict = {}
+
+    def uid(self, cmd, *args):
+        if cmd == "FETCH" and args[1] == "(BODY.PEEK[])" and args[0] in self.errors:
+            raise self.errors[args[0]]
+        return super().uid(cmd, *args)
+
+
+def test_connection_and_database_errors_are_retried(app, admin, monkeypatch):
+    import imaplib
+
+    import sqlcipher3
+
+    from app import routes_docs
+    fake = FailingImap({b"1": message("Newsletter"),
+                        b"2": message("Rechnung", parts=[(pdf_bytes(), "application", "pdf", "r.pdf", False)])})
+    ctx = app.state.ctx
+    for exc in (imaplib.IMAP4.abort("socket error: EOF"), TimeoutError("timed out")):
+        fake.errors = {b"2": exc}
+        r = start_import(app, admin, fake)
+        assert r["ok"] is False and r["imported"] == 0 and str(exc) in r["error"]
+        assert ctx.mail.config()["uid_state"] == {} and b"2" not in fake.seen
+    fake.errors = {}
+
+    def locked(*a, **k):
+        raise sqlcipher3.OperationalError("database is locked")
+    with monkeypatch.context() as m:
+        m.setattr(routes_docs, "find_same_file", locked)
+        r = ctx.mail.run()
+        assert r["ok"] is False and ctx.mail.config()["uid_state"] == {} and b"2" not in fake.seen
+    assert ctx.mail.run()["imported"] == 1
+    assert [e["subject"] for e in first(admin)["skipped_log"]] == ["Newsletter"]
+
+
+def test_mail_the_server_cannot_deliver_does_not_block_others(app, admin):
+    """Antwortet der Server nur bei einer Nachricht mit BAD, kommen die übrigen dran und sie später nochmals."""
+    import imaplib
+    fake = FailingImap({b"1": message("Kaputt am Server"), b"2": message("Newsletter")})
+    fake.errors = {b"1": imaplib.IMAP4.error("UID command error: BAD [b'Internal error']")}
+    r = start_import(app, admin, fake)
+    assert r["ok"] is True and r["skipped"] == 2
+    log = {e["subject"]: e["reason"] for e in first(admin)["skipped_log"]}
+    assert log["Kaputt am Server"] == "Nachricht konnte nicht abgerufen werden"
+    assert app.state.ctx.mail.config()["uid_state"]["INBOX"] == {"validity": "42", "last": 2, "retry": [1]}
+    fake.errors = {}
+    assert app.state.ctx.mail.run()["skipped"] == 1
+    assert app.state.ctx.mail.config()["uid_state"]["INBOX"]["retry"] == []

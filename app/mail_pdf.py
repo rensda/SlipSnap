@@ -41,7 +41,7 @@ def _decode(part: Message) -> str:
     for cs in (part.get_content_charset(), "utf-8", "latin-1"):
         try:
             return data.decode(cs or "utf-8")
-        except (LookupError, UnicodeDecodeError):
+        except (LookupError, ValueError):  # ValueError: auch UnicodeError und Nullzeichen im Namen
             continue
     return data.decode("utf-8", "replace")
 
