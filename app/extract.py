@@ -33,9 +33,9 @@ HOUSE_BRANDS = [
     (re.compile(r"\bS[- ]?BUDGET\b|\bSPAR ?(NATUR|BIO|PREMIUM|VITAL|VEGGIE|ENJOY)", re.I), "SPAR"),
     (re.compile(r"\bAmazon (EU|Media|Services)\b|\b\d{3}-\d{7}-\d{7}\b"), "AMAZON"),  # Firmenname bzw. Bestellnummer
     # Firmenname der ASFINAG, wenn das Logo nur als Bild vorliegt
-    (re.compile(r"Autobahnen[- ]*\s*und\s*Schnellstra(ß|ss)en", re.I), "ASFINAG"),
+    (re.compile(r"Autobahnen[-\s]*und\s*Schnellstra(ß|ss)en", re.I), "ASFINAG"),
 ]
-WEB_DOMAIN = re.compile(r"(?:www\.|@|https?://)(?:[a-z0-9äöü-]+\.)*?([a-z0-9äöü-]+)\.(?:at|de|com|eu|ch)\b", re.I)
+WEB_DOMAIN = re.compile(r"(?:www\.|@|https?://)(?:[a-z0-9äöü-]+\.){0,5}?([a-z0-9äöü-]+)\.(?:at|de|com|eu|ch)\b", re.I)
 
 TOTAL_WORDS = re.compile(
     r"(zu\s*(?:be)?zahlen|gesamtbetrag|rechnungsbetrag|endbetrag|gesamtsumme|summe|gesamt|total|betrag|zahlbetrag|"
@@ -50,6 +50,7 @@ SKONTO = re.compile(r"skonto|bei\s*zahlung\s*(?:bis|binnen|innerhalb)", re.I)
 NO_TOTAL = re.compile(r"(versicherungs|auftrags|deckungs|bau)summe|versicherungswert|bereits\s*bezahlt|gutschrift aus|vormonat|vorperiode|"
                       r"(?=.*(?:gutschein|geschenk|guthaben)).*restbetrag", re.I)
 PAYMENT_WORDS = re.compile(r"(bankomat|kreditkarte|maestro|visa|mastercard|debitkarte|kartenzahlung|ec-karte|girocard)", re.I)
+# höchstens drei Tausendergruppen, sonst quadratische Laufzeit bei „111 111 111 …“
 AMOUNT = re.compile(r"(?<![\d.,])(\d{1,3}(?:[.\s]\d{3}){1,3}|\d{1,3}(?:[,'’]\d{3}){1,3}(?=\.)|\d+)[,.](\d{2})"
                     r"(?![.,]?\d|\s*%)")  # nicht in Datumsangaben wie 14.11.2026, kein Steuersatz wie 20,00 %
 DATE_NUM = re.compile(r"(?<!\d)(\d{1,2})[./-](\d{1,2})[./-](\d{4}|\d{2})(?!\d)")
@@ -57,11 +58,30 @@ DATE_ISO = re.compile(r"(?<!\d)(20\d{2})[-.](\d{2})[-.](\d{2})(?!\d)")  # auch u
 DATE_TEXT = re.compile(r"(?<!\d)(\d{1,2})\.?\s+([A-Za-zäÄöÖüÜ]{3,9})\.?\s+(\d{4})", re.I)
 
 
+MAX_LINE = 500  # Zeichen
+MAX_TEXT = 200_000
+MAX_AMOUNT = Decimal(10) ** 9  # Beträge ab hier sind falsch gelesen (gleiche Grenze wie beim Eintippen)
+
+
+def bounded(text: str) -> str:
+    """Text für die Erkennung begrenzen, normale Dokumente bleiben unverändert. Während eines Regex-Treffers steht
+    der ganze Server, und pdftotext liefert beliebig lange Zeilen. In überlangen Zeilen fallen zuerst die
+    Auffüll-Leerzeichen weg (der Betrag steht oft ganz rechts), von sehr langem Text bleiben Anfang und Ende."""
+    text = "\n".join(l if len(l) <= MAX_LINE else re.sub(r"\s{4,}", "   ", l)[:MAX_LINE] for l in text.splitlines())
+    if len(text) > MAX_TEXT:  # breite Tabellen bestehen großteils aus Auffüll-Leerzeichen
+        text = re.sub(r"[^\S\n]{4,}", "   ", text)
+    if len(text) <= MAX_TEXT:
+        return text
+    half = MAX_TEXT // 2
+    return text[:half].rpartition("\n")[0] + "\n" + text[-half:].partition("\n")[2]
+
+
 def _to_decimal(whole: str, cents: str) -> Decimal | None:
     try:
-        return Decimal(re.sub(r"[.,'’\s]", "", whole) + "." + cents)
+        amount = Decimal(re.sub(r"[.,'’\s]", "", whole) + "." + cents)
     except InvalidOperation:
         return None
+    return amount if amount < MAX_AMOUNT else None
 
 
 # Wird erhöht, wenn sich die Felderkennung verbessert: gespeicherte Dokumente werden dann aus ihrem
@@ -564,17 +584,18 @@ ITEM_SKIP = re.compile(
 # Preis mit Komma oder Punkt (BILLA druckt „2.79“), dahinter das Steuerkennzeichen: Buchstabe (SPAR „K“ für 4,9 %)
 # oder Ziffer (dm „1“), auch ohne Leerzeichen gelesen („5,12K“)
 _P = r"-?\d{1,4}(?:\.\d{3})*[.,]\d{2}"
-ITEM_PRICE = re.compile(rf"^(.*?[A-Za-zÄÖÜäöüß].*?)\s+[€£$]?({_P})\s*([A-Z]|\b\d|\*|€|EUR)?\s*$")
-ITEM_QTY = re.compile(rf"^\s*(\d+(?:[.,]\d+)?)\s*(?:stk\.?|st\.?|kg|l)?\s*[x×*]\s*({_P}\d?)(?:\s*(?:EUR|€)?\s*/\s*(?:kg|l|stk?)\b)?"
+ITEM_PRICE = re.compile(rf"^([^A-Za-zÄÖÜäöüß]*[A-Za-zÄÖÜäöüß].*?)\s+[€£$]?({_P})\s*([A-Z]|\b\d|\*|€|EUR)?\s*$")
+ITEM_QTY = re.compile(rf"^\s*(\d{{1,5}}(?:[.,]\d{{1,5}})?)\s*(?:stk\.?|st\.?|kg|l)?\s*[x×*]\s*({_P}\d?)(?:\s*(?:EUR|€)?\s*/\s*(?:kg|l|stk?)\b)?"
                       rf"(?:\s+({_P}))?\s*[A-Z\d*]?\s*$", re.I)
 # Mengenzeile, bei der die Texterkennung das „x“ verschluckt hat („2 2,19 4,38 B“): gilt nur, wenn die Rechnung aufgeht
-ITEM_QTY_NO_X = re.compile(rf"^\s*(\d+(?:,\d+)?)\s+({_P})\s+({_P})\s*[A-Z\d*]?\s*$")
+ITEM_QTY_NO_X = re.compile(rf"^\s*(\d{{1,5}}(?:,\d{{1,5}})?)\s+({_P})\s+({_P})\s*[A-Z\d*]?\s*$")
 # „2x 1,65 Babylove 3,30“ (dm): Menge und Einzelpreis vor dem Namen
-ITEM_QTY_FIRST = re.compile(rf"^(\d+)\s*(?:stk?\.?\s*)?[x×*]\s*({_P})\s+(.*[A-Za-zÄÖÜäöüß].*)$", re.I)
+ITEM_QTY_FIRST = re.compile(rf"^(\d{{1,5}})\s*(?:stk?\.?\s*)?[x×*]\s*({_P})\s+(.*[A-Za-zÄÖÜäöüß].*)$", re.I)
 # Menge/Einzelpreis am Ende des Namens: „4x 0,39“, „0,85 x 3“, „x 0,59“, oder nur der Einzelpreis
 NAME_QTY_END = re.compile(rf"\s+(?:(\d+(?:,\d+)?)\s*(?:kg|l|stk?)?\s*[x×*]\s*|[x×*]\s*)?({_P}\d?)(?:\s*[x×*]\s*(\d+))?$", re.I)
 PRICE_ONLY = re.compile(rf"^({_P})\s*[A-Z*]?$")
 MAX_ITEMS = 150
+MAX_QTY = 100_000
 # Hinweis auf den Preis vor der Aktion – niemals ein eigener Artikel
 OLD_PRICE = re.compile(r"\balt(?:er|\.)?\s*preis\b|^statt\b", re.I)
 
@@ -607,7 +628,7 @@ def is_item_name(name: str) -> bool:
 
 
 def clean_items(items: list) -> list:
-    """Nachträglich für gespeicherte Belege: Nicht-Produkte weg, Rabatte negativ."""
+    """Nachträglich für gespeicherte Belege: Nicht-Produkte weg, Rabatte negativ, unmögliche Mengen auf 1."""
     out = []
     for it in items or []:
         name = str(it.get("name", ""))
@@ -615,6 +636,8 @@ def clean_items(items: list) -> list:
             continue
         if DISCOUNT.search(name) and not str(it.get("price", "")).startswith("-"):
             it = {**it, "price": f"-{it.get('price')}"}
+        if not 0 < (it.get("qty") or 1) < MAX_QTY:  # Infinity und NaN lassen sich nicht als JSON ausliefern
+            it = {**it, "qty": 1.0}
         out.append(it)
     return out
 
@@ -668,7 +691,7 @@ def find_items(text: str) -> list[dict]:
         if not q and (q := ITEM_QTY_NO_X.match(line)) and not _fits(_dec(q[1]), _dec(q[2]), _dec(q[3])):
             q = None
         if q:
-            qty, unit = Decimal(q.group(1).replace(",", ".")), _dec(q.group(2))
+            qty, unit = Decimal(q.group(1).replace(",", ".")) or Decimal(1), _dec(q.group(2))
             total = _dec(q.group(3)) if q.group(3) else (qty * unit).quantize(Decimal("0.01"))
             prev = items[-1] if items else None
             if last_text and q.group(3):
@@ -725,7 +748,7 @@ def find_items(text: str) -> list[dict]:
 
 def extract(text: str, people: tuple[str, ...] = ()) -> dict:
     """people: Namen der SlipSnap-Benutzer – sie stehen als Empfänger auf Rechnungen, sind aber nie der Händler."""
-    text = "\n".join(_fix_total_words(l[:500]) for l in text.splitlines())
+    text = "\n".join(_fix_total_words(l) for l in bounded(text).splitlines())
     amount = find_amount(text)
     dt = find_date(text)
     doc_type = guess_type(text)

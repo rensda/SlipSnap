@@ -382,7 +382,12 @@ async function resume() {
   const retry = $("#retry");
   if (retry) return retry.click();
   if (!state.user || state.picking) return;
-  try { await refreshStatus(); drawNotices(); resend(); } catch (e) { if (e.status === 401) toast(e.message); }
+  const was = state.user.id;
+  try {
+    await refreshStatus();
+    if (state.user.id !== was) return signedIn(); // in einem anderen Tab hat sich jemand anderer angemeldet
+    drawNotices(); resend();
+  } catch (e) { if (e.status === 401) toast(e.message); }
 }
 document.addEventListener("visibilitychange", resume);
 window.addEventListener("online", resume);
@@ -1770,7 +1775,9 @@ function viewSettings() {
       <button class="cell action" id="go">Neuen Schlüssel erzeugen</button></div><p></p><div class="group"><button class="cell action" data-close>Abbrechen</button></div></main>`,
     (el, close) => { $("#go", el).onclick = async () => { try { const r = await api("/api/recovery-code", { method: "POST" }); close(); await showRecoveryCode(r.recovery_code); tokenRevoked(r); } catch (e) { toast(e.message); } }; });
   $("#pp").onclick = async () => { const p = await askPassphrase(); if (p) { try { const r = await api("/api/passphrase", { method: "POST", json: { passphrase: p } }); toast("Passphrase gespeichert"); tokenRevoked(r); } catch (e) { toast(e.message); } } };
-  $("#lo").onclick = async () => { try { await api("/api/logout", { method: "POST" }); } catch (e) { toast(e.message); return; } state.user = null; state.docs = null; state.favs = null; location.hash = "#/"; route(); };
+  $("#lo").onclick = async () => { // neu laden: verwirft Fotos, Suche und Filter im Speicher
+    try { await api("/api/logout", { method: "POST" }); location.replace("/"); } catch (e) { toast(e.message); }
+  };
 }
 
 // ---------------------------------------------------------------- E-Mail-Import (Admin)

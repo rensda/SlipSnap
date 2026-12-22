@@ -12,17 +12,16 @@ from typing import Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from python_multipart import create_form_parser
 from python_multipart.exceptions import FormParserError
-from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from . import backup, backup_crypto, cloud
 from .backup_service import SERVER, all_ids
 from .context import AppContext
-from .deps import CurrentUser, admin_user, ctx
+from .deps import CurrentUser, TempFileResponse, admin_user, ctx
 from .sessions import COOKIE
 
 router = APIRouter(prefix="/api/backup")
@@ -127,8 +126,7 @@ def download(c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user))
         if isinstance(exc, ValueError):  # zu wenig Speicherplatz, Datenbank beschädigt
             raise HTTPException(503, str(exc)) from exc
         raise
-    return FileResponse(path, media_type="application/octet-stream", filename=path.name,
-                        background=BackgroundTask(shutil.rmtree, tmpdir, True))
+    return TempFileResponse(path, tmpdir, media_type="application/octet-stream", filename=path.name)
 
 
 # --- Cloud-Ziele ---------------------------------------------------------------
@@ -254,11 +252,20 @@ def _restore_from(request: Request, c: AppContext, src_path: Path, passphrase: s
             shutil.rmtree(staging, ignore_errors=True)
             raise HTTPException(400, f"Backup konnte nicht gelesen werden: {exc}") from exc
         c.ocr.wait(300)
-        c.backup.stop()
-        backup.apply(c.settings, staging)
+        try:
+            # Upload, Entpacken und Warten dauern: inzwischen kann die Einrichtung fertig oder der Admin entfernt sein
+            _may_restore(request, request.app.state.ctx)
+            aside = backup.prepare(c.settings, staging)
+            c.stop()
+            backup.apply(c.settings, staging, aside)
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
         new_ctx = AppContext.create(c.settings)
         request.app.state.ctx = new_ctx
-        new_ctx.backup.start_scheduler()
+        if c.started:
+            # Eine Stunde Zeit, einen längst gelöschten Beleg aus dem alten Backup zu retten
+            new_ctx.start(trash_delay=3600)
         return {"ok": True, "manifest": manifest}
     finally:
         _restore_lock.release()

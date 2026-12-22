@@ -13,7 +13,7 @@ from PIL import Image
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import DictionaryObject, NameObject, NumberObject, StreamObject
 
-from . import ocr
+from . import limits, ocr
 from .storage import PDF_MIME
 
 A4_DPI = 200
@@ -29,10 +29,8 @@ def _image_pdf(data: bytes) -> bytes | None:
         src.write_bytes(data)
         out = Path(tmp) / "out"
         try:
-            res = subprocess.run(
-                ["tesseract", str(src), str(out), "-l", "deu+eng", "--dpi", str(A4_DPI), "pdf"],
-                capture_output=True, timeout=READ_TIMEOUT, env=ocr.tesseract_env(),
-            )
+            res = limits.run(["tesseract", str(src), str(out), "-l", "deu+eng", "--dpi", str(A4_DPI), "pdf"],
+                             timeout=READ_TIMEOUT)
         except (subprocess.SubprocessError, OSError):
             return None  # lieber diese Seite ohne Textebene als gar kein Export
         pdf = out.with_suffix(".pdf")

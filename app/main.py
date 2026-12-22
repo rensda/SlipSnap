@@ -30,9 +30,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
     cleanup_backups(settings)  # vor dem Öffnen der Datenbank: das gelingt auf einer vollen Platte nicht
     app.state.ctx = AppContext.create(settings)
     if start_scheduler:
-        app.state.ctx.backup.start_scheduler()
-        app.state.ctx.mail.start()
-        app.state.ctx.trash.start()
+        app.state.ctx.start()
         # verbesserte Felderkennung auf bestehende „für alle“-Dokumente anwenden (private beim Anmelden)
         threading.Thread(target=app.state.ctx.ocr.refresh_shared, name="refresh", daemon=True).start()
 

@@ -4,9 +4,11 @@ import socket
 import struct
 import threading
 
+import pytest
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import ArrayObject, DictionaryObject, NameObject, NumberObject, TextStringObject
+from pypdf.generic import (ArrayObject, DictionaryObject, IndirectObject, NameObject, NumberObject,
+                           TextStringObject)
 
 from app import pdfsafe, virusscan
 
@@ -230,3 +232,119 @@ def test_invoice_with_associated_file_is_sanitized():
     clean, found = pdfsafe.sanitize(out.getvalue())
     assert found == ["Eingebettete Datei"]
     assert pdfsafe.inspect(clean) == set() and b"CrossIndustryInvoice" not in clean
+
+
+def test_sanitizing_visits_each_object_once(monkeypatch):
+    """Jede Seite erreicht über /Parent und /Kids das ganze Dokument: der Aufwand darf trotzdem nur linear wachsen."""
+    pages = 400
+    w = PdfWriter()
+    for _ in range(pages):
+        w.add_blank_page(200, 200)
+    w.root_object[NameObject("/OpenAction")] = ArrayObject([w.pages[0].indirect_reference, NameObject("/Fit")])
+    buf = io.BytesIO()
+    w.write(buf)
+
+    lookups = 0
+    get_object = IndirectObject.get_object
+
+    def counting(self):
+        nonlocal lookups
+        lookups += 1
+        return get_object(self)
+
+    monkeypatch.setattr(IndirectObject, "get_object", counting)
+    clean, found = pdfsafe.sanitize(buf.getvalue())
+    assert found == ["Automatische Aktion"] and b"/OpenAction" not in clean
+    assert lookups < 50 * pages
+
+
+def test_shared_action_list_is_read_once(monkeypatch):
+    """Tausende Einträge, die auf dieselbe große Aktionsliste zeigen, kosteten sonst quadratisch Zeit."""
+    n = 2000
+    w = PdfWriter(clone_from=PdfReader(io.BytesIO(pdf_bytes())))
+    actions = w._add_object(pdf_dict({f"/K{i}": NumberObject(1) for i in range(n - 1)} | {"/O": action("/Launch")}))
+    w.root_object[NameObject("/X")] = ArrayObject([pdf_dict({"/AA": actions}) for _ in range(n)])
+    buf = io.BytesIO()
+    w.write(buf)
+
+    calls = 0
+    bad_action = pdfsafe._bad_action
+
+    def counting(obj):
+        nonlocal calls
+        calls += 1
+        return bad_action(obj)
+
+    monkeypatch.setattr(pdfsafe, "_bad_action", counting)
+    clean, found = pdfsafe.sanitize(buf.getvalue())
+    assert found == ["Automatische Aktion", "Programmstart"] and b"/Launch" not in clean
+    assert calls < 50 * n
+
+
+def pdf_with_annotation(build):
+    """PDF mit einer Annotation; build(add) liefert ihre Einträge, add() legt ein eigenes Objekt an."""
+    w = PdfWriter(clone_from=PdfReader(io.BytesIO(pdf_bytes())))
+    entries = {"/Type": NameObject("/Annot"), "/Subtype": NameObject("/Link"), **build(w._add_object)}
+    w.pages[0][NameObject("/Annots")] = ArrayObject([w._add_object(pdf_dict(entries))])
+    buf = io.BytesIO()
+    w.write(buf)
+    return buf.getvalue()
+
+
+def pdf_dict(entries):
+    return DictionaryObject({NameObject(k): v for k, v in entries.items()})
+
+
+def action(kind, **more):
+    kind = NameObject(kind) if isinstance(kind, str) else kind
+    return pdf_dict({"/S": kind, "/F": TextStringObject("ziel"), **{f"/{k}": v for k, v in more.items()}})
+
+
+@pytest.mark.parametrize("build, label", [
+    (lambda add: {"/A": action("/URI", Next=ArrayObject([action("/Launch")]))}, "Programmstart"),
+    (lambda add: {"/A": action("/URI", Next=add(ArrayObject([add(action("/SubmitForm"))])))}, "Formular-Versand"),
+    (lambda add: {"/A": action("/URI", Next=ArrayObject([action("/URI", Next=ArrayObject([action("/Launch")]))]))},
+     "Programmstart"),
+    (lambda add: {"/A": action(add(NameObject("/Launch")))}, "Programmstart"),
+    (lambda add: {"/PA": action("/Launch")}, "Programmstart"),
+    (lambda add: {"/Subtype": add(NameObject("/RichMedia"))}, "Multimedia"),
+], ids=["next-array", "next-array-verweis", "next-verschachtelt", "s-verweis", "andere-stelle", "subtype-verweis"])
+def test_hidden_actions_are_removed(build, label):
+    pdf = pdf_with_annotation(build)
+    clean, found = pdfsafe.sanitize(pdf)
+    assert found == [label]
+    assert pdfsafe.inspect(clean) == set()
+    assert not any(name in clean for name in (b"/Launch", b"/SubmitForm", b"/RichMedia"))
+
+
+def test_harmless_actions_stay():
+    pdf = pdf_with_annotation(lambda add: {"/A": action(add(NameObject("/URI")), Next=ArrayObject([action("/GoTo")]))})
+    clean, found = pdfsafe.sanitize(pdf)
+    assert clean is pdf and found == []
+
+
+def test_duplicate_keys_cannot_hide_actions():
+    """pypdf wertet bei doppelten Schlüsseln den ersten aus, manche Betrachter den letzten."""
+    js = pdf_dict({"/S": NameObject("/JavaScript"), "/JS": TextStringObject("app.alert(1)")})
+    names = pdf_dict({"/Names": ArrayObject([TextStringObject("a"), js])})
+    w = PdfWriter(clone_from=PdfReader(io.BytesIO(pdf_bytes())))
+    w.root_object[NameObject("/Names")] = DictionaryObject()
+    w.root_object[NameObject("/Namex")] = pdf_dict({"/JavaScript": names})
+    buf = io.BytesIO()
+    w.write(buf)
+    pdf = buf.getvalue().replace(b"/Namex", b"/Names")  # gleich lang: die Objektadressen bleiben gültig
+    clean, found = pdfsafe.sanitize(pdf)
+    assert found == ["Doppelte Einträge"]
+    assert b"/JavaScript" not in clean and pdfsafe.inspect(clean) == set()
+
+    pdf = pdf_with_annotation(lambda add: {"/A": action("/URI"), "/X": action("/Launch")})
+    pdf = pdf.replace(b"/X ", b"/A ")
+    clean, found = pdfsafe.sanitize(pdf)
+    assert found == ["Doppelte Einträge"]
+    assert b"/Launch" not in clean and pdfsafe.inspect(clean) == set()
+
+
+def test_harmless_duplicate_keys_stay():
+    pdf = pdf_with_annotation(lambda add: {"/CA": NumberObject(1), "/CB": NumberObject(1)}).replace(b"/CB", b"/CA")
+    clean, found = pdfsafe.sanitize(pdf)
+    assert clean is pdf and found == []

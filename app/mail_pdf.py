@@ -11,6 +11,7 @@ Bilder oder Schriften). Erlaubt sind nur Bilder, die in der Mail selbst stecken 
 from __future__ import annotations
 
 import base64
+import codecs
 import html
 import json
 import logging
@@ -20,10 +21,11 @@ import sys
 from email.message import Message
 from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
+from typing import Iterator
 
 log = logging.getLogger("slipsnap.mail")
 
-MAX_HTML = 2 * 1024 * 1024  # größere Mailtexte werden nicht umgewandelt
+MAX_HTML = 2 * 1024 * 1024  # größere Mailtexte werden nicht ausgewertet
 MAX_TEXT = 500_000  # so viele Zeichen werden auf Rechnungsmerkmale geprüft
 # Beträge: „1.234,50 €“, „€ 1.234,50“, „EUR 99“, „€ 480,--“, „45,- €“, „$24.00“
 _NUM = r"\d{1,6}(?:[.,]\d{3})*(?:[.,](?:\d{2}(?!\d)|--?|[–—]))?"
@@ -71,22 +73,28 @@ FORWARD_SUBJECT = re.compile(r"\s*(?:fwd?|wg|wtr|weiterleitung)\s*:", re.I)
 _INVISIBLE = dict.fromkeys(map(ord, "\u00ad\u200b\u200c\u200d\u2060\ufeff"))
 
 
+# Kein Mailprogramm schreibt Text so: punycode braucht quadratisch Zeit, die übrigen liefern z. B. einzelne Surrogate
+NO_MAIL_CHARSET = {"punycode", "idna", "undefined", "unicode-escape", "raw-unicode-escape", "utf-7"}
+
+
 def _decode(part: Message) -> str:
     data = part.get_payload(decode=True) or b""
+    if len(data) > MAX_HTML:
+        return ""
     declared = part.get_content_charset() or "utf-8"
     if declared in ("iso-8859-1", "latin-1", "latin1"):
         declared = "cp1252"  # wie im Browser: gemeint ist fast immer Windows-1252, sonst fehlt das €-Zeichen
     for cs in (declared, "utf-8", "latin-1"):
         try:
-            return data.decode(cs)
-        except (LookupError, UnicodeDecodeError):
+            if codecs.lookup(cs).name not in NO_MAIL_CHARSET:
+                return data.decode(cs)
+        except (LookupError, ValueError):  # ValueError: auch UnicodeError und Nullzeichen im Namen
             continue
     return data.decode("utf-8", "replace")
 
 
-def _texts(msg: Message) -> dict[str, list[str]]:
-    """Alle Textteile des Mailtexts in ihrer Reihenfolge, getrennt nach HTML und Text. Anhänge zählen nicht."""
-    found: dict[str, list[str]] = {"html": [], "text": []}
+def _text_parts(msg: Message) -> Iterator[tuple[str, Message]]:
+    """(„html“ oder „text“, Teil) aller Textteile des Mailtexts in ihrer Reihenfolge. Anhänge zählen nicht."""
     for part in msg.walk():
         if part.is_multipart():
             continue
@@ -97,10 +105,26 @@ def _texts(msg: Message) -> dict[str, list[str]]:
             if kind != "html" or (name and not name.endswith((".htm", ".html"))):
                 continue
         if kind:
-            content = _decode(part)
-            if content.strip():
-                found[kind].append(content)
+            yield kind, part
+
+
+def _texts(msg: Message) -> dict[str, list[str]]:
+    """Alle Textteile des Mailtexts (zusammen höchstens MAX_HTML), getrennt nach HTML und Text."""
+    found: dict[str, list[str]] = {"html": [], "text": []}
+    total = 0
+    for kind, part in _text_parts(msg):
+        content = _decode(part)
+        total += len(content)
+        if total > MAX_HTML:
+            break
+        if content.strip():
+            found[kind].append(content)
     return found
+
+
+def too_large(msg: Message) -> bool:
+    """Ist der Mailtext größer als MAX_HTML und wird deshalb nicht ganz ausgewertet?"""
+    return sum(len(part.get_payload(decode=True) or b"") for _, part in _text_parts(msg)) > MAX_HTML
 
 
 _GAP = r"(?:\s|&nbsp;|&#160;|&#xa0;|<[^<>]*>)+"  # Leerraum oder Tags zwischen Wörtern (Zeilenumbruch im HTML)

@@ -316,6 +316,12 @@ def unlock(body: Unlock, response: Response, c: AppContext = Depends(ctx), sessi
         # Parallele Anfragen warten hier aufeinander: Zähler erst jetzt prüfen, sonst mehr Versuche als erlaubt
         if session.peek_pending("unlock") is not pending or pending["tries"] >= MAX_UNLOCK_TRIES:
             raise HTTPException(401, "Zu viele Fehlversuche, bitte neu anmelden")
+        # Der Passkey kann seit der Prüfung gelöscht worden sein; diese Sitzung hat noch keinen Benutzer,
+        # delete_user erreicht sie also nicht
+        if not conn.execute("SELECT 1 FROM credentials WHERE id=? AND user_id=?",
+                            (pending["credential_id"], user_id)).fetchone():
+            session.take_pending("unlock")
+            raise HTTPException(401, "Dieser Passkey ist hier nicht (mehr) registriert")
         if body.passphrase:
             user_key = keys.unwrap(conn, user_id, "passphrase", body.passphrase)
         elif body.recovery_code:
@@ -361,6 +367,7 @@ def logout(request: Request, response: Response, c: AppContext = Depends(ctx)):
     if sid:
         c.sessions.delete(sid)
     response.delete_cookie(COOKIE, path="/")
+    response.headers["Clear-Site-Data"] = '"cache"'  # auch „für alle“-Seiten nicht im Browser zurücklassen
     return {"ok": True}
 
 

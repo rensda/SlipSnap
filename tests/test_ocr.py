@@ -1,13 +1,15 @@
+import functools
 import io
 import shutil
 import subprocess
+import zlib
 from pathlib import Path
 
 import pytest
 from PIL import Image, ImageDraw, ImageFont
 from pypdf import PdfReader
 
-from app import ocr
+from app import export, limits, ocr
 
 needs_tesseract = pytest.mark.skipif(not shutil.which("tesseract"), reason="Tesseract fehlt")
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
@@ -210,3 +212,92 @@ def test_short_amounts_are_not_turned_upside_down(monkeypatch):
     # Brief ohne Beträge: die erste Lesart bleibt
     upright.update({True: ("Sehr geehrte Damen",), False: ("Sehr geehrte Damen und Herren",)})
     assert ocr.rapid_text(page) == "Sehr geehrte Damen und Herren"
+
+
+needs_poppler = pytest.mark.skipif(not (shutil.which("pdftoppm") and shutil.which("pdftotext")), reason="Poppler fehlt")
+
+
+def text_bomb(length: int, times: int) -> bytes:
+    """PDF mit harmloser Seite 1; auf Seite 2 zeichnet ein kleines Formular `times`-mal ein Wort mit `length` Zeichen."""
+    def stream(content: bytes, entries: bytes = b"") -> bytes:
+        packed = zlib.compress(content, 9)
+        return b"<< %s /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream" % (entries, len(packed), packed)
+
+    objs = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R /Resources << /Font << /F 5 0 R >> >> >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400000 8000] /Contents 7 0 R /Resources << /XObject << /X 8 0 R >> >> >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
+        stream(b"BT /F 12 Tf 10 700 Td (Rechnung) Tj ET"),
+        stream(b"\n".join(b"q 1 0 0 1 0 %d cm /X Do Q" % (i % 700 * 10) for i in range(times))),
+        stream(b"BT /F 8 Tf 3 Tr 1 0 0 1 20 20 Tm (%s) Tj ET" % (b"R" * length),  # unsichtbar: Rendern bleibt schnell
+               b"/Type /XObject /Subtype /Form /BBox [0 0 1000000 100000] /Resources << /Font << /F 5 0 R >> >>"),
+    ]
+    out, offsets = b"%PDF-1.4\n", []
+    for i, o in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (i, o)
+    table = b"".join(b"%010d 00000 n \n" % off for off in offsets)
+    return out + b"xref\n0 %d\n0000000000 65535 f \n%strailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (
+        len(objs) + 1, table, len(objs) + 1, len(out))
+
+
+@needs_poppler
+def test_pdf_text_bomb_hits_memory_limit(monkeypatch):
+    """Rund 1 KB PDF, für das pdftotext ohne Grenze etwa 550 MB belegt (beliebig steigerbar)."""
+    monkeypatch.setattr(limits, "run", functools.partial(limits.run, memory=300 * 1024 ** 2))
+    monkeypatch.setattr(ocr, "ocr_image", lambda data: "aus dem Seitenbild")
+    pdf = text_bomb(60_000, 100)
+    assert len(pdf) < 2000
+    text = ocr.pdf_text(pdf)
+    assert len(text) < 100 and text.startswith("aus dem Seitenbild")
+    assert ocr.pdf_thumbnail(pdf) is not None
+
+
+@needs_poppler
+def test_pdf_text_has_a_size_limit(monkeypatch):
+    """Viele Seiten knapp unter der Speichergrenze ergeben hunderte MB Text: nicht in Speicher und Datenbank laden."""
+    monkeypatch.setattr(ocr, "ocr_image", lambda data: "aus dem Seitenbild")
+    pdf = text_bomb(60_000, 100)
+    assert ocr.pdf_text(pdf).startswith("aus dem Seitenbild")
+
+
+def test_external_programs_run_with_memory_limit(monkeypatch, tmp_path):
+    started = []
+
+    def fake(cmd, **_):
+        started.append(cmd)
+        return subprocess.CompletedProcess(cmd, 1, b"", b"")
+
+    monkeypatch.setattr(subprocess, "run", fake)
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    pdf = text_pdf("Rechnung")
+    ocr.pdf_text(pdf)
+    ocr.pdf_thumbnail(pdf)
+    ocr.render_pdf_page(pdf, 1)
+    ocr._pdf_logo(tmp_path / "a.pdf", tmp_path, "")
+    ocr._tesseract(tmp_path / "a.png", "3")
+    export._image_pdf(receipt_image())
+    programs = [next(c for c in cmd if c in ("pdftotext", "pdftoppm", "tesseract")) for cmd in started]
+    assert programs == ["pdftotext", "pdftoppm", "pdftoppm", "pdftoppm", "pdftoppm", "tesseract", "tesseract"]
+    assert all(cmd[0] == "prlimit" and cmd[1].startswith("--as=") for cmd in started)
+
+
+@needs_poppler
+def test_slow_preview_does_not_fail_document(admin, app, monkeypatch):
+    run = subprocess.run
+
+    def slow(cmd, **kw):
+        if "pdftoppm" in cmd and "-singlefile" in cmd:
+            raise subprocess.TimeoutExpired(cmd, 60)
+        return run(cmd, **kw)
+
+    monkeypatch.setattr(subprocess, "run", slow)
+    pdf = text_pdf("Rechnung Nr. 5 Rechnungsbetrag 99,90 EUR vom 01.12.2026")
+    r = admin.client.post("/api/docs", data={"visibility": "private"}, files=[("files", ("r.pdf", pdf, "application/pdf"))])
+    app.state.ctx.ocr.wait(120)
+    d = admin.client.get(f"/api/docs/{r.json()['id']}").json()
+    assert d["ocr_status"] == "done" and d["meta"]["amount"] == "99.90"
+    assert d["pages"][0]["has_thumb"] is False
+    assert ocr.render_pdf_page(pdf, 1) is None

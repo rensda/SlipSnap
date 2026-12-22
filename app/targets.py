@@ -7,6 +7,7 @@ Zugangsdaten liegen verschlüsselt im SettingsStore (Schlüssel ``target.<id>``)
 from __future__ import annotations
 
 import base64
+import contextlib
 import errno
 import hashlib
 import io
@@ -14,6 +15,7 @@ import os
 import posixpath
 import shutil
 import socket
+import time
 from pathlib import Path
 
 from .backup import outdated
@@ -182,17 +184,29 @@ class FolderTarget(Target):
         return out
 
     def _put_bytes(self, name: str, data: bytes) -> None:
-        (self._dir() / name).write_bytes(data)
+        with open(self._dir() / name, "xb") as f:
+            f.write(data)
 
     def upload(self, path: Path) -> None:
+        self._remove_old_parts()
         dest = self._dir() / path.name
-        tmp = dest.with_name(dest.name + ".part")
+        # Zufälliger Name und „x“ (nur neu anlegen, keinem Link folgen): Ein auf der Freigabe vorbereiteter Link
+        # könnte das Schreiben sonst auf Datenbank oder Schlüssel des Servers umleiten
+        tmp = dest.with_name(f"{dest.name}.{os.urandom(8).hex()}.part")
         try:
-            shutil.copyfile(path, tmp)
+            with open(path, "rb") as src, open(tmp, "xb") as out:
+                shutil.copyfileobj(src, out, 4 * 1024 * 1024)
             os.replace(tmp, dest)
         except OSError as exc:
             tmp.unlink(missing_ok=True)
             raise CloudError(f"Kopieren in den Ordner fehlgeschlagen: {exc.strerror or exc}") from exc
+
+    def _remove_old_parts(self) -> None:
+        """Reste abgebrochener Läufe. Jüngere bleiben: vielleicht schreibt gerade ein zweiter Server in den Ordner."""
+        for p in self._dir().glob(f"{PREFIX}*.part"):
+            with contextlib.suppress(OSError):
+                if p.lstat().st_mtime < time.time() - 86400:
+                    p.unlink()
 
     def download(self, file_id: str, dest: Path) -> None:
         shutil.copyfile(self._dir() / self._safe_name(file_id), dest)

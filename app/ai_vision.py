@@ -17,14 +17,15 @@ import logging
 import re
 import threading
 import time
+from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
 import httpx
 from PIL import Image, ImageOps
 
+from . import textsafe
 from .extract import is_refund
-
 log = logging.getLogger("slipsnap.ai")
 
 SETTINGS_KEY = "ai_vision"
@@ -221,6 +222,7 @@ def parse_date(v, today: date | None = None) -> str | None:
 
 def validate(raw: dict, doc_types: list[str] | None = None, today: date | None = None) -> dict:
     """Antwort des Modells prüfen. Ungültige Werte werden None, nicht geraten."""
+    raw = textsafe.clean_all(raw)
     cur = raw.get("currency")
     cur = cur.strip().upper() if isinstance(cur, str) and re.fullmatch(r"\s*[A-Za-z]{3}\s*", cur) else None
     if cur is None and isinstance(raw.get("currency"), str) and raw["currency"].strip() == "€":
@@ -492,11 +494,12 @@ def _prompt(doc_types: list[str] | None) -> str:
 
 
 def recognize(images: list[bytes], settings: dict, transport: httpx.BaseTransport | None = None,
-              doc_types: list[str] | None = None) -> dict | None:
+              doc_types: list[str] | None = None, allowed: Callable[[], bool] = lambda: True) -> dict | None:
     """Bilder (JPEG/PNG …, höchstens MAX_PAGES) erkennen lassen.
 
     Probiert alle eingeschalteten Anbieter der Reihe nach, je Anbieter alle Modelle.
-    Liefert die geprüften Werte plus „provider“ und „model“, oder None.
+    Liefert die geprüften Werte plus „provider“ und „model“, oder None. ``allowed`` wird vor jeder Anfrage
+    gefragt, ob die Bilder noch gesendet werden dürfen.
     """
     cfg = normalize(settings)
     prepared = [b for b in (prepare_image(i) for i in images[:MAX_PAGES]) if b]
@@ -510,6 +513,8 @@ def recognize(images: list[bytes], settings: dict, transport: httpx.BaseTranspor
             for model in p["models"]:
                 if _cooling(p["id"], model):
                     continue
+                if not allowed():
+                    return None
                 try:
                     raw = _json_object(_ask(http, p, model, prepared, prompt))
                 except AiError as exc:

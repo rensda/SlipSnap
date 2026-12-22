@@ -39,6 +39,7 @@ START, END = r"(?<![\w.,/-])", r"(?![\w/-]|[.,]\d)"
 # Zeitpunkt: gestern, letztes Monat | 5. Dezember 2026, Dez. 25 | 5.12., 5.12.2026 | 12/2026 | 2026
 POINT = (rf"(?:{RELATIVE}|(?:{DAY}(?:\. ?| ))?(?:{WORD})(?!\w)(?:\.? (?:{YEAR}|[2-4]\d))?\.?"
          rf"|{DAY}\.{MONTH}(?:\.? ?{YEAR}|\.\d\d)?\.?|{MONTH} ?[./] ?{YEAR}|{MONTH}/[2-4]\d|{YEAR})")
+MAX_QUERY = 300  # Zeichen; jeder Treffer wird einzeln herausgeschnitten, das dauert bei sehr langer Eingabe Minuten
 
 
 @dataclass
@@ -189,7 +190,7 @@ def _point(t: str, today: date, year: int | None = None) -> Point | None:
 
 def parse(q: str, today: date | None = None) -> Query:
     today = today or date.today()
-    s = unicodedata.normalize("NFC", q[:300]).lower()  # länger sucht niemand
+    s = unicodedata.normalize("NFC", q[:MAX_QUERY]).lower()
     s = " " + re.sub(r"\s+", " ", s).strip() + " "
     out = Query()
 

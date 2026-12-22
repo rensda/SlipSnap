@@ -123,6 +123,13 @@ def test_refund_is_found_by_its_printed_amount():
     assert not parse("unter 20 €", TODAY).match("2026-10-20", "-49.90")
 
 
+def test_overlong_query_is_parsed_quickly():
+    start = time.thread_time()
+    q = parse("spar über 50 € " + "dez " * 15000, TODAY)
+    assert time.thread_time() - start < 1
+    assert q.terms[0] == "spar" and q.amount_min == Decimal("50") and q.months == {12}
+
+
 def test_smart_search_api(family):
     admin, _ = family
 
