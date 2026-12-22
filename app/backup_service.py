@@ -86,6 +86,7 @@ class BackupService:
             path = backup.create_backup(self.ctx, self.local_dir())
             result["file"] = path.name
             result["size"] = path.stat().st_size
+            hold = backup.held(self.ctx)
             for pid in all_ids() if targets_ is None else targets_:
                 prov = self.provider(pid)
                 if not prov.status()["connected"]:
@@ -93,7 +94,7 @@ class BackupService:
                 keep = int(self.schedule_for(pid, prov).get("keep", 10))
                 try:
                     prov.upload(path)
-                    removed = prov.prune(keep)
+                    removed = prov.prune(keep, hold)
                     entry = {"ok": True, "at": datetime.now().isoformat(timespec="seconds"), "file": path.name,
                              "removed": removed}
                 except Exception as exc:  # pro Ziel weitermachen
@@ -102,7 +103,10 @@ class BackupService:
                     result["ok"] = False
                 prov.save(last=entry)
                 result["targets"][pid] = entry
-            backup.prune_local(self.local_dir(), int(self.schedule_for(SERVER).get("keep", LOCAL_KEEP)))
+            backup.prune_local(self.local_dir(), int(self.schedule_for(SERVER).get("keep", LOCAL_KEEP)), hold)
+            if n := len(backup.backup_config(self.ctx).get("damaged") or {}):
+                result.update(ok=False, damaged=n, error="1 Beleg fehlt oder ist beschädigt" if n == 1
+                              else f"{n} Belege fehlen oder sind beschädigt")
         except Exception as exc:
             log.exception("Backup fehlgeschlagen")
             result.update(ok=False, error=str(exc)[:300])

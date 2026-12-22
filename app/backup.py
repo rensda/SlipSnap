@@ -7,24 +7,31 @@ Dokumente bleiben darin weiterhin mit den Benutzerschlüsseln geschützt.
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import json
+import logging
 import os
 import secrets
 import shutil
 import tarfile
 import time
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
+
+import sqlcipher3
 
 from . import backup_crypto as bc
 from . import crypto
 from .db import Database
 
+log = logging.getLogger("slipsnap.backup")
 SETTINGS_KEY = "backup"
 MIN_PASSPHRASE = 12
 GIB = 1024 ** 3
 RESERVE = GIB  # so viel bleibt im Datenordner immer frei: auf einer vollen Platte lässt sich die Datenbank nicht öffnen
+MAX_HELD = 3  # so viele Backups bleiben zusätzlich zur Aufbewahrung, solange nur sie beschädigte Belege heil enthalten
 MAX_RESTORE_UPLOAD = 20 * GIB  # größte hochladbare Backup-Datei
 MAX_RESTORE_TOTAL = 50 * GIB  # höchstens so viele Bytes werden beim Wiederherstellen entpackt
 
@@ -85,11 +92,11 @@ def _no_space(need: int, free: int) -> ValueError:
                       f"{need / GIB:.1f} GB frei sein, es sind {free / GIB:.1f} GB".replace(".", ","))
 
 
-def _make_room(settings, dest_dir: Path) -> None:
+def _make_room(settings, dest_dir: Path, hold: list[str]) -> None:
     """Reicht der Platz nicht, werden ältere Kopien im Datenordner gelöscht; die neueste bleibt immer.
     Würde auch das nicht genügen, bleibt alles, wie es ist, und das Backup wird gar nicht erst begonnen."""
     need = _space_needed(settings)
-    old = sorted(auto_dir(settings).glob("SlipSnap-Backup-*.slipsnap"))[:-1]
+    old = _outdated_files(auto_dir(settings), 1, hold)
     free = shutil.disk_usage(dest_dir).free
     if free + sum(f.stat().st_size for f in old) < need:
         raise _no_space(need, free)
@@ -104,11 +111,15 @@ def create_backup(ctx, dest_dir: Path) -> Path:
     if not cfg.get("key"):
         raise ValueError("Bitte zuerst eine Backup-Passphrase festlegen")
     dest_dir.mkdir(parents=True, exist_ok=True)
-    _make_room(ctx.settings, dest_dir)
+    _make_room(ctx.settings, dest_dir, held(ctx))
     final = dest_dir / backup_name()
     tmp = final.with_suffix(".part")
     try:
-        _write_archive(ctx, cfg, tmp)
+        for _ in range(3):
+            pages, seen = _write_archive(ctx, cfg, tmp)
+            if not _changed_meanwhile(ctx, pages, seen):
+                _check_files(ctx, final.name, pages, seen)
+                break
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -116,8 +127,11 @@ def create_backup(ctx, dest_dir: Path) -> Path:
     return final
 
 
-def _write_archive(ctx, cfg: dict, tmp: Path) -> None:
+def _write_archive(ctx, cfg: dict, tmp: Path) -> tuple[dict, dict]:
+    """Schreibt das Backup. Gibt zurück, welche Belegseiten laut Datenbank da sein müssen (Datei → Dokument,
+    Dateigeneration), und Änderungszeit und Prüfsumme der tatsächlich gelesenen."""
     s = ctx.settings
+    seen: dict[str, tuple[int, str]] = {}
     master = s.master_key_file.read_bytes()
     with open(tmp, "wb") as raw:
         t, m, p = cfg["params"]
@@ -126,8 +140,12 @@ def _write_archive(ctx, cfg: dict, tmp: Path) -> None:
         with tarfile.open(fileobj=enc, mode="w|") as tar:
             # Datenbank konsistent kopieren: Schreibsperre halten, Hauptdatei + WAL sichern
             with ctx.db.transaction() as conn:
+                if not _database_ok(conn):
+                    raise ValueError("Die Datenbank ist beschädigt. Bitte ein älteres Backup wiederherstellen")
                 version = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
                 docs = conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+                rows = conn.execute("SELECT d.id, d.file_gen, p.page_no FROM documents d "
+                                    "JOIN document_pages p ON p.document_id=d.id").fetchall()
                 for suffix in ("", "-wal"):
                     f = Path(str(s.db_path) + suffix)
                     if f.exists():
@@ -137,21 +155,124 @@ def _write_archive(ctx, cfg: dict, tmp: Path) -> None:
                 "created": datetime.now().isoformat(timespec="seconds"),
             }).encode())
             _add_bytes(tar, "keys/master.key", master)
+            pages = {ctx.files.page_name(r["id"], r["page_no"], r["file_gen"]): (r["id"], r["file_gen"]) for r in rows}
             if s.files_dir.exists():
                 for f in sorted(s.files_dir.rglob("*.bin")):
                     if (free := shutil.disk_usage(tmp.parent).free) < RESERVE // 2:
                         raise _no_space(RESERVE, free)  # inzwischen füllt etwas anderes die Platte
+                    name = f.relative_to(s.files_dir).as_posix()
                     try:
-                        data = f.read_bytes()
+                        mtime, data = f.stat().st_mtime_ns, f.read_bytes()
                     except FileNotFoundError:
                         continue  # während des Backups gelöscht
-                    _add_bytes(tar, "files/" + f.relative_to(s.files_dir).as_posix(), data)
+                    if data and name in pages:
+                        seen[name] = (mtime, hashlib.sha256(data).hexdigest())
+                    _add_bytes(tar, "files/" + name, data)
         enc.close()
+    return pages, seen
 
 
-def prune_local(dest_dir: Path, keep: int) -> None:
-    files = sorted(dest_dir.glob("SlipSnap-Backup-*.slipsnap"))
-    for f in files[:-keep] if keep > 0 else []:
+def _database_ok(conn) -> bool:
+    try:
+        return conn.execute("PRAGMA quick_check(1)").fetchone()[0] == "ok"
+    except sqlcipher3.DatabaseError:
+        return False
+
+
+# --- Fehlende und beschädigte Belege ------------------------------------------
+
+def _checksum_file(settings) -> Path:
+    return settings.backups_dir / "checksums.json"
+
+
+def _changed_meanwhile(ctx, pages: dict, seen: dict) -> bool:
+    """Wurde ein Beleg neu verschlüsselt oder gelöscht, nachdem die Datenbank schon im Backup war? Dann passen
+    Datenbank und Dateien darin nicht zusammen."""
+    missing = {pages[n] for n in pages if n not in seen}
+    if not missing:
+        return False
+    with ctx.db.connect() as conn:
+        now = {(r["id"], r["file_gen"]) for r in conn.execute("SELECT id, file_gen FROM documents")}
+    return not missing <= now
+
+
+def _check_files(ctx, name: str, pages: dict, seen: dict) -> None:
+    """Vergleicht die Belegseiten mit dem letzten Backup und merkt sich, welche Dokumente betroffen sind und welches
+    Backup sie zuletzt heil enthielt. Geht auch bei privaten Dokumenten, weil kein Schlüssel nötig ist: SlipSnap
+    ersetzt Dateien immer ganz, anderer Inhalt bei gleicher Änderungszeit ist also ein Schaden."""
+    path = _checksum_file(ctx.settings)
+    try:
+        last = json.loads(path.read_text())
+    except (OSError, ValueError):
+        last = {}
+    known = last.get("files", {})
+    now, damaged = {}, {}
+    before = backup_config(ctx).get("damaged") or {}
+    for n, (doc_id, _gen) in pages.items():
+        mtime, digest = seen.get(n, (None, None))
+        old_mtime, old_digest = known.get(n) or (None, None)
+        # Änderungszeit None: war schon beschädigt, dann zählt nur noch der ursprüngliche Inhalt
+        if digest is None or old_digest and digest != old_digest and old_mtime in (None, mtime):
+            good = before.get(doc_id) or (last.get("backup") if old_digest else None)
+            damaged[doc_id] = damaged.get(doc_id) or good
+            now[n] = (None, old_digest)
+        else:
+            now[n] = (mtime, digest)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"backup": name, "files": now}))
+    os.replace(tmp, path)
+    if damaged:
+        log.error("Belegdateien fehlen oder sind beschädigt: %s", ", ".join(sorted(damaged)[:50]))
+    if damaged != before:
+        ctx.settings_store.update(SETTINGS_KEY, damaged=damaged)
+
+
+def damaged_text(ctx) -> str | None:
+    """Welche Belege fehlen oder beschädigt sind, für Administratoren: Titel nur von Dokumenten „für alle“, von
+    privaten nur die Anzahl je Besitzer."""
+    ids = backup_config(ctx).get("damaged") or {}
+    if not ids:
+        return None
+    with ctx.db.connect() as conn:
+        rows = [r for r in conn.execute(
+            "SELECT d.id, d.visibility, d.wrapped_key, d.meta, u.display_name FROM documents d "
+            "JOIN users u ON u.id=d.owner_id ORDER BY d.created_at DESC") if r["id"] in ids]
+    shared = [r for r in rows if r["visibility"] == "shared"]
+    out = [f"„{_title(ctx, r)}“" for r in shared[:5]]
+    if more := len(shared[5:]):
+        out.append(f"{more} weitere{'r' if more == 1 else ''}")
+    for owner, n in Counter(r["display_name"] for r in rows if r["visibility"] != "shared").items():
+        out.append(f"{n} {'privates Dokument' if n == 1 else 'private Dokumente'} von {owner}")
+    return ", ".join(out) or None
+
+
+def _title(ctx, row) -> str:
+    dek = crypto.decrypt(ctx.family_key, row["wrapped_key"], f"doc/{row['id']}/key")
+    meta = json.loads(crypto.decrypt(dek, row["meta"], f"doc/{row['id']}/meta"))
+    return meta.get("title") or meta.get("doc_type") or "Dokument"
+
+
+def held(ctx) -> list[str]:
+    """Backups, die beschädigte Belege zuletzt heil enthielten (höchstens MAX_HELD, die mit den meisten Belegen)."""
+    good = (backup_config(ctx).get("damaged") or {}).values()
+    return [name for name, _ in Counter(g for g in good if g).most_common(MAX_HELD)]
+
+
+def outdated(names, keep: int, hold=()) -> list[str]:
+    """Welche Backups über die Aufbewahrung hinausgehen. Zu jedem Backup in ``hold`` bleibt das neueste, das nicht
+    jünger ist: Ziele haben eigene Zeitpläne und damit nicht jedes Backup."""
+    names = sorted(set(names))
+    safe = {max((n for n in names if n <= h), default=None) for h in hold}
+    return [n for n in (names[:-keep] if keep > 0 else []) if n not in safe]
+
+
+def _outdated_files(folder: Path, keep: int, hold=()) -> list[Path]:
+    return [folder / n for n in outdated((f.name for f in folder.glob("SlipSnap-Backup-*.slipsnap")), keep, hold)]
+
+
+def prune_local(dest_dir: Path, keep: int, hold=()) -> None:
+    for f in _outdated_files(dest_dir, keep, hold):
         f.unlink(missing_ok=True)
 
 
@@ -226,5 +347,6 @@ def apply(settings, staging: Path) -> Path:
     tmp_key.write_bytes((staging / "keys/master.key").read_bytes())
     os.chmod(tmp_key, 0o600)
     os.replace(tmp_key, settings.master_key_file)
+    _checksum_file(settings).unlink(missing_ok=True)  # gehören zu den bisherigen Dateien
     shutil.rmtree(staging, ignore_errors=True)
     return aside

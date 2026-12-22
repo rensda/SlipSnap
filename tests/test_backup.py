@@ -465,7 +465,7 @@ def test_backup_stops_before_the_disk_is_full(app, admin, monkeypatch):
     assert not res["ok"] and "Zu wenig Speicherplatz" in res["error"]
     assert sorted(auto.iterdir()) == old
     r = admin.client.get("/api/backup/download")
-    assert r.status_code == 507 and "Zu wenig Speicherplatz" in r.json()["detail"]
+    assert r.status_code == 503 and "Zu wenig Speicherplatz" in r.json()["detail"]
     assert not list(c.settings.data_dir.glob("slipsnap-dl-*"))
 
     # Reicht es ohne die älteste, geht nur diese

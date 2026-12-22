@@ -16,6 +16,7 @@ import shutil
 import socket
 from pathlib import Path
 
+from .backup import outdated
 from .cloud import CloudError
 
 PREFIX = "SlipSnap-Backup-"
@@ -111,13 +112,13 @@ class Target:
             self.delete(name)
         return self.describe()
 
-    def prune(self, keep: int) -> int:
+    def prune(self, keep: int, hold=()) -> int:
         raw = self._list_raw()
         for f in raw:  # halbe Übertragungen abgebrochener Läufe
             if f["name"].startswith(PREFIX) and f["name"].endswith(SUFFIX + ".part"):
                 self.delete(f["id"])
-        files = sorted((f for f in raw if _is_backup(f["name"])), key=lambda f: f["name"])
-        old = files[:-keep] if keep > 0 else []
+        names = outdated((f["name"] for f in raw if _is_backup(f["name"])), keep, hold)
+        old = [f for f in raw if f["name"] in names]
         for f in old:
             self.delete(f["id"])
         return len(old)

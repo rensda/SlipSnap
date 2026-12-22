@@ -53,11 +53,14 @@ def _target_info(c: AppContext, pid: str) -> dict:
 def status(c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
     cfg = backup.backup_config(c)
     local = sorted(c.backup.local_dir().glob("SlipSnap-Backup-*.slipsnap"), reverse=True) if c.backup.local_dir().exists() else []
+    last = cfg.get("last_run")
+    if last and last.get("damaged") and (which := backup.damaged_text(c)):
+        last = {**last, "error": f"{last['error']}: {which}"}
     return {
         "passphrase_set": bool(cfg.get("key")),
         "passphrase_set_at": cfg.get("passphrase_set_at"),
         "running": c.backup.running,
-        "last_run": cfg.get("last_run"),
+        "last_run": last,
         "redirect_uri": redirect_uri(c),
         "targets": {pid: _target_info(c, pid) for pid in all_ids()},
         "server_schedule": c.backup.schedule_for(SERVER),
@@ -120,8 +123,8 @@ def download(c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user))
         path = backup.create_backup(c, tmpdir)
     except BaseException as exc:
         shutil.rmtree(tmpdir, ignore_errors=True)
-        if isinstance(exc, ValueError):  # zu wenig Speicherplatz
-            raise HTTPException(507, str(exc)) from exc
+        if isinstance(exc, ValueError):  # zu wenig Speicherplatz, Datenbank beschädigt
+            raise HTTPException(503, str(exc)) from exc
         raise
     return FileResponse(path, media_type="application/octet-stream", filename=path.name,
                         background=BackgroundTask(shutil.rmtree, tmpdir, True))

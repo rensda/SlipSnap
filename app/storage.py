@@ -224,6 +224,10 @@ class FileStore:
         stem = f"{page_no}" if not gen else f"{page_no}.g{gen}"
         return f"{stem}.thumb.bin" if thumb else f"{stem}.bin"
 
+    def page_name(self, doc_id: str, page_no: int, gen: int) -> str:
+        """Dateiname einer Seite relativ zur Ablage."""
+        return (self._dir(doc_id) / self._name(page_no, gen, False)).relative_to(self.root).as_posix()
+
     def write_page(self, doc_id: str, page_no: int, dek: bytes, data: bytes, thumb: bytes | None,
                    gen: int = 0) -> None:
         d = self._dir(doc_id)
