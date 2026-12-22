@@ -163,7 +163,7 @@ def test_error_keeps_photo_and_can_be_repeated(admin, app, slow, held, monkeypat
 def test_made_private_before_photo_is_finished(admin, app, slow, monkeypatch, when):
     """Neuer Belegschlüssel, während der Auftrag mit dem alten noch wartet oder läuft: der neue macht weiter."""
     gate, worker, ai = threading.Event(), app.state.ctx.ocr, []
-    monkeypatch.setattr(worker, "_ai", lambda doc_id, visibility, contents: ai.append(visibility))
+    monkeypatch.setattr(worker, "_ai", lambda doc_id, visibility, gen, contents: ai.append(visibility))
     worker._pool.submit(gate.wait, 60)
     doc_id = _save(admin, ("a.jpg", _photo(), "image/jpeg"))
     make_private = lambda: admin.client.patch(f"/api/docs/{doc_id}", json={"visibility": "private"})  # noqa: E731

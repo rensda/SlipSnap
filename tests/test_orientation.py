@@ -124,7 +124,7 @@ def test_narrow_images_are_padded_for_rapidocr(engine, size):
     ocr.rapid_text(img)
     ocr.text_boxes(img)
     ocr._read_score(engine, img)
-    assert len(engine.sizes) == 4
+    assert len(engine.sizes) == 5  # rapid_text liest ohne Betrag ein zweites Mal
     for w, h in engine.sizes:
         assert max(w, h) <= 8 * min(w, h) and max(w, h) <= max(size)
         assert w * h <= 4_000_000

@@ -422,7 +422,7 @@ def test_stored_impossible_amount_counts_as_empty(app, family, value):
     listed = anna.client.get("/api/docs").json()
     assert listed["summary"]["total"] == "0.00"
     assert listed["documents"][0]["meta"]["amount"] is None
-    assert listed["documents"][0]["meta"]["extracted"]["amount"] is None  # auch kein Vorschlag
+    assert anna.client.get(f"/api/docs/{doc_id}").json()["meta"]["extracted"]["amount"] is None  # auch kein Vorschlag
     r = anna.client.patch(f"/api/docs/{doc_id}", json={"notes": "geprüft"})
     assert r.status_code == 200, r.text
     assert (r.json()["meta"]["title"], r.json()["meta"]["amount"]) == ("Beleg", None)

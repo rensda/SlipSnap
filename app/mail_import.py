@@ -508,7 +508,7 @@ class MailImporter:
                 continue
             validity = _uidvalidity(conn)
             st = state.get(folder)
-            again: set[int] = set()
+            again: list[int] = []
             if not st or st.get("validity") != validity or "last" not in st:
                 typ, data = conn.uid("SEARCH", None, "UNSEEN")
                 todo = _uids(data) if typ == "OK" else []
@@ -519,19 +519,19 @@ class MailImporter:
             else:
                 typ, data = conn.uid("SEARCH", None, f"UID {int(st['last']) + 1}:*")
                 todo = [u for u in (_uids(data) if typ == "OK" else []) if u > int(st["last"])]
-                again = {int(u) for u in st.get("retry") or []}
+                again = [int(u) for u in st.get("retry") or []]
                 if again:
                     # Inzwischen gelöscht oder verschoben: vermerken und nicht weiter versuchen
                     typ, data = conn.uid("SEARCH", None, "ALL")
-                    gone = again - set(_uids(data)) if typ == "OK" else set()
+                    gone = set(again) - set(_uids(data)) if typ == "OK" else set()
                     for uid in sorted(gone):
                         begin(uid, validity, folder)
                         note_skip(None, GONE, folder)
-                    again -= gone
+                    again = [u for u in again if u not in gone]  # Reihenfolge bleibt: reihum
                 start_last = int(st["last"])
             # Neue Nachrichten zuerst, und nur sie zählen für die folgenden Ordner: sonst hielten 50 Nachrichten,
             # die immer wieder scheitern, alle neuen auf
-            todo = sorted(todo) + sorted(again)
+            todo = sorted(todo) + again
             run_now = todo[:budget]
             budget -= min(budget, len(todo) - len(again))
             retry = []

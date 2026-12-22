@@ -1439,7 +1439,7 @@ def test_deleted_mail_leaves_the_retry_list(app, admin):
     r = start_import(app, admin, fake, uid_state=old)
     assert r["ok"] is True and uid_state(app) == {"validity": None, "last": 9, "retry": []}
     assert [e["reason"] for e in first(admin)["skipped_log"] if not e["subject"]] == \
-        ["Nachricht ist nicht mehr im Postfach"]
+        ["E-Mail nicht mehr im Postfach (gelöscht oder verschoben)"]
 
 
 def form_flood_pdf(calls: int) -> bytes:

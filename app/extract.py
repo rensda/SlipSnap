@@ -48,7 +48,7 @@ PAYABLE = re.compile(r"noch\s*(?:offen\b|zu\s*(?:be)?zahlen)|zu\s*(?:be)?zahlend
 SKONTO = re.compile(r"skonto|bei\s*zahlung\s*(?:bis|binnen|innerhalb)", re.I)
 # Summen, die nie der Rechnungsbetrag sind
 NO_TOTAL = re.compile(r"(versicherungs|auftrags|deckungs|bau)summe|versicherungswert|bereits\s*bezahlt|gutschrift aus|vormonat|vorperiode|"
-                      r"(?=.*(?:gutschein|geschenk|guthaben)).*restbetrag", re.I)
+                      r"^(?=.*(?:gutschein|geschenk|guthaben)).*restbetrag", re.I)
 PAYMENT_WORDS = re.compile(r"(bankomat|kreditkarte|maestro|visa|mastercard|debitkarte|kartenzahlung|ec-karte|girocard)", re.I)
 # höchstens drei Tausendergruppen, sonst quadratische Laufzeit bei „111 111 111 …“
 AMOUNT = re.compile(r"(?<![\d.,])(\d{1,3}(?:[.\s]\d{3}){1,3}|\d{1,3}(?:[,'’]\d{3}){1,3}(?=\.)|\d+)[,.](\d{2})"
@@ -144,7 +144,7 @@ def find_amount(text: str) -> Decimal | None:
     for i, line in enumerate(lines):
         total, payment = TOTAL_WORDS.search(line), PAYMENT_WORDS.search(line)
         payable = PAYABLE.search(line)
-        if NO_TOTAL.search(line) or not (total or payment or payable):
+        if not (total or payment or payable) or NO_TOTAL.search(line):
             continue
         amounts = _amounts(line)
         if not amounts and i + 1 < len(lines):
