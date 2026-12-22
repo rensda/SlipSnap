@@ -323,7 +323,7 @@ function showRecoveryCode(code) {
 // ---------------------------------------------------------------- Zustand und Routing
 const CAPTURE_FORM = { vis: "shared", ty: "", ca: "", t: "", dt: "" }; // Standard: für die ganze Familie
 const state = { user: null, setupRequired: false, version: "", docs: null, summary: null, filter: "all", query: "", capture: [],
-  form: { ...CAPTURE_FORM }, uploads: [], picking: false, draft: null, back: "", last: null, build: "",
+  form: { ...CAPTURE_FORM }, uploads: [], picking: false, draft: null, place: null, back: "", last: null, build: "",
   filters: { year: "", month: "", category: "", doc_type: "", tag: "", owner: "", merchant: "", counted: "" }, ovOwner: "", ovMerchant: "", owners: {}, categories: null, types: null };
 
 async function loadCategories(force = false) {
@@ -407,6 +407,9 @@ async function show() {
   const hash = location.hash.replace(/^#/, "") || "/";
   const app = $("#app");
   if (state.user) state.last = state.user.id; else state.docs = state.favs = null;
+  // Dokument aus der Liste geöffnet: Stelle merken, damit „Zurück“ wieder dort landet (nur auf direktem Weg)
+  if (hash.startsWith("/dokument/")) { if ($("#list")) state.place = listPlace(); }
+  else if (hash !== "/") state.place = null;
   if (state.sel) { state.sel = null; drawSelBar(); }
   if (hash.startsWith("/einladung/")) return viewInvite(hash.split("/")[2]);
   if (!state.user) {
@@ -437,6 +440,7 @@ async function show() {
   app.innerHTML = ""; location.hash = "#/";
 }
 window.addEventListener("hashchange", () => { closeSheets(); route(); });
+history.scrollRestoration = "manual"; // die Stelle in der Liste stellt viewDocs selbst wieder her
 
 // ---------------------------------------------------------------- Anmeldung, Einrichtung, Einladung
 function hero(sub) {
@@ -563,6 +567,10 @@ async function viewDocs() {
     b.classList.toggle("on", b.dataset.f === state.filter);
     b.onclick = () => { state.filter = b.dataset.f; $$("#seg button").forEach((x) => x.classList.toggle("on", x === b)); loadDocs(); };
   });
+  // Zurück aus einem Dokument: die schon geladene Liste sofort an derselben Stelle zeigen, frische Daten kommen gleich nach.
+  // Nach „Sichern“ wird stattdessen der gesicherte Beleg gezeigt (state.flash).
+  if (state.place && !state.flash && state.docs && state.docsKey === docParams().toString()) { drawChips(); drawList(); toPlace(state.place); }
+  state.place = null;
   Promise.all([loadCategories().catch(() => {}), loadFavs()]).then(drawChips);
   $("#q").oninput = (e) => {
     state.query = e.target.value;
@@ -580,16 +588,28 @@ function docParams() {
   return params;
 }
 
+// Stelle in der Liste: oberste sichtbare Zeile und ihr Abstand zum Rand (stimmt auch, wenn darüber etwas dazukommt)
+function listPlace() {
+  const row = $$("#list .swipe").find((r) => r.getBoundingClientRect().bottom > 0);
+  return { y: scrollY, id: row && row.dataset.id, top: row && row.getBoundingClientRect().top };
+}
+function toPlace({ y, id, top }) {
+  const row = y && id && $(`#list .swipe[data-id="${CSS.escape(id)}"]`);
+  if (row) scrollBy(0, row.getBoundingClientRect().top - top); else scrollTo(0, y);
+}
+
 async function loadDocs(quiet = false) {
   clearTimeout(loadDocs._t);
   const seq = (loadDocs.seq = (loadDocs.seq || 0) + 1), key = docParams().toString();
   try {
     const res = await api("/api/docs" + (key ? `?${key}` : ""));
     if (seq !== loadDocs.seq) return; // späte Antwort auf eine ältere Suche
+    const place = key === state.docsKey && !state.flash && $("#list .swipe") ? listPlace() : null;
     state.docs = res.documents; state.summary = res.summary; state.smart = res.query; state.docsKey = key;
     if (res.uncategorized !== state.uncat) { state.uncat = res.uncategorized; drawChips(); }
     if (state.sel) { const ids = new Set(state.docs.map((d) => d.id)); state.sel = new Set([...state.sel].filter((id) => ids.has(id))); drawSelBar(); }
     drawList();
+    if (place) toPlace(place);
   } catch (e) {
     if (seq !== loadDocs.seq || !$("#list")) return;
     // Nie „Noch keine Dokumente“ zeigen, nur weil der Server nicht antwortet
@@ -1384,7 +1404,7 @@ async function viewDoc(id) {
   const del = $("#del");
   if (del) del.onclick = () => openSheet(`<main><p></p><div class="group"><div class="cell sub">Das Dokument kommt in den Papierkorb und kann 30 Tage lang wiederhergestellt werden.</div>
       <button class="cell destructive" id="really">Löschen</button></div><p></p><div class="group"><button class="cell action" data-close>Abbrechen</button></div></main>`,
-    (el, close) => { $("#really", el).onclick = async () => { try { await api(`/api/docs/${id}`, { method: "DELETE" }); close(); state.docs = null; toast("In den Papierkorb verschoben"); if (location.hash === `#/dokument/${id}`) location.hash = "#/"; else if ($("#list")) loadDocs(true); } catch (err) { toast(err.message); } }; });
+    (el, close) => { $("#really", el).onclick = async () => { try { await api(`/api/docs/${id}`, { method: "DELETE" }); close(); state.docs = state.docs && state.docs.filter((x) => x.id !== id); toast("In den Papierkorb verschoben"); if (location.hash === `#/dokument/${id}`) location.hash = "#/"; else if ($("#list")) loadDocs(true); } catch (err) { toast(err.message); } }; });
   // Seiten laden (bei mehreren Dateien je Karte: Kopfzeile oben, Inhalt darunter)
   const pages = $$("#pages .page-body");
   const heads = $$("#pages .page-head .cnt");
