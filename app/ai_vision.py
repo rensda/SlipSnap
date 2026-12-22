@@ -25,7 +25,7 @@ import httpx
 from PIL import Image, ImageOps
 
 from . import textsafe
-
+from .extract import bounded, is_refund
 log = logging.getLogger("slipsnap.ai")
 
 SETTINGS_KEY = "ai_vision"
@@ -69,7 +69,7 @@ darf bleiben, keine Adresse, kein Slogan), sonst null,
   "total": tatsächlich bezahlter Endbetrag als Text mit Dezimalpunkt, z. B. "123.45", sonst null,
   "currency": Währung als ISO-Code, z. B. "EUR",
   "doc_type": eine dieser Arten, falls eindeutig: {types}; sonst null,
-  "items": Liste der Einzelposten [{{"name": Text, "qty": Zahl, "price": Gesamtpreis der Zeile als "1.23"}}], \
+  "items": Liste der Einzelposten [{{"name": Text, "qty": Zahl, "price": Gesamtpreis der Zeile als "1.23", Rabatte negativ}}], \
 leer wenn keine,
   "text": der vollständige aufgedruckte Text, Zeile für Zeile, mit \\n getrennt
 }}
@@ -185,7 +185,7 @@ def _str(v, cap: int) -> str | None:
     return v[:cap] if v and v.lower() not in {"null", "none", "unbekannt", "n/a"} else None
 
 
-def parse_amount(v) -> Decimal | None:
+def parse_amount(v, negative: bool = False) -> Decimal | None:
     if isinstance(v, bool) or v is None:
         return None
     if isinstance(v, (int, float)):
@@ -204,9 +204,9 @@ def parse_amount(v) -> Decimal | None:
         d = Decimal(s)
     except (InvalidOperation, ValueError):
         return None
-    if not d.is_finite() or d < 0 or d >= Decimal(10) ** 9:
+    if not d.is_finite() or (d < 0 and not negative) or abs(d) >= Decimal(10) ** 9:
         return None
-    return d.quantize(Decimal("0.01"))
+    return d.quantize(Decimal("0.01")) + 0  # aus -0.00 wird 0.00
 
 
 def parse_date(v, today: date | None = None) -> str | None:
@@ -223,7 +223,6 @@ def parse_date(v, today: date | None = None) -> str | None:
 def validate(raw: dict, doc_types: list[str] | None = None, today: date | None = None) -> dict:
     """Antwort des Modells prüfen. Ungültige Werte werden None, nicht geraten."""
     raw = textsafe.clean_all(raw)
-    total = parse_amount(raw.get("total"))
     cur = raw.get("currency")
     cur = cur.strip().upper() if isinstance(cur, str) and re.fullmatch(r"\s*[A-Za-z]{3}\s*", cur) else None
     if cur is None and isinstance(raw.get("currency"), str) and raw["currency"].strip() == "€":
@@ -236,7 +235,7 @@ def validate(raw: dict, doc_types: list[str] | None = None, today: date | None =
     for it in raw_items:
         if not isinstance(it, dict):
             continue
-        name, price = _str(it.get("name"), 80), parse_amount(it.get("price"))
+        name, price = _str(it.get("name"), 80), parse_amount(it.get("price"), negative=True)  # Rabatte
         if not name or price is None:
             continue
         qty = it.get("qty")
@@ -253,6 +252,11 @@ def validate(raw: dict, doc_types: list[str] | None = None, today: date | None =
     if isinstance(text, list):
         text = "\n".join(str(t) for t in text)
     text = text.replace("\r\n", "\n").strip()[:MAX_TEXT] if isinstance(text, str) else ""
+    total = parse_amount(raw.get("total"), negative=True)
+    if total and is_refund(bounded(text), abs(total)):
+        total = -abs(total)
+    elif total is not None and total < 0:
+        total = None
     return {
         "merchant": _str(raw.get("merchant"), 100),
         "date": parse_date(raw.get("date"), today),
@@ -274,7 +278,8 @@ def merge(found: dict, ai: dict) -> tuple[dict, list[str]]:
             out[key] = ai[key]
             used.append(key)
     if ai.get("amount"):
-        out["amount"], out["currency"] = ai["amount"], ai.get("currency") or "EUR"
+        refund = found.get("amount") == f"-{ai['amount']}"  # Gutschrift: das Vorzeichen hat die lokale Erkennung geprüft
+        out["amount"], out["currency"] = found["amount"] if refund else ai["amount"], ai.get("currency") or "EUR"
         used += ["amount", "currency"]
     if ai.get("items"):
         out["items"] = ai["items"]

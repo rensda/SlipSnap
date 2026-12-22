@@ -90,14 +90,44 @@ function toast(msg) {
   toast._t = setTimeout(() => t.classList.remove("show"), 2600);
 }
 
+// Server nicht erreichbar (Handy nicht im Heimnetz, Container startet gerade): verständlich melden statt „Failed to fetch“
+const unreachable = (msg = "SlipSnap ist nicht erreichbar. Bist du im Heim-WLAN?") => Object.assign(new Error(msg), { offline: true });
+const loginNeeded = () => { sessionLost(); return Object.assign(new Error("Bitte neu anmelden"), { status: 401 }); };
+let shownAt = 0; // wann die App zuletzt in den Vordergrund kam
+
+/** fetch mit Zeitgrenze (ms). Beim Lesen gilt immer eine, Hochladen und Speichern dürfen ohne Angabe beliebig dauern. */
+async function request(path, init = {}, wait = 0) {
+  const t = Date.now(), read = !init.method || init.method === "GET";
+  if (read && !wait) wait = 15000;
+  const stop = new AbortController();
+  if (wait) setTimeout(() => stop.abort(), wait);
+  try { return await fetch(path, { ...init, signal: stop.signal }); }
+  catch {
+    // iOS trennt Verbindungen, solange die App im Hintergrund ist: Lesen dann einmal wiederholen
+    if (read && shownAt > t) return request(path, init, wait);
+    throw unreachable();
+  }
+}
+
+function showFail(el, e, again) {
+  el.innerHTML = `<div class="empty">${icon("cloud", "big")}<h2>${e.offline ? "Keine Verbindung" : "Das hat nicht geklappt"}</h2><p>${esc(e.message)}</p>
+    <button class="btn primary-cta" id="retry">Nochmal versuchen</button></div>`;
+  // Klappt es wieder, auch nicht gesicherte Belege nachreichen
+  $("#retry", el).onclick = (ev) => busy(ev.currentTarget, async () => { await again(); if (!$("#retry")) resume(); });
+}
+
 async function api(path, opts = {}) {
-  const init = { method: opts.method || "GET", headers: {}, credentials: "same-origin" };
+  const init = { method: opts.method || "GET", headers: {}, credentials: "same-origin" }, from = location.hash;
   if (opts.json !== undefined) { init.headers["Content-Type"] = "application/json"; init.body = JSON.stringify(opts.json); }
   if (opts.form) init.body = opts.form;
-  const res = await fetch(path, init);
-  if (res.status === 401 && !opts.allow401) { state.user = null; route(); throw new Error("Bitte neu anmelden"); }
+  const res = await request(path, init, opts.wait);
+  if (res.status === 401 && !opts.allow401) throw loginNeeded();
   const ct = res.headers.get("content-type") || "";
-  const data = ct.includes("json") ? await res.json() : null;
+  const data = ct.includes("json") ? await res.json().catch(() => { throw unreachable(); }) : null;
+  // Fehlerseite des Proxys, z. B. während des täglichen Neustarts
+  if (!data && res.status >= 502 && res.status <= 504) throw unreachable("SlipSnap antwortet gerade nicht. Bitte gleich nochmals versuchen.");
+  // Ansicht inzwischen verlassen: ihre späte Antwort darf die neue nicht überschreiben (der Anmeldestatus gilt überall)
+  if (init.method === "GET" && !opts.allow401 && location.hash !== from) return new Promise(() => {});
   if (!res.ok) {
     const d = data && data.detail;
     const err = new Error(typeof d === "string" ? d : Array.isArray(d) ? d.map((x) => x.msg).join(", ") : d && d.message ? d.message : `Fehler ${res.status}`);
@@ -218,6 +248,9 @@ function openSheet(html, onMount) {
   return close;
 }
 
+// Ansicht gewechselt: Ein offenes Blatt gehört zur vorigen (sonst löscht „Löschen“ in der Liste noch den vorigen Beleg)
+function closeSheets() { $$("#sheet-root .backdrop:not([data-keep])").forEach((b) => b.remove()); }
+
 function sheetNav(title, left = "Abbrechen", right = "") {
   return `<div class="navbar"><div class="row"><button class="navbtn" data-close>${esc(left)}</button>
     <div class="title-inline">${esc(title)}</div><span class="navbtn right">${right}</span></div></div>`;
@@ -282,13 +315,16 @@ function showRecoveryCode(code) {
       };
       setTimeout(() => { const b = $("#rcok", el); if (b) b.disabled = false; }, 4000);
       $("#rcok", el).onclick = () => { close(); resolve(); };
+      el.dataset.keep = "1"; // wird nur einmal angezeigt: bleibt auch bei „Zurück“ offen
       el.onclick = null;
     });
   });
 }
 
 // ---------------------------------------------------------------- Zustand und Routing
+const CAPTURE_FORM = { vis: "shared", ty: "", ca: "", t: "", dt: "" }; // Standard: für die ganze Familie
 const state = { user: null, setupRequired: false, version: "", docs: null, summary: null, filter: "all", query: "", capture: [], shared: [],
+  form: { ...CAPTURE_FORM }, uploads: [], picking: false, draft: null, place: null, back: "", last: null, build: "",
   filters: { year: "", month: "", category: "", doc_type: "", tag: "", owner: "", merchant: "", counted: "" }, ovOwner: "", ovMerchant: "", owners: {}, categories: null, types: null };
 
 async function loadCategories(force = false) {
@@ -307,16 +343,91 @@ const dot = (color) => `<span class="dot" data-color="${esc(color || "#C7C7CC")}
 function paintDots(root = document) { $$(".dot[data-color]", root).forEach((d) => (d.style.background = d.dataset.color)); }
 
 async function refreshStatus() {
-  const s = await api("/api/status", { allow401: true });
-  state.user = s.user; state.setupRequired = s.setup_required; state.version = s.version;
-  if (s.user) state.memoryOf ??= s.user.id; // wem ungesicherte Fotos, Suche und Filter im Speicher gehören
+  const s = await api("/api/status", { allow401: true, wait: 6000 });
+  state.setupRequired = s.setup_required; state.version = s.version;
+  state.build = state.build || s.version; // mit dieser Version wurde die App geöffnet
+  if (state.user && !s.user) throw loginNeeded();
+  state.user = s.user; state.statusAt = Date.now();
 }
 
-// Nach der Anmeldung. War in diesem Tab vorher jemand anderes angemeldet (Sitzung abgelaufen, Einladung),
-// lädt die App neu und verwirft damit dessen Speicher; derselbe Benutzer behält seine ungesicherten Fotos.
-function enterApp() {
-  if (state.user && state.user.id !== state.memoryOf) return location.replace("/");
-  location.hash = "#/"; route();
+// Sitzung weg (z. B. täglicher Neustart des Containers): nach dem Anmelden dort weitermachen, wo man war
+function sessionLost() {
+  if (!state.user) return;
+  const mine = location.hash.startsWith("#/dokument/") && viewDoc.mine ? viewDoc.mine() : null;
+  state.draft = mine && Object.keys(mine).length ? { id: location.hash.split("/")[2], mine } : null;
+  state.back = location.hash;
+  state.user = null;
+  closeSheets(); route();
+}
+
+function signedIn() {
+  const other = state.last && state.last !== state.user.id;
+  const open = state.capture.length || state.shared.length || state.uploads.length || state.draft;
+  const back = (!other && state.back) || "#/";
+  state.back = "";
+  if (other || (state.build !== state.version && !open)) {
+    // Ganz neu laden: Jemand anderer soll nichts vom Vorigen vorfinden (Fotos, Eingaben, Suche), und nach einem
+    // Update liefe sonst bis zum Beenden der App das alte Programm weiter
+    history.replaceState(null, "", back);
+    return location.reload();
+  }
+  if (location.hash === back) route(); else location.hash = back;
+  resend();
+}
+
+// Zurück in der App oder im Netz: Fehlgeschlagenes wiederholen und die Sitzung gleich prüfen, nicht erst,
+// wenn der Beleg schon fotografiert ist. Die Ansicht bleibt unberührt, solange die Kamera offen ist, ein
+// Benutzerwechsel läuft (signedIn verwirft dabei offene Belege) oder der Wiederherstellungsschlüssel dasteht.
+async function resume() {
+  if (document.visibilityState !== "visible") return;
+  shownAt = Date.now();
+  const again = () => { const b = $("#retry"); if (b) b.click(); };
+  if (!state.user || location.hash.startsWith("#/einladung/")) return again(); // Einladung: hier wechselt gleich der Benutzer
+  if ((state.picking && $("#camIn")) || state.last !== state.user.id || $("#sheet-root [data-keep]")) return;
+  const was = state.user.id;
+  try {
+    await refreshStatus();
+    if (state.user.id !== was) return signedIn(); // in einem anderen Tab hat sich jemand anderer angemeldet
+    again(); drawNotices(); resend();
+  } catch (e) { if (e.status === 401) toast(e.message); }
+}
+document.addEventListener("visibilitychange", resume);
+window.addEventListener("online", resume);
+
+// Hinweise für Administratoren über der Belegliste (app/health.py). Solche mit „once“ blendet dieser
+// Browser aus, sobald ihr Ziel geöffnet wurde.
+const SEEN_KEY = "slipsnap.notices";
+function seenNotices() { try { return JSON.parse(localStorage.getItem(SEEN_KEY)) || []; } catch { return []; } }
+
+function markNotices() {
+  if (!state.user || !state.user.warnings) return;
+  if (state.user.warnings.some((w) => w.href === location.hash)) state.statusAt = 0;  // danach ist es vielleicht behoben
+  const seen = seenNotices();
+  const ids = state.user.warnings.filter((w) => w.once && (seen.includes(w.id) || w.href === location.hash)).map((w) => w.id);
+  try { localStorage.setItem(SEEN_KEY, JSON.stringify(ids)); } catch { /* Speicher gesperrt: Hinweis bleibt eben stehen */ }
+}
+
+function drawNotices() {
+  const box = $("#notices");
+  if (!box) return;
+  const seen = seenNotices();
+  const list = ((state.user && state.user.warnings) || []).filter((w) => !(w.once && seen.includes(w.id)));
+  box.innerHTML = list.length ? `<div class="group">${list.map((w) => {
+    const body = `<span class="badge-ico ${w.once ? "bg-orange" : "bg-red"}">${icon("shield")}</span>
+      <div class="grow"><div class="${w.once ? "" : "warn"}">${esc(w.title)}</div><div class="sub">${esc(w.text)}</div></div>`;
+    return w.href ? `<a class="cell indent" href="${esc(w.href)}">${body}${icon("chev", "chev")}</a>` : `<div class="cell indent">${body}</div>`;
+  }).join("")}</div>` : "";
+}
+
+// Die App bleibt oft tagelang offen: beim Öffnen der Liste nachfragen, höchstens alle 5 Minuten
+async function refreshNotices() {
+  drawNotices();
+  if (!$("#notices") || !state.user || !state.user.is_admin || Date.now() - state.statusAt < 5 * 60000) return;
+  state.statusAt = Date.now();
+  try {
+    const { user } = await api("/api/status", { allow401: true });
+    if (user && state.user) { state.user.warnings = user.warnings; drawNotices(); }
+  } catch { /* offline: beim nächsten Mal */ }
 }
 
 function setTabs(active) {
@@ -330,9 +441,20 @@ function setTabs(active) {
 function render(html) { $("#app").innerHTML = html; window.scrollTo(0, 0); }
 
 async function route() {
+  const from = location.hash;
+  try { await show(); }
+  catch (e) { if (e.status !== 401 && location.hash === from) showFail($("#app"), e, route); }
+}
+
+async function show() {
   const hash = location.hash.replace(/^#/, "") || "/";
   const app = $("#app");
+  if (state.user) state.last = state.user.id; else state.docs = state.favs = null;
+  // Dokument aus der Liste geöffnet: Stelle merken, damit „Zurück“ wieder dort landet (nur auf direktem Weg)
+  if (hash.startsWith("/dokument/")) { if ($("#list")) state.place = listPlace(); }
+  else if (hash !== "/") state.place = null;
   if (state.sel) { state.sel = null; drawSelBar(); }
+  markNotices();
   if (hash.startsWith("/einladung/")) return viewInvite(hash.split("/")[2]);
   if (!state.user) {
     if (state.setupRequired) return viewSetup();
@@ -361,7 +483,8 @@ async function route() {
   if (hash.split("?")[0] === "/backup" && state.user.is_admin) return viewBackup(new URLSearchParams(hash.split("?")[1] || ""));
   app.innerHTML = ""; location.hash = "#/";
 }
-window.addEventListener("hashchange", route);
+window.addEventListener("hashchange", () => { closeSheets(); route(); });
+history.scrollRestoration = "manual"; // die Stelle in der Liste stellt viewDocs selbst wieder her
 
 // ---------------------------------------------------------------- Anmeldung, Einrichtung, Einladung
 function hero(sub) {
@@ -374,7 +497,7 @@ function viewLogin() {
     <div class="auth-actions stack-gap"><button class="btn" id="login">${icon("key")} Mit Passkey anmelden</button>
     <a class="linkbtn" href="#/wiederherstellen">Neues Gerät? Mit Wiederherstellungsschlüssel anmelden</a></div>`);
   $("#login").onclick = (e) => busy(e.currentTarget, async () => {
-    if (await loginPasskey()) { await refreshStatus(); enterApp(); }
+    if (await loginPasskey()) { await refreshStatus(); signedIn(); }
   });
 }
 
@@ -399,14 +522,14 @@ function viewSetup() {
 async function viewInvite(token) {
   setTabs(null);
   let info;
-  try { info = await api("/api/invite/info", { method: "POST", json: { token } }); }
-  catch (e) { render(`${hero(esc(e.message))}<div class="auth-actions"><a class="btn secondary" href="#/">Zur Anmeldung</a></div>`); return; }
+  try { info = await api("/api/invite/info", { method: "POST", json: { token }, wait: 15000 }); }
+  catch (e) { if (e.offline) throw e; render(`${hero(esc(e.message))}<div class="auth-actions"><a class="btn secondary" href="#/">Zur Anmeldung</a></div>`); return; }
   render(`${hero(`Hallo ${esc(info.display_name)}! Du wurdest zu SlipSnap eingeladen. Erstelle jetzt deinen Passkey für <b>${esc(info.username)}</b>.`)}
     <div class="auth-actions"><button class="btn" id="go">${icon("key")} Passkey erstellen</button></div>`);
   $("#go").onclick = (e) => busy(e.currentTarget, async () => {
     const res = await registerPasskey(() => api("/api/invite/begin", { method: "POST", json: { token } }));
     await showRecoveryCode(res.recovery_code);
-    await refreshStatus(); enterApp();
+    await refreshStatus(); signedIn();
   });
 }
 
@@ -420,11 +543,10 @@ function viewRecover() {
     </div><div class="stack-gap"><p></p><button class="btn" id="go">Weiter</button></div></main>`);
   $("#go").onclick = (e) => busy(e.currentTarget, async () => {
     await api("/api/recover", { method: "POST", json: { username: $("#un").value.trim(), recovery_code: $("#rc").value }, allow401: true });
-    await refreshStatus();
     toast("Angemeldet");
     try { await registerPasskey(() => api("/api/passkeys/begin", { method: "POST" })); toast("Neuer Passkey gespeichert"); }
     catch (err) { toast("Passkey nicht erstellt: " + err.message); }
-    enterApp();
+    await refreshStatus(); signedIn(); // erst jetzt: sonst sähe der neue Benutzer bei „Zurück“ die offenen Belege des vorigen
   });
 }
 
@@ -434,7 +556,7 @@ function docDate(d) { return d.meta.doc_date || d.created_at.slice(0, 10); }
 
 function thumbHtml(d) {
   const p = d.pages[0];
-  if (p && p.has_thumb) return `<img class="thumb" loading="lazy" alt="" src="/api/docs/${d.id}/pages/1?thumb=true&v=${encodeURIComponent(d.updated_at || "")}">`;
+  if (p && p.has_thumb) return `<img class="thumb" loading="lazy" alt="" src="/api/docs/${d.id}/pages/1?thumb=true&v=${encodeURIComponent(d.updated_at || "")}-${p.size}">`;
   return `<span class="thumb">${icon(p && p.mime === "application/pdf" ? "pdf" : "doc")}</span>`;
 }
 
@@ -483,13 +605,18 @@ async function viewDocs() {
     <label class="search">${icon("search")}<input id="q" type="search" placeholder="Suchen, z. B. Spar Dezember über 50 €" value="${esc(state.query)}"></label>
     <div class="segmented" id="seg"><button data-f="all">Alle</button><button data-f="private">Nur für mich</button><button data-f="shared">Für alle</button></div>
     <div class="chips" id="chips"></div></div>
+    <div id="notices"></div>
     <main id="list">${skeletonList()}</main>`);
+  refreshNotices();
   $$("#seg button").forEach((b) => {
     b.classList.toggle("on", b.dataset.f === state.filter);
     b.onclick = () => { state.filter = b.dataset.f; $$("#seg button").forEach((x) => x.classList.toggle("on", x === b)); loadDocs(); };
   });
-  await Promise.all([loadCategories().catch(() => {}), loadFavs()]);
-  drawChips();
+  // Zurück aus einem Dokument: die schon geladene Liste sofort an derselben Stelle zeigen, frische Daten kommen gleich nach.
+  // Nach „Sichern“ wird stattdessen der gesicherte Beleg gezeigt (state.flash).
+  if (state.place && !state.flash && state.docs && state.docsKey === docParams().toString()) { drawChips(); drawList(); toPlace(state.place); }
+  state.place = null;
+  Promise.all([loadCategories().catch(() => {}), loadFavs()]).then(drawChips);
   $("#q").oninput = (e) => {
     state.query = e.target.value;
     clearTimeout(viewDocs._t);
@@ -506,19 +633,37 @@ function docParams() {
   return params;
 }
 
-async function loadDocs() {
+// Stelle in der Liste: oberste sichtbare Zeile und ihr Abstand zum Rand (stimmt auch, wenn darüber etwas dazukommt)
+function listPlace() {
+  const row = $$("#list .swipe").find((r) => r.getBoundingClientRect().bottom > 0);
+  return { y: scrollY, id: row && row.dataset.id, top: row && row.getBoundingClientRect().top };
+}
+function toPlace({ y, id, top }) {
+  const row = y && id && $(`#list .swipe[data-id="${CSS.escape(id)}"]`);
+  if (row) scrollBy(0, row.getBoundingClientRect().top - top); else scrollTo(0, y);
+}
+
+async function loadDocs(quiet = false) {
+  clearTimeout(loadDocs._t);
+  const seq = (loadDocs.seq = (loadDocs.seq || 0) + 1), key = docParams().toString();
   try {
-    const params = docParams();
-    const res = await api("/api/docs" + (params.toString() ? `?${params}` : ""));
-    state.docs = res.documents; state.summary = res.summary; state.smart = res.query;
+    const res = await api("/api/docs" + (key ? `?${key}` : ""));
+    if (seq !== loadDocs.seq) return; // späte Antwort auf eine ältere Suche
+    const place = key === state.docsKey && !state.flash && $("#list .swipe") ? listPlace() : null;
+    state.docs = res.documents; state.summary = res.summary; state.smart = res.query; state.docsKey = key;
     if (res.uncategorized !== state.uncat) { state.uncat = res.uncategorized; drawChips(); }
     if (state.sel) { const ids = new Set(state.docs.map((d) => d.id)); state.sel = new Set([...state.sel].filter((id) => ids.has(id))); drawSelBar(); }
-  } catch (e) { toast(e.message); state.docs = []; state.smart = null; }
-  drawList();
+    drawList();
+    if (place) toPlace(place);
+  } catch (e) {
+    if (seq !== loadDocs.seq || !$("#list")) return;
+    // Nie „Noch keine Dokumente“ zeigen, nur weil der Server nicht antwortet
+    if (key !== state.docsKey || !$("#list .swipe")) return showFail($("#list"), e, () => loadDocs());
+    if (!quiet) toast(e.message); // die Liste am Schirm stimmt noch, nur das Auffrischen ging nicht
+  }
   // Solange Texte erkannt werden, Liste gelegentlich aktualisieren
-  clearTimeout(loadDocs._t);
   if ((state.docs || []).some((d) => d.ocr_status === "pending") && location.hash.replace(/^#/, "") in { "": 1, "/": 1 }) {
-    loadDocs._t = setTimeout(loadDocs, 4000);
+    loadDocs._t = setTimeout(() => loadDocs(true), 4000);
   }
 }
 
@@ -603,8 +748,8 @@ function skeletonList(n = 6) {
 
 function drawList() {
   const list = $("#list");
-  if (!list) return;
-  const docs = state.docs || [];
+  if (!list || !state.docs) return;
+  const docs = state.docs;
   const smart = state.smart && state.query.trim() ? `<div class="smart-hint">${icon("search")}<span>Gesucht: ${state.smart.labels.map((l) => `<b>${esc(l)}</b>`).join(" · ")}</span></div>` : "";
   const filtered = state.query.trim() || state.filter !== "all" || Object.values(state.filters).some((v) => v !== "");
   if (!docs.length) {
@@ -731,7 +876,7 @@ function bulkCountedSheet() {
 
 async function loadFavs() {
   if (state.favs) return state.favs;
-  try { state.favs = (await api("/api/filters")).filters; } catch { state.favs = []; }
+  try { state.favs = (await api("/api/filters")).filters; } catch { /* nächstes Mal wieder versuchen */ }
   return state.favs;
 }
 
@@ -747,7 +892,8 @@ function applyParams(qs) {
 
 function saveFavSheet() {
   const params = docParams().toString();
-  const suggestion = state.query.trim() || (state.filters.year ? `${state.filters.tag || "Belege"} ${state.filters.year}` : "");
+  const { year, merchant, tag } = state.filters;
+  const suggestion = (state.query.trim() || (year || merchant ? `${merchant || tag || "Belege"} ${year}`.trim() : "")).slice(0, 40);
   openSheet(`${sheetNav("Als Favorit merken", "Abbrechen", '<button class="navbtn right" id="ok">Sichern</button>')}<main>
     <div class="section-title"></div><div class="group"><div class="cell"><input id="fn" class="left" placeholder="Name, z. B. Steuer 2026" maxlength="40" value="${esc(suggestion)}"></div></div>
     <div class="section-foot">Speichert die aktuelle Suche und alle Filter. Nur du siehst deine Favoriten.</div></main>`, (el, close) => {
@@ -839,10 +985,12 @@ async function viewOverview() {
   setTabs("overview");
   render(`<div class="navbar large"><h1>Übersicht</h1><div class="segmented hidden" id="ovseg"></div></div><main id="ov"><div class="empty"><span class="spinner dark"></span></div></main>`);
   let ov;
-  const oq = new URLSearchParams();
+  const oq = new URLSearchParams(), seq = (viewOverview.seq = (viewOverview.seq || 0) + 1);
   if (state.ovOwner) oq.set("owner", state.ovOwner);
   if (state.ovMerchant) oq.set("merchant", state.ovMerchant);
-  try { ov = await api(`/api/docs/overview${oq.toString() ? `?${oq}` : ""}`); } catch (e) { toast(e.message); return; }
+  try { ov = await api(`/api/docs/overview${oq.toString() ? `?${oq}` : ""}`); }
+  catch (e) { if (seq === viewOverview.seq && $("#ov")) showFail($("#ov"), e, viewOverview); return; }
+  if (seq !== viewOverview.seq) return; // inzwischen andere Person oder anderer Händler gewählt
   ov.owners.forEach((o) => { state.owners[o.id] = o.name; });
   if (state.ovOwner && !ov.owners.some((o) => String(o.id) === String(state.ovOwner))) { state.ovOwner = ""; return viewOverview(); }
   const seg = $("#ovseg");
@@ -907,23 +1055,24 @@ async function viewOverview() {
 }
 
 // ---------------------------------------------------------------- Ausgaben-Trends
-function deltaHtml(cur, prev) {
-  const c = Number(cur), p = Number(prev);
-  if (!p) return c ? '<span class="delta">neu</span>' : "";
-  const d = Math.round(((c - p) / p) * 100);
+function deltaHtml(d) {
+  if (d == null) return "";
+  if (d === "neu") return '<span class="delta">neu</span>';
   return `<span class="delta ${d > 0 ? "up" : d < 0 ? "down" : ""}">${d > 0 ? "+" : ""}${d} %</span>`;
 }
 
 function monthChart(months, year) {
   const narrow = innerWidth < 700, W = narrow ? 360 : 640, H = narrow ? 200 : 220, padL = narrow ? 34 : 44, padB = 24, padT = 10;
-  const max = Math.max(1, ...months.flatMap((m) => [Number(m.total), Number(m.prev_total)]));
+  const vals = months.flatMap((m) => [Number(m.total), Number(m.prev_total)]);
+  const max = Math.max(1, ...vals.map(Math.abs));
   const nice = (() => { const e = 10 ** Math.floor(Math.log10(max)); return Math.ceil(max / e / (max / e > 5 ? 2 : 1)) * e * (max / e > 5 ? 2 : 1); })();
-  const y = (v) => padT + (H - padT - padB) * (1 - v / nice);
+  const step = nice / 2, hi = Math.max(1, Math.ceil(Math.max(...vals) / step)), lo = Math.floor(Math.min(0, ...vals) / step); // unter null: Gutschriften
+  const y = (v) => padT + (H - padT - padB) * (hi - v / step) / (hi - lo);
   const slot = (W - padL) / 12, bw = Math.max(4, slot / 2 - 4);
-  const ticks = [0, nice / 2, nice];
-  const bar = (x, v, cls) => { const top = y(v), h = H - padB - top; if (h <= 0) return "";
-    const r = Math.min(4, bw / 2, h); // abgerundet nur am Datenende, am Boden gerade
-    return `<path class="${cls}" d="M${x},${H - padB} V${top + r} Q${x},${top} ${x + r},${top} H${x + bw - r} Q${x + bw},${top} ${x + bw},${top + r} V${H - padB} Z"/>`; };
+  const ticks = Array.from({ length: hi - lo + 1 }, (_, i) => (lo + i) * step);
+  const bar = (x, v, cls) => { const end = y(v), base = y(0), h = Math.abs(base - end); if (!h) return "";
+    const r = Math.min(4, bw / 2, h), ry = v > 0 ? r : -r; // abgerundet nur am Datenende, an der Nulllinie gerade
+    return `<path class="${cls}" d="M${x},${base} V${end + ry} Q${x},${end} ${x + r},${end} H${x + bw - r} Q${x + bw},${end} ${x + bw},${end + ry} V${base} Z"/>`; };
   return `<svg class="trend-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Ausgaben pro Monat ${year} und ${year - 1}">
     ${ticks.map((t) => `<line class="grid" x1="${padL}" x2="${W}" y1="${y(t)}" y2="${y(t)}"/><text class="axis" x="${padL - 6}" y="${y(t) + 4}" text-anchor="end">${Math.round(t).toLocaleString("de-AT")}</text>`).join("")}
     ${months.map((m, i) => { const x = padL + i * slot + (slot - 2 * bw - 2) / 2;
@@ -943,15 +1092,16 @@ async function viewTrends(params) {
   render(`<div class="navbar"><div class="row"><span class="navbtn"></span><div class="title-inline">Ausgaben-Trends</div>
       <select class="navbtn right plain" id="yr" aria-label="Jahr">${yrs.map((y) => `<option ${y === t.year ? "selected" : ""}>${y}</option>`).join("")}</select></div></div><main>
     <div class="group"><div class="cell hero-num"><div class="grow"><div class="sub">Ausgaben ${t.year}</div><div class="big">${fmtAmount(t.summary.total, "EUR") || "0,00 €"}</div>
-      <div class="sub">${t.year - 1}: ${fmtAmount(t.summary.prev_total, "EUR") || "0,00 €"} ${deltaHtml(t.summary.total, t.summary.prev_total)}</div></div></div></div>
+      ${t.until ? `<div class="sub">${t.year - 1} bis ${esc(fmtDate(t.until).slice(0, 6))}: ${fmtAmount(t.summary.prev_same, "EUR")} ${deltaHtml(t.summary.change)}</div>` : ""}
+      <div class="sub">${t.year - 1}${t.until ? " gesamt" : ""}: ${fmtAmount(t.summary.prev_total, "EUR")} ${t.until ? "" : deltaHtml(t.summary.change)}</div></div></div></div>
     <div class="section-title">Pro Monat</div><div class="group"><div class="cell stack chart-wrap">
       <div class="legend"><span><i class="sw cur"></i>${t.year}</span><span><i class="sw prev"></i>${t.year - 1}</span></div>
       ${monthChart(t.months, t.year)}<div class="tip hidden" id="tip"></div></div></div>
     <div class="section-title">Händler ${t.year}</div><div class="group">${t.merchants.length ? t.merchants.map((m) => `
-      <div class="cell"><span class="grow ellipsis">${esc(m.name)}</span><span class="value">${fmtAmount(m.total, "EUR")} ${deltaHtml(m.total, m.prev_total)}</span></div>`).join("") : '<div class="cell sub">Keine Beträge</div>'}</div>
+      <div class="cell"><span class="grow ellipsis">${esc(m.name)}</span><span class="value">${fmtAmount(m.total, "EUR")} ${deltaHtml(m.change)}</span></div>`).join("") : '<div class="cell sub">Keine Beträge</div>'}</div>
     <div class="section-title">Kategorien ${t.year}</div><div class="group">${t.categories.map((c) => `
-      <div class="cell">${dot(c.color)}<span class="grow ellipsis">${esc(c.name)}</span><span class="value">${fmtAmount(c.total, "EUR") || "0,00 €"} ${deltaHtml(c.total, c.prev_total)}</span></div>`).join("")}</div>
-    <div class="section-foot">Nur Dokumente mit Betrag in Euro${state.ovOwner ? " der gewählten Person" : ""}, die du sehen darfst. Prozent = Veränderung zum Vorjahr.</div></main>`);
+      <div class="cell">${dot(c.color)}<span class="grow ellipsis">${esc(c.name)}</span><span class="value">${fmtAmount(c.total, "EUR") || "0,00 €"} ${deltaHtml(c.change)}</span></div>`).join("")}</div>
+    <div class="section-foot">Nur Dokumente mit Betrag in Euro${state.ovOwner ? " der gewählten Person" : ""}, die du sehen darfst. Prozent = Veränderung zum Vorjahr${t.until ? ` im selben Zeitraum (bis ${esc(fmtDate(t.until).slice(0, 6))})` : ""}.</div></main>`);
   paintDots();
   $("#yr").onchange = (e) => { location.hash = `#/trends?jahr=${e.target.value}`; };
   const tip = $("#tip"), wrap = $(".chart-wrap");
@@ -1118,13 +1268,63 @@ function categorySheet(cat) {
 const blobUrls = [];
 function revokeBlobs() { while (blobUrls.length) URL.revokeObjectURL(blobUrls.pop()); }
 
+// Felder der Dokumentansicht: Element, Wert aus dem Dokument, Wert für die API (falls anders als im Feld).
+// „Sichern“ schickt nur, was hier jemand geändert hat: sonst würde es die Vorschläge der Texterkennung abschalten
+// und überschreiben, was jemand anderer inzwischen eingetragen hat.
+const DOC_FIELDS = {
+  title: ["#t", (d) => d.meta.title],
+  merchant: ["#mer", (d) => d.meta.merchant ?? d.meta.title],
+  doc_date: ["#dt", (d) => d.meta.doc_date, (v) => v || null],
+  amount: ["#am", (d) => d.meta.amount && String(d.meta.amount).replace(".", ","), (v) => v.trim() || null],
+  currency: ["#cu", (d) => d.meta.currency || "EUR"],
+  uncounted: ["#cnt", (d) => !d.meta.uncounted, (v) => !v],
+  doc_type: ["#ty", (d) => d.meta.doc_type],
+  category_id: ["#ca", (d) => d.meta.category_id, (v) => (v ? Number(v) : null)],
+  origin: ["#or", (d) => d.origin],
+  visibility: ["#vis", (d) => d.visibility],
+  tags: ["#tg", (d) => (d.meta.tags || []).join(", "), (v) => v.split(",").map((t) => t.trim()).filter(Boolean)],
+  notes: ["#n", (d) => d.meta.notes],
+};
+const readField = (el) => (el.type === "checkbox" ? el.checked : el.matches(".segmented") ? $(".on", el).dataset.v : el.value);
+function setField(el, v) {
+  if (el.type === "checkbox") el.checked = v;
+  else if (el.matches(".segmented")) $$("button", el).forEach((b) => b.classList.toggle("on", b.dataset.v === v));
+  else el.value = v ?? "";
+}
+// Eintrag ergänzen, den es beim Öffnen des Dokuments noch nicht gab
+function needOption(sel, value, label) {
+  if (value && ![...sel.options].some((o) => o.value === String(value))) sel.add(new Option(label, value));
+}
+
+// Inhalt tauschen, ohne dass am Bildschirm verrutscht, was gerade getippt oder gelesen wird (Safari gleicht das nicht aus)
+function steady(change) {
+  const act = document.activeElement, y = act.getBoundingClientRect().top;
+  const at = scrollY > 0 && document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+  const ref = act.matches(".doc-side :is(input, textarea, select)") && y > 0 && y < innerHeight ? act : at && at.closest(".doc-side .cell, .doc-side");
+  const before = ref && ref.getBoundingClientRect().top;
+  change();
+  if (ref && ref.getClientRects().length) scrollBy(0, ref.getBoundingClientRect().top - before);
+}
+
+// Seite erst fertig laden und dann einsetzen: So steht ihre Höhe schon fest
+async function pageImage(blob, no) {
+  const img = new Image();
+  img.alt = `Seite ${no}`; img.src = URL.createObjectURL(blob);
+  blobUrls.push(img.src);
+  await img.decode().catch(() => {});
+  return img;
+}
+
 async function viewDoc(id) {
+  clearTimeout(viewDoc._t);
   setTabs("docs");
   revokeBlobs();
+  const url = `/api/docs/${encodeURIComponent(id)}`; // id kommt aus der Adresszeile
   let d;
-  try { d = await api(`/api/docs/${id}`); } catch (e) { toast(e.message); location.hash = "#/"; return; }
+  try { d = await api(url); } catch (e) { if (e.status !== 404) throw e; toast(e.message); location.hash = "#/"; return; }
   const types = await loadTypes();
-  await loadCategories();
+  // neu laden, wenn jemand anderer inzwischen eine Kategorie angelegt hat
+  await loadCategories(!!d.category && !(state.categories || []).some((c) => c.id === d.category.id));
   if (location.hash !== `#/dokument/${id}`) return; // inzwischen weiternavigiert
   const sugg = suggestionChips(d);
   render(`<div class="navbar doc-nav"><div class="row"><a class="navbtn" href="#/">${icon("back")} Dokumente</a>
@@ -1137,14 +1337,14 @@ async function viewDoc(id) {
       <a href="/api/docs/${esc(id)}/export.pdf?download=true" data-file>${icon("share")}<span>Teilen</span></a>
       <a href="/api/docs/${esc(id)}/export.pdf" data-file="print">${icon("printer")}<span>Drucken</span></a>
       <a href="/api/docs/${esc(id)}/export.pdf?download=true" data-file="save">${icon("download")}<span>Als PDF</span></a>
-      ${d.ocr_status !== "pending" ? `<button id="reocr">${icon("search")}<span>Text neu</span></button>` : ""}
+      <button id="reocr"${d.ocr_status === "pending" ? ' class="hidden"' : ""}>${icon("search")}<span>Text neu</span></button>
       ${d.is_owner || state.user.is_admin ? `<button id="del" class="danger">${icon("trash")}<span>Löschen</span></button>` : ""}
     </div>
     <div class="group">
       <div class="cell"><label for="t">Titel</label><input id="t" value="${esc(d.meta.title)}" placeholder="${esc(d.meta.doc_type)}"></div>${sugg.title || ""}
       <div class="cell"><label for="mer">Händler</label><input id="mer" value="${esc(d.meta.merchant ?? d.meta.title ?? "")}" placeholder="z. B. BILLA"></div>${sugg.merchant || ""}
       <div class="cell"><label for="dt">Datum</label><input id="dt" type="date" value="${esc(d.meta.doc_date || "")}"></div>${sugg.doc_date || ""}
-      <div class="cell"><label for="am">Betrag</label><input id="am" inputmode="decimal" placeholder="0,00" value="${esc(d.meta.amount ? String(d.meta.amount).replace(".", ",") : "")}"><span class="value">€</span></div>${sugg.amount || ""}
+      <div class="cell"><label for="am">Betrag</label><input id="am" inputmode="decimal" placeholder="0,00" value="${esc(d.meta.amount ? String(d.meta.amount).replace(".", ",") : "")}"><button type="button" class="sign" id="neg" aria-label="Vorzeichen wechseln (Gutschrift)">±</button><select id="cu" class="cur" aria-label="Währung">${currencyOptions(d.meta)}</select></div>${sugg.amount || ""}
       <div class="cell"><span class="grow">In Summen und Statistiken mitzählen</span><label class="switch"><input type="checkbox" id="cnt" ${d.meta.uncounted ? "" : "checked"}><span></span></label></div>
       <div class="cell"><label for="ty">Art</label><select id="ty">${typeOptions(types, d.meta.doc_type)}</select></div>${sugg.doc_type || ""}
       <div class="cell"><label for="ca">Kategorie</label><select id="ca">${categoryOptions(d.meta.category_id)}</select></div>
@@ -1156,45 +1356,67 @@ async function viewDoc(id) {
       <div class="cell"><label for="tg">Schlagwörter</label><input id="tg" placeholder="z. B. Steuer 2026" value="${esc((d.meta.tags || []).join(", "))}"></div>
       <div class="cell stack"><textarea id="n" class="compact" placeholder="Notizen">${esc(d.meta.notes)}</textarea></div>
     </div>
-    ${itemsHtml(d.meta.items)}
-    ${rksvHtml(d.meta.rksv, d.ocr_status === "pending")}
-    <div class="group">
-      ${d.ocr_status === "pending" ? '<div class="cell sub"><span class="spinner dark"></span> Text wird erkannt…</div>'
-        : d.ocr_status === "failed" ? '<div class="cell sub warn">Texterkennung fehlgeschlagen</div>'
-        : d.text && d.text.trim() ? `<details class="cell stack"><summary>Erkannter Text <span class="sub">· ${esc(d.text.trim().split("\n").length)} Zeilen</span></summary><pre class="ocr">${esc(d.text.trim())}</pre></details>`
-        : '<div class="cell sub">Kein Text gefunden</div>'}
-      ${d.meta.ai ? `<div class="cell sub">KI: ${esc(d.meta.ai.provider)} · ${esc(d.meta.ai.model)}</div>` : ""}</div>
+    <div id="found">${foundHtml(d)}</div>
     <div class="footer-note">Erfasst am ${esc(fmtDate(d.created_at))}${ORIGINS[d.origin] ? ` ${ORIGINS[d.origin].label}` : ""}${d.meta.original_names && d.meta.original_names[0] ? ` · ${esc(d.meta.original_names.join(", "))}` : ""}</div></div></div></main>`);
-  let vis = d.visibility;
   $$("#vis button").forEach((b) => {
-    b.classList.toggle("on", b.dataset.v === vis);
-    b.onclick = () => { vis = b.dataset.v; $$("#vis button").forEach((x) => x.classList.toggle("on", x === b)); };
+    b.classList.toggle("on", b.dataset.v === d.visibility);
+    b.onclick = () => setField($("#vis"), b.dataset.v);
   });
+  // Die Zifferntastatur des iPhones hat kein Minus
+  $("#neg").onclick = () => {
+    const a = $("#am"), v = a.value.trim();
+    a.value = /^[-−]/.test(v) ? v.slice(1).trim() : `-${v}`;
+    a.dispatchEvent(new Event("input", { bubbles: true }));
+    if (!v) a.focus();
+  };
+  const view = $(".doc-main");
+  const fields = Object.entries(DOC_FIELDS).map(([k, [sel, from, to]]) => ({ k, el: $(sel), from, to: to || ((v) => v) })).filter((f) => f.el);
+  const saved = Object.fromEntries(fields.map((f) => [f.k, readField(f.el)])); // Stand am Server, wie ihn das Feld zeigt
+  const mine = () => Object.fromEntries(fields.map((f) => [f.k, readField(f.el)]).filter(([k, v]) => v !== saved[k]));
+  viewDoc.mine = () => (view.isConnected ? { ...mine(), ...(mine().amount && { beside: readField($("#cu")) }) } : {});
+  // Selbst eingetippter Betrag, der nicht der aufgedruckte ist (etwa in Euro umgerechnet)? Zahl wie am Server lesen: „1.234,56“
+  const converted = () => {
+    const a = mine().amount, n = a && a.replace(/[\s€]|\.(?=\d{3}(\D|$))/g, "").replace("−", "-").replace(",", ".");
+    return !!a && Math.abs(n) !== Math.abs(d.meta.amount);
+  };
+  if (state.draft && state.draft.id === id) {
+    // Sitzung war beim Bearbeiten abgelaufen
+    for (const f of fields) if (f.k in state.draft.mine) setField(f.el, state.draft.mine[f.k]);
+    if (state.draft.mine.beside && converted()) setField($("#cu"), state.draft.mine.beside); // Währung neben dem eigenen Betrag
+    toast("Nicht gesicherte Eingaben sind wieder da");
+  }
+  state.draft = null;
   $("#save").onclick = (e) => busy(e.currentTarget, async () => {
-    const body = { title: $("#t").value, merchant: $("#mer").value, doc_type: $("#ty").value, doc_date: $("#dt").value || null, notes: $("#n").value, amount: $("#am").value.trim() || null,
-      category_id: $("#ca").value ? Number($("#ca").value) : null, tags: $("#tg").value.split(",").map((t) => t.trim()).filter(Boolean), uncounted: !$("#cnt").checked };
-    if (d.is_owner) body.visibility = vis;
-    if ($("#or").value && $("#or").value !== d.origin) body.origin = $("#or").value;
-    await api(`/api/docs/${id}`, { method: "PATCH", json: body });
-    // zurück zur Liste, der gesicherte Beleg wird dort kurz hervorgehoben
-    state.flash = id; hud("Gesichert"); location.hash = "#/";
+    document.activeElement.blur(); // Safari lässt das Feld aktiv: erst nachfüllen, was update() dafür aufgeschoben hat
+    if (d.ocr_status === "pending" && mine().amount) {
+      // Vielleicht ist die Erkennung eben fertig geworden: neuen Stand holen, sonst käme deren Währung zum eigenen Betrag
+      const r = await request(url), n = r.ok && await r.json().catch(() => null);
+      if (n && n.ocr_status !== "pending" && view.isConnected) update(n);
+    }
+    const now = mine(), body = {};
+    for (const f of fields) if (f.k in now) body[f.k] = f.to(now[f.k]);
+    if (Object.keys(body).length) await api(url, { method: "PATCH", json: body, wait: 60000 });
+    hud("Gesichert");
+    // zurück zur Liste, der gesicherte Beleg wird dort kurz hervorgehoben (außer man ist schon woanders)
+    if (location.hash === `#/dokument/${id}`) { state.flash = id; location.hash = "#/"; } else if ($("#list")) loadDocs();
   });
-  const re = $("#reocr");
-  if (re) re.onclick = () => busy(re, async () => { await api(`/api/docs/${id}/ocr`, { method: "POST" }); viewDoc(id); });
-  $$("[data-apply]").forEach((b) => (b.onclick = () => {
+  $("#reocr").onclick = (e) => busy(e.currentTarget, async () => { await api(`${url}/ocr`, { method: "POST" }); await refresh(true); });
+  const wireSuggestions = () => $$("[data-apply]").forEach((b) => (b.onclick = () => {
     const [field, value] = [b.dataset.apply, b.dataset.value];
     if (field === "title") $("#t").value = value;
     if (field === "merchant") $("#mer").value = value;
     if (field === "doc_date") $("#dt").value = value;
-    if (field === "amount") $("#am").value = value.replace(".", ",");
+    if (field === "amount") { $("#am").value = value.replace(".", ","); $("#cu").value = d.meta.extracted.currency || "EUR"; }
     if (field === "doc_type") $("#ty").value = value;
     b.closest(".sugg-row").remove();
     haptic();
     toast("Übernommen – zum Speichern auf „Sichern“ tippen");
   }));
+  wireSuggestions();
   // QR-Code der Registrierkasse nachträglich fotografieren (lange Bons passen oft nicht auf ein Foto)
-  const qrIn = $("#qrIn");
-  if (qrIn) {
+  const wireQr = () => {
+    const qrIn = $("#qrIn");
+    if (!qrIn) return;
     let qrBtn = null;
     $$("[data-rksv]").forEach((b) => (b.onclick = () => { qrBtn = b; qrIn.click(); }));
     qrIn.onchange = () => {
@@ -1204,48 +1426,84 @@ async function viewDoc(id) {
       busy(qrBtn, async () => {
         const fd = new FormData();
         fd.append("file", f, f.name || "qr.jpg");
-        await api(`/api/docs/${id}/rksv`, { method: "POST", form: fd });
+        await api(`${url}/rksv`, { method: "POST", form: fd });
         hud("Code übernommen"); // hud() löst selbst haptic() aus
-        viewDoc(id);
+        await refresh(true);
       });
     };
-  }
-  if (d.ocr_status === "pending") {
+  };
+  wireQr();
+  // Neuer Stand vom Server (Text erkannt, Bild zugeschnitten): an Ort und Stelle einsetzen. Eingaben, Tastatur und
+  // Position bleiben, nur unberührte Felder werden nachgefüllt.
+  const images = (x) => x.pages.map((p) => `${x.updated_at || ""}-${p.size}`); // Bild-Adressen: neu nach Drehen und Zuschneiden
+  const newImages = (n) => String(images(n)) !== String(images(d));
+  const update = (n) => {
+    const newPages = newImages(n);
+    d = n;
+    steady(() => {
+      $(".doc-nav .title-inline").textContent = docTitle(d);
+      $("#t").placeholder = d.meta.doc_type;
+      $("#reocr").classList.toggle("hidden", d.ocr_status === "pending");
+      needOption($("#ty"), d.meta.doc_type, d.meta.doc_type);
+      for (const c of [d.meta.currency, (d.meta.extracted || {}).currency]) needOption($("#cu"), c, c);
+      if (d.category) needOption($("#ca"), d.category.id, d.category.name);
+      for (const f of fields) {
+        const v = f.from(d), was = saved[f.k];
+        const fill = () => {
+          // Neben einem umgerechneten Betrag bleibt die Währung stehen und wird mitgesichert, sonst gilt die erkannte
+          if (f.k === "currency" && converted()) {
+            saved.currency = v;
+            // Betrag danach doch noch geändert: neu entscheiden
+            $("#am").addEventListener("blur", () => { if (!converted() && readField(f.el) === was) saved.currency = was; fill(); }, { once: true });
+          } else if (readField(f.el) === saved[f.k]) { setField(f.el, v); saved[f.k] = readField(f.el); }
+        };
+        // gerade angetippt: nichts unter dem Finger ändern, erst beim Verlassen des Feldes (Währung: auch des Betrags)
+        const act = [f.el, f.k === "currency" && $("#am")].find((el) => el === document.activeElement);
+        if (act && act.type !== "checkbox") act.addEventListener("blur", fill, { once: true }); else fill();
+      }
+      $$(".sugg-row").forEach((r) => r.remove());
+      for (const [k, html] of Object.entries(suggestionChips(d))) $(DOC_FIELDS[k][0]).closest(".cell").insertAdjacentHTML("afterend", html);
+      $("#found").innerHTML = foundHtml(d);
+    });
+    wireSuggestions(); wireQr();
+    if (newPages) loadPages(true);
+  };
+  const refresh = async (always = false) => {
+    const n = await api(url);
+    if (!view.isConnected) return;
+    if (always || n.ocr_status !== d.ocr_status || newImages(n)) update(n);
+    if (n.ocr_status === "pending") poll();
+  };
+  const poll = () => {
     clearTimeout(viewDoc._t);
-    const poll = async () => {
-      if (location.hash !== `#/dokument/${id}`) return;
-      try {
-        const n = await api(`/api/docs/${id}`);
-        if (n.ocr_status !== "pending") viewDoc(id); else viewDoc._t = setTimeout(poll, 3000);
-      } catch { /* */ }
-    };
-    viewDoc._t = setTimeout(poll, 3000);
-  }
+    viewDoc._t = setTimeout(() => refresh().catch((e) => { if (!e.status && view.isConnected) poll(); }), 3000);
+  };
+  if (d.ocr_status === "pending") poll();
   const del = $("#del");
   if (del) del.onclick = () => openSheet(`<main><p></p><div class="group"><div class="cell sub">Das Dokument kommt in den Papierkorb und kann 30 Tage lang wiederhergestellt werden.</div>
       <button class="cell destructive" id="really">Löschen</button></div><p></p><div class="group"><button class="cell action" data-close>Abbrechen</button></div></main>`,
-    (el, close) => { $("#really", el).onclick = async () => { try { await api(`/api/docs/${id}`, { method: "DELETE" }); close(); state.docs = null; toast("In den Papierkorb verschoben"); location.hash = "#/"; } catch (err) { toast(err.message); } }; });
+    (el, close) => { $("#really", el).onclick = async () => { try { await api(url, { method: "DELETE" }); close(); state.docs = state.docs && state.docs.filter((x) => x.id !== id); toast("In den Papierkorb verschoben"); if (location.hash === `#/dokument/${id}`) location.hash = "#/"; else if ($("#list")) loadDocs(true); } catch (err) { toast(err.message); } }; });
   // Seiten laden (bei mehreren Dateien je Karte: Kopfzeile oben, Inhalt darunter)
   const pages = $$("#pages .page-body");
   const heads = $$("#pages .page-head .cnt");
-  d.pages.forEach(async (p, i) => {
+  const loadPages = (again = false) => d.pages.forEach(async (p, i) => {
+    const v = images(d)[i];
     try {
       if (p.mime === "application/pdf") {
+        if (again) return; // nur Fotos werden nach dem Speichern noch gedreht und zugeschnitten
         // PDFs als Bilder anzeigen – iOS Safari stellt PDFs in iframes nicht zuverlässig dar
         const load = async (n) => {
-          const r = await fetch(`/api/docs/${encodeURIComponent(id)}/pages/${p.page_no}/render?p=${n}`, { credentials: "same-origin" });
+          const r = await request(`/api/docs/${encodeURIComponent(id)}/pages/${p.page_no}/render?p=${n}`, { credentials: "same-origin" }, 60000);
           if (!r.ok) throw new Error();
-          const u = URL.createObjectURL(await r.blob());
-          blobUrls.push(u);
-          return [u, Number(r.headers.get("X-Page-Count") || 1)];
+          return [await pageImage(await r.blob(), n), Number(r.headers.get("X-Page-Count") || 1)];
         };
         const [first, count] = await load(1);
         pages[i].classList.add("pdf");
-        pages[i].innerHTML = `<img src="${first}" alt="Seite 1">`;
+        steady(() => pages[i].replaceChildren(first));
         for (let n = 2; n <= Math.min(count, 30); n++) {
           if (!pages[i].isConnected) return;
-          const [u] = await load(n);
-          pages[i].insertAdjacentHTML("beforeend", `<img src="${u}" alt="Seite ${n}">`);
+          const [img] = await load(n);
+          steady(() => pages[i].append(img));
         }
         if (heads[i]) heads[i].textContent = count === 1 ? "1 Seite" : `${count} Seiten`;
         const open = `<a class="linkbtn" href="/api/docs/${esc(id)}/pages/${p.page_no}" data-file="print">PDF öffnen${count > 30 ? ` (${count} Seiten)` : ""}</a>`;
@@ -1254,13 +1512,25 @@ async function viewDoc(id) {
         return;
       }
       // v: nach dem Drehen („Text neu“) nicht das zwischengespeicherte alte Bild zeigen
-      const res = await fetch(`/api/docs/${encodeURIComponent(id)}/pages/${p.page_no}?v=${encodeURIComponent(d.updated_at || "")}`, { credentials: "same-origin" });
+      const res = await request(`/api/docs/${encodeURIComponent(id)}/pages/${p.page_no}?v=${encodeURIComponent(v)}`, { credentials: "same-origin" }, 60000);
       if (!res.ok) throw new Error();
-      const url = URL.createObjectURL(await res.blob());
-      blobUrls.push(url);
-      pages[i].innerHTML = `<img src="${url}" alt="Seite ${p.page_no}">`;
-    } catch { pages[i].textContent = "Seite konnte nicht geladen werden"; }
+      const img = await pageImage(await res.blob(), p.page_no);
+      if (view.isConnected && v === images(d)[i]) steady(() => pages[i].replaceChildren(img));
+    } catch { if (!again || !$("img", pages[i])) pages[i].textContent = "Seite konnte nicht geladen werden"; }
   });
+  loadPages();
+}
+
+// Was die Erkennung gefunden hat (wird nach der Texterkennung an Ort und Stelle erneuert)
+function foundHtml(d) {
+  return `${itemsHtml(d.meta)}
+    ${rksvHtml(d.meta.rksv, d.ocr_status === "pending")}
+    <div class="group">
+      ${d.ocr_status === "pending" ? '<div class="cell sub"><span class="spinner dark"></span> Text wird erkannt…</div>'
+        : d.ocr_status === "failed" ? '<div class="cell sub warn">Texterkennung fehlgeschlagen</div>'
+        : d.text && d.text.trim() ? `<details class="cell stack"><summary>Erkannter Text <span class="sub">· ${esc(d.text.trim().split("\n").length)} Zeilen</span></summary><pre class="ocr">${esc(d.text.trim())}</pre></details>`
+        : '<div class="cell sub">Kein Text gefunden</div>'}
+      ${d.meta.ai ? `<div class="cell sub">KI: ${esc(d.meta.ai.provider)} · ${esc(d.meta.ai.model)}</div>` : ""}</div>`;
 }
 
 // Vorschau: eine Karte je Datei. Bei mehreren Dateien (z. B. Mail-Anhänge) trägt jede Karte
@@ -1294,19 +1564,20 @@ function suggestionChips(d) {
     ["doc_date", ex.date, d.meta.doc_date, fmtDate(ex.date)],
     ["amount", ex.amount, d.meta.amount, fmtAmount(ex.amount, ex.currency)],
     ["doc_type", ex.doc_type, d.meta.doc_type, ex.doc_type],
-  ].filter(([, v, cur]) => v && v !== cur).forEach(([f, v, , shown]) => {
+  ].filter(([f, v, cur]) => v && (v !== cur || (f === "amount" && (ex.currency || "EUR") !== (d.meta.currency || "EUR")))).forEach(([f, v, , shown]) => {
     out[f] = `<div class="sugg-row"><button class="chip sugg" data-apply="${f}" data-value="${esc(v)}">${icon("check")}<span>Erkannt: <b>${esc(shown)}</b></span></button></div>`;
   });
   return out;
 }
 
 // Einzelposten des Kassenbons
-function itemsHtml(items) {
+function itemsHtml({ items, amount, currency, extracted: ex }) {
   if (!items || !items.length) return "";
+  if (ex && ex.currency && ex.amount !== amount) currency = ex.currency; // Betrag umgerechnet eingetragen, Posten wie aufgedruckt
   const qty = (q) => q && q !== 1 ? `${Number(q).toLocaleString("de-AT", { maximumFractionDigits: 3 })} × ` : "";
   return `<div class="group">
     <details class="cell stack"><summary>Einzelposten <span class="sub">· ${items.length} Artikel</span></summary>${items.map((it) => `
-      <div class="row-between item-row"><span class="ellipsis">${qty(it.qty)}${esc(it.name)}</span><span class="value">${fmtAmount(it.price, "EUR")}</span></div>`).join("")}</details></div>`;
+      <div class="row-between item-row"><span class="ellipsis">${qty(it.qty)}${esc(it.name)}</span><span class="value">${fmtAmount(it.price, currency)}</span></div>`).join("")}</details></div>`;
 }
 
 // QR- oder Strichcode der Registrierkasse (RKSV): exakte Werte vom Beleg
@@ -1323,6 +1594,13 @@ function rksvHtml(r, pending) {
     <div class="cell"><span class="grow">Kasse</span><span class="value ellipsis">${esc(r.cash_register)}</span></div>
     <div class="sub small-note">Datum und Betrag stammen aus dem QR- bzw. Strichcode und sind genauer als die Texterkennung. Beträge brutto je Steuersatz.</div>
     <button class="linkbtn" data-rksv>Anderen Code fotografieren</button>${input}</details></div>`;
+}
+
+const CURRENCIES = ["EUR", "CHF", "CZK", "DKK", "GBP", "HUF", "NOK", "PLN", "SEK", "TRY", "USD"];
+function currencyOptions(meta) {
+  const cur = meta.currency || "EUR";
+  const all = new Set([...CURRENCIES, cur, (meta.extracted || {}).currency || "EUR"]);
+  return [...all].map((c) => `<option value="${esc(c)}" ${c === cur ? "selected" : ""}>${c === "EUR" ? "€" : esc(c)}</option>`).join("");
 }
 
 function typeOptions(types, current) {
@@ -1355,7 +1633,8 @@ async function viewCapture() {
   await loadShared(); // z. B. wenn vor dem Teilen erst angemeldet werden musste
   const types = await loadTypes();
   await loadCategories();
-  render(`<div class="navbar large"><h1>Erfassen</h1></div><main>
+  if (location.hash !== "#/erfassen") return; // inzwischen weiternavigiert
+  render(`<div class="navbar large"><h1>Erfassen</h1></div><main><div id="uploads"></div>
     <div id="shared"></div>
     <div class="stack-gap"><button class="btn" id="cam">${icon("camera")} Foto aufnehmen</button>
     <button class="btn secondary" id="pick">${icon("folder")} Fotos oder PDFs wählen</button></div>
@@ -1364,7 +1643,7 @@ async function viewCapture() {
     <div class="section-title" id="pagesTitle">Seiten</div><div class="capture-pages" id="cp"></div>
     <div class="section-foot" id="pagesHint">Mehrseitige Dokumente: einfach weitere Fotos aufnehmen – sie werden als Seiten angehängt.</div>
     <div class="section-title">Sichtbarkeit</div>
-    <div class="segmented" id="vis"><button data-v="private">${"Nur für mich"}</button><button data-v="shared" class="on">Für alle</button></div>
+    <div class="segmented" id="vis"><button data-v="private">${"Nur für mich"}</button><button data-v="shared">Für alle</button></div>
     <div class="section-foot" id="visHint"></div>
     <div class="section-title">Details</div><div class="group">
       <div class="cell"><label for="ty">Art</label><select id="ty"><option value="" selected>Automatisch</option>${typeOptions(types, "")}</select></div>
@@ -1374,37 +1653,90 @@ async function viewCapture() {
     </div>
     <div class="section-foot">Leere Felder füllt SlipSnap nach der Texterkennung automatisch aus.</div>
     <div class="stack-gap"><p></p><button class="btn" id="save" disabled>Dokument sichern</button></div></main>`);
-  let vis = "shared"; // Standard: für die ganze Familie
-  const visHint = () => ($("#visHint").textContent = vis === "private"
-    ? "Wird mit deinem persönlichen Schlüssel verschlüsselt. Niemand sonst kann es sehen – auch kein Admin."
-    : "Alle Familienmitglieder können dieses Dokument sehen.");
-  visHint();
-  $$("#vis button").forEach((b) => (b.onclick = () => { vis = b.dataset.v; $$("#vis button").forEach((x) => x.classList.toggle("on", x === b)); visHint(); }));
-  $("#cam").onclick = () => $("#camIn").click();
-  $("#pick").onclick = () => $("#pickIn").click();
-  const add = (from) => (e) => { for (const f of e.target.files) state.capture.push(withOrigin(f, from)); e.target.value = ""; drawCapture(); };
-  $("#camIn").onchange = add("camera");
-  $("#pickIn").onchange = add("pick");
+  // Eingaben gehören zu den Fotos: Wie diese überstehen sie einen Wechsel der Ansicht und eine neue Anmeldung
+  const form = state.form;
+  const drawVis = () => {
+    $$("#vis button").forEach((b) => b.classList.toggle("on", b.dataset.v === form.vis));
+    $("#visHint").textContent = form.vis === "private"
+      ? "Wird mit deinem persönlichen Schlüssel verschlüsselt. Niemand sonst kann es sehen – auch kein Admin."
+      : "Alle Familienmitglieder können dieses Dokument sehen.";
+  };
+  drawVis();
+  $$("#vis button").forEach((b) => (b.onclick = () => { form.vis = b.dataset.v; drawVis(); }));
+  for (const k of ["ty", "ca", "t", "dt"]) {
+    const el = $(`#${k}`), keep = () => { form[k] = el.value; };
+    el.value = form[k]; el.oninput = el.onchange = keep;
+    if (el.selectedIndex < 0) { el.selectedIndex = 0; keep(); } // gemerkte Art oder Kategorie gibt es nicht mehr
+  }
+  state.picking = false;
+  for (const [btn, sel, from] of [["#cam", "#camIn", "camera"], ["#pick", "#pickIn", "pick"]]) {
+    const input = $(sel);
+    $(btn).onclick = () => { state.picking = true; input.click(); };
+    input.addEventListener("cancel", () => { state.picking = false; });
+    input.onchange = () => { state.picking = false; for (const f of input.files) state.capture.push(withOrigin(f, from)); input.value = ""; drawCapture(); };
+  }
   drawCapture();
-  $("#save").onclick = (e) => busy(e.currentTarget, async () => {
-    const fd = new FormData();
-    state.capture.forEach((f) => fd.append("files", f, f.name || "foto.jpg"));
-    fd.append("visibility", vis);
-    fd.append("origin", captureOrigin(state.capture[0]));
-    fd.append("doc_type", $("#ty").value);
-    fd.append("title", $("#t").value);
-    fd.append("doc_date", $("#dt").value);
-    fd.append("category_id", $("#ca").value);
-    let d;
-    try { d = await api("/api/docs", { method: "POST", form: fd }); } catch (err) {
-      if (err.status !== 409 || !err.detail || !err.detail.id) throw err;
-      // gleiche Datei gibt es schon: nicht nochmals anlegen, vorhandenes Dokument zeigen
-      state.capture = []; haptic(); toast(err.message); location.hash = `#/dokument/${err.detail.id}`; return;
+  drawUploads();
+  $("#save").onclick = () => {
+    if (!state.capture.length) return;
+    const u = { files: state.capture, form: state.form, error: "", retry: false };
+    state.capture = []; state.form = { ...CAPTURE_FORM }; // sofort frei für den nächsten Beleg
+    state.uploads.push(u);
+    viewCapture();
+    upload(u);
+  };
+}
+
+// Belege gehen im Hintergrund an den Server und bleiben samt Eingaben erhalten, bis er sie bestätigt hat
+async function upload(u) {
+  u.error = ""; drawUploads();
+  const fd = new FormData();
+  u.files.forEach((f) => fd.append("files", f, f.name || "foto.jpg"));
+  fd.append("visibility", u.form.vis);
+  fd.append("origin", captureOrigin(u.files[0]));
+  fd.append("doc_type", u.form.ty);
+  fd.append("title", u.form.t);
+  fd.append("doc_date", u.form.dt);
+  fd.append("category_id", u.form.ca);
+  let id, msg = "";
+  try {
+    // nach 5 Minuten aufgeben, bei großen Dateien später (für eine langsame Leitung mit 50 KB/s)
+    const d = await api("/api/docs", { method: "POST", form: fd, wait: 300000 + u.files.reduce((n, f) => n + f.size, 0) / 50 });
+    id = d.id;
+    if (d.left_out || (d.duplicates && d.duplicates.length)) msg = d.left_out || "Gesichert – diesen Beleg gibt es vermutlich schon";
+  } catch (err) {
+    if (err.status !== 409 || !err.detail || !err.detail.id) {
+      // ohne Verbindung oder Anmeldung: später von selbst wiederholen (resend), sonst entscheidet der Benutzer
+      u.error = err.message; u.retry = !err.status || err.status === 401;
+      drawUploads(); toast(`Beleg noch nicht gesichert: ${err.message}`); return;
     }
-    state.capture = [];
-    if (d.duplicates && d.duplicates.length) { haptic(); toast("Gesichert – diesen Beleg gibt es vermutlich schon"); } else hud("Gesichert");
-    location.hash = `#/dokument/${d.id}`;
-  });
+    // gleiche Datei gibt es schon: nicht nochmals anlegen, vorhandenes Dokument zeigen
+    id = err.detail.id; msg = err.message;
+  }
+  state.uploads = state.uploads.filter((x) => x !== u);
+  drawUploads();
+  if (msg) { haptic(); toast(msg); } else hud("Gesichert");
+  // Fertiges Dokument nur öffnen, wenn hier niemand schon den nächsten Beleg begonnen hat
+  const next = state.uploads.length || state.capture.length || state.shared.length || state.picking || Object.keys(CAPTURE_FORM).some((k) => state.form[k] !== CAPTURE_FORM[k]);
+  if (location.hash === "#/erfassen" && !next) location.hash = `#/dokument/${id}`;
+  else if ($("#list") && !state.sel) loadDocs(true);
+}
+function resend() { state.uploads.filter((u) => u.error && u.retry).forEach(upload); }
+
+function drawUploads() {
+  const cta = $("#tabbar .cta"), failed = state.uploads.some((u) => u.error), el = $("#uploads");
+  cta.classList.toggle("failed", failed);
+  cta.setAttribute("aria-label", failed ? "Erfassen, ein Beleg ist noch nicht gesichert" : "Erfassen");
+  if (!el) return;
+  el.innerHTML = state.uploads.length ? `<div class="group">${state.uploads.map((u, i) => `<div class="cell">${u.error ? "" : '<span class="spinner dark"></span>'}
+    <div class="grow"><div class="ellipsis">${esc(u.form.t || (u.files.length === 1 ? "1 Seite" : `${u.files.length} Seiten`))}${u.form.vis === "private" ? " · Nur für mich" : ""}</div>
+    <div class="sub">${u.error ? `Noch nicht gesichert: ${esc(u.error)}` : "Wird gesichert…"}</div></div></div>
+    ${u.error ? `<div class="cell"><button class="navbtn" data-again="${i}">Nochmal versuchen</button><span class="grow"></span><button class="navbtn destructive-text" data-drop="${i}">Verwerfen</button></div>` : ""}`).join("")}</div><p></p>` : "";
+  $$("[data-again]", el).forEach((b) => (b.onclick = () => upload(state.uploads[+b.dataset.again])));
+  $$("[data-drop]", el).forEach((b) => (b.onclick = () => {
+    if (b.dataset.confirm !== "1") { b.dataset.confirm = "1"; b.textContent = "Wirklich?"; return; }
+    state.uploads.splice(+b.dataset.drop, 1); drawUploads();
+  }));
 }
 
 // Herkunft je Datei merken; fürs Dokument zählt die erste Seite
@@ -1476,7 +1808,14 @@ function viewSettings() {
       <button class="cell action" id="go">Neuen Schlüssel erzeugen</button></div><p></p><div class="group"><button class="cell action" data-close>Abbrechen</button></div></main>`,
     (el, close) => { $("#go", el).onclick = async () => { try { const r = await api("/api/recovery-code", { method: "POST" }); close(); await showRecoveryCode(r.recovery_code); tokenRevoked(r); } catch (e) { toast(e.message); } }; });
   $("#pp").onclick = async () => { const p = await askPassphrase(); if (p) { try { const r = await api("/api/passphrase", { method: "POST", json: { passphrase: p } }); toast("Passphrase gespeichert"); tokenRevoked(r); } catch (e) { toast(e.message); } } };
-  $("#lo").onclick = async () => { await api("/api/logout", { method: "POST" }); location.replace("/"); }; // neu laden: verwirft Fotos, Suche und Filter im Speicher
+  $("#lo").onclick = async (ev) => { // neu laden: verwirft Fotos, Suche und Filter im Speicher
+    const b = ev.currentTarget;
+    await loadShared(); // Geteiltes, das noch nicht abgeholt ist, soll der nächste Benutzer nicht vorfinden
+    if ((state.capture.length || state.shared.length || state.uploads.length) && b.dataset.confirm !== "1") {
+      b.dataset.confirm = "1"; b.textContent = "Nicht gesicherte Belege verwerfen?"; return;
+    }
+    try { await api("/api/logout", { method: "POST" }); location.replace("/"); } catch (e) { toast(e.message); }
+  };
 }
 
 // ---------------------------------------------------------------- E-Mail-Import (Admin)
@@ -1488,6 +1827,7 @@ function mailStatus(a) {
 }
 
 async function viewMailAccounts() {
+  if (location.hash !== "#/email-import") return; // während eines langen Abrufs weiternavigiert
   setTabs("settings");
   const [{ accounts }, { users }] = await Promise.all([api("/api/mail-import"), api("/api/users")]);
   const owner = (id) => (users.find((u) => u.id === id) || {}).display_name || "";
@@ -1507,6 +1847,7 @@ async function viewMailAccounts() {
 }
 
 async function viewMailImport(id) {
+  if (location.hash !== `#/email-import/${id}`) return; // während eines langen Abrufs weiternavigiert
   setTabs("settings");
   const isNew = id === "neu";
   const [{ accounts, intervals }, { users }] = await Promise.all([api("/api/mail-import"), api("/api/users")]);
@@ -1534,7 +1875,7 @@ async function viewMailImport(id) {
     <div class="section-title">Anhänge</div><div class="group">
       <div class="cell"><span class="grow">AGB, Widerruf, Datenschutz weglassen</span><label class="switch"><input type="checkbox" id="sx" ${cfg.skip_extras !== false ? "checked" : ""}><span></span></label></div>
       <div class="cell"><span class="grow">Rechnung im Mailtext als PDF</span><label class="switch"><input type="checkbox" id="bp" ${cfg.body_pdf !== false ? "checked" : ""}><span></span></label></div></div>
-    <div class="section-foot">Beilagen werden am Dateinamen oder an der Überschrift auf der ersten Seite erkannt und in der Notiz des Dokuments genannt. Mails ohne Anhang werden als PDF übernommen, wenn der Text nach Rechnung aussieht (Betrag und z. B. „Rechnung“, „Bestellung“, „Summe“); Bilder aus dem Internet werden dabei nicht geladen.</div>
+    <div class="section-foot">Beilagen werden am Dateinamen oder an der Überschrift auf der ersten Seite erkannt und in der Notiz des Dokuments genannt. Mails ohne Anhang werden als PDF übernommen, wenn der Text nach Rechnung aussieht (Betrag und z. B. Rechnungsnummer, Summe oder Zahlungsbestätigung; bei Weitergeleitetem genügt ein passendes Wort); Bilder aus dem Internet werden dabei nicht geladen. Fotos aus der iPhone-Mail-App werden auch übernommen, wenn sie im Text stecken.</div>
     <div class="section-title">Importierte Dokumente</div><div class="group">
       <div class="cell"><label for="ow">Gehören</label><select id="ow"><option value="">Bitte wählen</option>${active.map((u) => `<option value="${u.id}" ${u.id === cfg.owner_id ? "selected" : ""}>${esc(u.display_name)}</option>`).join("")}</select></div></div>
     <div class="section-foot">Importe sind immer „Für alle“ sichtbar, weil der Server ohne Anmeldung keine privaten Dokumente verschlüsseln kann. Der Besitzer kann sie danach auf „Nur für mich“ stellen.</div>
@@ -1585,6 +1926,7 @@ async function viewMailImport(id) {
 
 // ---------------------------------------------------------------- KI-Erkennung (Admin)
 async function viewAiSettings(results = null) {
+  if (location.hash !== "#/ki-erkennung") return; // während eines langen Tests weiternavigiert
   setTabs("settings");
   const cfg = await api("/api/ai-settings");
   const sw = (id, label, on) => `<div class="cell"><span class="grow">${label}</span><label class="switch"><input type="checkbox" id="${id}" ${on ? "checked" : ""}><span></span></label></div>`;
@@ -1642,7 +1984,7 @@ async function viewAiSettings(results = null) {
     const sel = $(".psel", g);
     if (!sel || !$(".purl", g).value) { if (sel) sel.closest(".cell").remove(); return; }
     try {
-      const { models } = await api(`/api/ai-settings/models/${encodeURIComponent(g.dataset.pid)}`);
+      const { models } = await api(`/api/ai-settings/models/${encodeURIComponent(g.dataset.pid)}`, { wait: 60000 });
       const cur = $(".pmod", g).value.split(",").map((m) => m.trim()).filter(Boolean);
       const label = (m) => `${m.id}${m.vision === true ? " · Bild" : m.vision === false ? " · nur Text" : ""}`;
       sel.innerHTML = `<option value="">${models.length ? "Modell wählen …" : "Keine Modelle gefunden"}</option>` +
@@ -1890,14 +2232,14 @@ function fileNameFrom(res, fallback) {
 }
 
 async function fetchFile(url) {
-  const res = await fetch(url, { credentials: "same-origin" });
-  if (res.status === 401) { state.user = null; route(); throw new Error("Bitte neu anmelden"); }
+  const res = await request(url, { credentials: "same-origin" }, 1800000); // ein großer Export darf dauern
+  if (res.status === 401) throw loginNeeded();
   if (!res.ok) {
     let msg = `Fehler ${res.status}`;
     try { const j = await res.json(); if (typeof j.detail === "string") msg = j.detail; } catch { /* */ }
     throw new Error(msg);
   }
-  const blob = await res.blob();
+  const blob = await res.blob().catch(() => { throw unreachable(); });
   return new File([blob], fileNameFrom(res, url.split("/").pop().split("?")[0]), { type: blob.type || "application/octet-stream" });
 }
 
@@ -2100,7 +2442,7 @@ function targetSetupSheet(pid, t, redirect, onDone) {
 }
 
 async function targetFilesSheet(pid, t) {
-  const { files } = await api(`/api/backup/targets/${pid}/files`);
+  const { files } = await api(`/api/backup/targets/${pid}/files`, { wait: 120000 });
   openSheet(`${sheetNav(`Backups in ${t.name}`, "Fertig")}<main>
     <div class="section-title"></div><div class="group">${files.length ? files.map((f, i) => `
       <button class="cell" data-i="${i}"><div class="grow"><div class="ellipsis">${esc(f.name.replace("SlipSnap-Backup-", "").replace(".slipsnap", "").replace("_", " "))}</div>
@@ -2118,10 +2460,11 @@ async function viewBackup(params) {
   }
   const st = await api("/api/backup/status");
   const last = st.last_run;
+  const lastGood = (l) => l.ok_at && l.ok_at !== l.started ? ` · Letztes gutes Backup ${esc(fmtDateTime(l.ok_at))}` : "";
   const targetRow = ([pid, t]) => {
     const lan = t.kind === "lan";
     const status = t.connected ? `${lan ? "Eingerichtet" : "Verbunden"}${t.account ? ` · ${esc(t.account)}` : ""}` : t.configured ? "Nicht verbunden" : "Nicht eingerichtet";
-    const lastT = t.last ? (t.last.ok ? `Zuletzt ${esc(fmtDateTime(t.last.at))}` : `Fehler ${esc(fmtDateTime(t.last.at))}: ${esc(t.last.error)}`) : "";
+    const lastT = t.last ? (t.last.ok ? `Zuletzt ${esc(fmtDateTime(t.last.at))}` : `Fehler ${esc(fmtDateTime(t.last.at))}: ${esc(t.last.error)}${lastGood(t.last)}`) : "";
     const sched = t.connected ? `<div class="sub">${esc(describeSchedule(t.schedule))}</div>` : "";
     return `<div class="cell indent"><span class="badge-ico ${t.connected ? "bg-blue" : "bg-gray"}">${icon(lan ? "folder" : "cloud")}</span>
       <div class="grow"><div>${esc(t.name)}</div><div class="sub ${t.last && !t.last.ok ? "warn" : ""}">${status}${lastT ? ` · ${lastT}` : ""}</div>${sched}</div></div>
@@ -2146,7 +2489,7 @@ async function viewBackup(params) {
     <div class="section-title">Jetzt sichern</div><div class="group">
       <a class="cell indent" href="/api/backup/download" data-file id="dl"><span class="badge-ico bg-gray">${icon("download")}</span><span class="grow">Backup herunterladen</span></a>
       <button class="cell indent" id="run" ${Object.values(st.targets).some((t) => t.connected) ? "" : "disabled"}><span class="badge-ico bg-blue">${icon("cloud")}</span><span class="grow">${st.running ? "Backup läuft…" : "Jetzt zu allen Zielen sichern"}</span></button></div>
-    <div class="section-foot">iCloud Drive: „Backup herunterladen“ und in der Dateien-App unter iCloud Drive sichern.${last ? ` Letztes Backup: ${esc(fmtDateTime(last.started))}${last.ok ? "" : ` – <span class="warn">${esc(last.error || "nicht alle Ziele erreicht")}</span>`}.` : ""}</div>
+    <div class="section-foot">iCloud Drive: „Backup herunterladen“ und in der Dateien-App unter iCloud Drive sichern.${last ? ` Letztes Backup: ${esc(fmtDateTime(last.started))}${last.ok ? "" : ` – <span class="warn">${esc(last.error || "nicht alle Ziele erreicht")}</span>${lastGood(last)}`}.` : ""}</div>
     <div class="section-title">Im Heimnetz</div><div class="group">${Object.entries(st.targets).filter(([, t]) => t.kind === "lan").map(targetRow).join("")}</div>
     <div class="section-foot">SMB-Freigabe, SFTP-Server oder ein eingebundener Ordner (z. B. NFS über Unraid).</div>
     <div class="section-title">Cloud</div><div class="group">${Object.entries(st.targets).filter(([, t]) => t.kind !== "lan").map(targetRow).join("")}</div>
@@ -2199,4 +2542,9 @@ async function viewBackup(params) {
 
 // ---------------------------------------------------------------- Start
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
-refreshStatus().then(route).catch((e) => { $("#app").innerHTML = `<div class="empty"><h2>Keine Verbindung</h2><p>${esc(e.message)}</p></div>`; });
+async function start() {
+  const slow = setTimeout(() => { if (!$("#app").innerHTML) $("#app").innerHTML = '<div class="empty"><span class="spinner dark"></span> Verbinde…</div>'; }, 700);
+  try { await refreshStatus(); } catch (e) { return showFail($("#app"), e, start); } finally { clearTimeout(slow); }
+  return route();
+}
+start();

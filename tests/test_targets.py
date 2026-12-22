@@ -5,8 +5,10 @@ import os
 import shutil
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+import sqlcipher3
 
 from app import backup, backup_crypto, targets
 from app.backup_service import BackupService
@@ -34,6 +36,82 @@ def test_is_due_daily_weekly_monthly():
     m = {"enabled": True, "freq": "monthly", "day": 1, "hour": 22}
     assert due(m, datetime(2027, 1, 1, 22, 5), None)
     assert not due(m, datetime(2027, 1, 2, 22, 5), None)
+
+
+def _scheduled(admin, c, tmp_path, since, **sched):
+    """Ordner-Ziel mit Zeitplan, eingeschaltet zum Zeitpunkt ``since``. Gibt den Ordner zurück."""
+    _setup(admin)
+    share = tmp_path / "share"
+    share.mkdir()
+    c.backup.provider("folder").configure({"path": str(share)})
+    c.backup.set_schedule("folder", {"enabled": True, "freq": "daily", "weekday": 0, "day": 1, "hour": 3, "keep": 50,
+                                     **sched}, now=since)
+    return share
+
+
+def test_missed_slots_are_caught_up(app, admin, tmp_path):
+    c = app.state.ctx
+    share = _scheduled(admin, c, tmp_path, datetime(2027, 1, 20, 12, 0), freq="monthly")
+    tick = c.backup.tick
+    ok = lambda: c.backup.provider("folder").config()["last"]["ok"]  # noqa: E731
+    assert not tick(datetime(2027, 1, 20, 12, 1))  # gerade eingeschaltet: nichts Altes nachholen
+    assert tick(datetime(2027, 2, 1, 4, 10)) and ok()  # um 03:00 war der Server aus
+    assert not tick(datetime(2027, 2, 1, 5, 0)) and not tick(datetime(2027, 2, 28, 23, 0))
+    share.rename(tmp_path / "weg")
+    assert tick(datetime(2027, 3, 1, 3, 0)) and not ok()
+    assert not tick(datetime(2027, 3, 1, 3, 30))
+    (tmp_path / "weg").rename(share)
+    before = sorted(c.backup.local_dir().iterdir())
+    assert tick(datetime(2027, 3, 1, 4, 0)) and ok()
+    assert sorted(c.backup.local_dir().iterdir()) == before  # dasselbe Backup noch einmal übertragen
+    assert not tick(datetime(2027, 3, 31, 23, 0))
+    # Zeitplan geändert: zählt ab jetzt; nur „Behalten“ geändert: kein Neubeginn
+    sched = c.backup.schedule_for("folder")
+    c.backup.set_schedule("folder", {**sched, "freq": "daily", "hour": 1}, now=datetime(2027, 4, 5, 12, 0))
+    assert not tick(datetime(2027, 4, 5, 12, 1)) and tick(datetime(2027, 4, 6, 1, 0))
+    c.backup.set_schedule("folder", {**sched, "freq": "daily", "hour": 1, "keep": 9}, now=datetime(2027, 4, 6, 1, 30))
+    assert not tick(datetime(2027, 4, 6, 1, 31))
+
+
+def test_failing_backup_is_retried_but_not_forever(app, admin, tmp_path):
+    c = app.state.ctx
+    _scheduled(admin, c, tmp_path, datetime(2027, 1, 5, 1, 0)).rmdir()
+    assert [h for h in range(3, 24) if c.backup.tick(datetime(2027, 1, 5, h, 1))] == [3, 4, 5, 6]
+    assert c.backup.tick(datetime(2027, 1, 6, 3, 1))  # neuer Termin
+    # Seltene Zeitpläne: nach den ersten Versuchen einmal täglich weiter, sonst fehlt gleich ein ganzer Monat
+    c.backup.set_schedule("folder", {**c.backup.schedule_for("folder"), "freq": "monthly"}, now=datetime(2027, 1, 20))
+    tries = [(d, h) for d in range(1, 29) for h in range(24) if c.backup.tick(datetime(2027, 2, d, h, 1))]
+    assert tries == [(1, 3), (1, 4), (1, 5), (1, 6)] + [(d, 6) for d in range(2, 8)]
+
+
+def test_killed_backup_is_repeated(app, admin, tmp_path, monkeypatch):
+    """Container-Update mitten im Lauf: der Termin gilt erst nach einem fertigen Backup als erledigt."""
+    c = app.state.ctx
+    share = _scheduled(admin, c, tmp_path, datetime(2027, 1, 5, 1, 0), hour=6)
+    real = backup.create_backup
+
+    def killed(*a):
+        raise SystemExit
+    monkeypatch.setattr(backup, "create_backup", killed)
+    with pytest.raises(SystemExit):
+        c.backup.tick(datetime(2027, 1, 5, 6, 0))
+    monkeypatch.setattr(backup, "create_backup", real)
+    again = BackupService(c)
+    assert not again.tick(datetime(2027, 1, 5, 6, 5))
+    assert again.tick(datetime(2027, 1, 5, 7, 0)) and len(list(share.iterdir())) == 1
+    assert not again.tick(datetime(2027, 1, 5, 8, 0))
+
+
+def test_schedule_and_clock_changes():
+    due = BackupService.is_due
+    d = {"enabled": True, "freq": "daily", "hour": 2}
+    assert due(d, datetime(2027, 3, 28, 3, 0), "2027-03-27")  # Sommerzeit: 02:00 gibt es an diesem Tag nicht
+    assert due(d, datetime(2027, 10, 31, 2, 0), "2027-10-30")
+    assert not due(d, datetime(2027, 10, 31, 2, 0), "2027-10-31")  # Winterzeit: 02:00 kommt zweimal
+    w = {"enabled": True, "freq": "weekly", "weekday": 6, "hour": 2}
+    assert not due(w, datetime(2027, 3, 28, 1, 59), "2027-03-21") and due(w, datetime(2027, 3, 29, 0, 0), "2027-03-21")
+    # Uhr ging kurz falsch: ein „erledigter“ Termin in der Zukunft darf Backups nicht jahrelang aussetzen
+    assert due(d, datetime(2027, 1, 5, 2, 0), "2035-01-01") and not due(d, datetime(2027, 1, 5, 9, 0), "2035-01-01")
 
 
 def test_folder_target_roundtrip_schedule_and_retention(app, admin, tmp_path):
@@ -315,10 +393,73 @@ def test_smb_target_with_fake_server(app, admin, tmp_path, monkeypatch):
     for i in range(2):
         assert c.backup.run(["smb"])["ok"]
         for f in (root / "slipsnap").iterdir():
-            if not f.name.startswith("SlipSnap-Backup-x"):
-                f.rename(f.with_name(f.name.replace("SlipSnap-Backup-", f"SlipSnap-Backup-x{i}-")))
-    assert c.backup.run(["smb"])["ok"]
-    assert len(list((root / "slipsnap").iterdir())) == 1  # Aufbewahrung 1
+            if not f.name.startswith("SlipSnap-Backup-2020-"):
+                f.rename(f.with_name(f"SlipSnap-Backup-2020-01-0{i + 1}_030000.slipsnap"))
+    res = c.backup.run(["smb"])
+    assert [f.name for f in (root / "slipsnap").iterdir()] == [res["file"]]  # Aufbewahrung 1: nur das neue
+
+
+def test_new_backup_survives_one_from_the_future(app, admin, tmp_path, monkeypatch):
+    """Die Uhr ging einmal vor: Nach Namen sortiert ist jedes neue Backup „älter“, gelöscht werden darf es trotzdem nicht."""
+    c, cl = app.state.ctx, admin.client
+    share = tmp_path / "share"
+    share.mkdir()
+    _setup(admin)
+    cl.post("/api/backup/targets/folder/settings", json={"path": str(share)})
+    for pid in ("folder", "server"):
+        cl.post(f"/api/backup/targets/{pid}/schedule", json={"enabled": True, "hour": 3, "keep": 1})
+    names = [f"SlipSnap-Backup-{day}_030000.slipsnap" for day in ("2030-01-01", "2026-03-01", "2026-03-02", "2026-03-03")]
+    made = iter(names)
+    monkeypatch.setattr(backup, "backup_name", lambda now=None: next(made))
+    for n in range(3):
+        res = c.backup.run(["folder"])
+        assert res["ok"] and res["targets"]["folder"]["removed"] == (n == 2)
+        for folder in (share, c.backup.local_dir()):
+            assert {f.name for f in folder.iterdir()} == {names[0], names[n]}
+
+    # Auch wenn der Platz knapp ist, bleibt vor dem nächsten Backup das jüngste echte liegen
+    free = lambda _: SimpleNamespace(free=backup._space_needed(c.settings) - 1)  # noqa: E731
+    monkeypatch.setattr(backup.shutil, "disk_usage", free)
+    assert "Zu wenig Speicherplatz" in c.backup.run(["folder"])["error"]
+    assert {f.name for f in c.backup.local_dir().iterdir()} == {names[0], names[2]}
+
+
+def test_database_error_at_the_end_does_not_block_further_backups(app, admin, monkeypatch):
+    c = app.state.ctx
+    _setup(admin)
+
+    def full(*_):
+        raise sqlcipher3.OperationalError("disk I/O error")
+    with monkeypatch.context() as m:
+        m.setattr(backup, "create_backup", full)
+        m.setattr(backup, "backup_config", full)
+        with pytest.raises(sqlcipher3.OperationalError):
+            c.backup.run([])
+    assert not c.backup.running and not c.backup.lock.locked()
+    assert c.backup.run([])["ok"]
+
+
+def test_partial_copies_are_removed_from_targets(app, admin, tmp_path, monkeypatch):
+    """Halbe Übertragungen (Verbindung weg, Container mittendrin beendet) bleiben nicht auf dem Ziel liegen."""
+    share = tmp_path / "share"
+    share.mkdir()
+    _setup(admin)
+    admin.client.post("/api/backup/targets/folder/settings", json={"path": str(share)})
+    (share / "SlipSnap-Backup-2026-01-04_030000.slipsnap.part").write_bytes(b"halb")
+    (share / "fremd.part").write_bytes(b"x")
+    assert app.state.ctx.backup.run(["folder"])["ok"]
+    assert sorted(p.suffix for p in share.iterdir()) == [".part", ".slipsnap"] and (share / "fremd.part").exists()
+
+    class Broken(FakeSftp):
+        def put(self, local, path, confirm=True):
+            self._p(path).write_bytes(b"halb")
+            raise OSError("Verbindung weg")
+    root = tmp_path / "sftp"
+    (root / "b").mkdir(parents=True)
+    monkeypatch.setattr(targets.SftpTarget, "_connect", lambda self: (_Closer(), Broken(root)))
+    admin.client.post("/api/backup/targets/sftp/settings", json={"host": "nas", "username": "u", "password": "p", "path": "/b"})
+    res = app.state.ctx.backup.run(["sftp"])
+    assert "Verbindung weg" in res["targets"]["sftp"]["error"] and not list((root / "b").iterdir())
 
 
 def test_failing_target_does_not_stop_others(app, admin, tmp_path, monkeypatch):

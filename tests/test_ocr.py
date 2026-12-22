@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from PIL import Image, ImageDraw, ImageFont
+from pypdf import PdfReader
 
 from app import export, limits, ocr
 
@@ -33,6 +34,28 @@ def receipt_image() -> bytes:
 def test_ocr_image_reads_text():
     text = ocr.ocr_image(receipt_image())
     assert "SPAR" in text and "4,28" in text
+
+
+def test_tesseract_uses_one_thread(monkeypatch, tmp_path):
+    """Mehrere Tesseract-Threads blockieren einander, sobald andere Programme rechnen."""
+    from app import export
+
+    monkeypatch.delenv("OMP_THREAD_LIMIT", raising=False)
+    limits = []
+    which = shutil.which
+    monkeypatch.setattr(ocr.shutil, "which", lambda name: name if name == "tesseract" else which(name))
+
+    def run(cmd, **kw):
+        limits.append((kw.get("env") or {}).get("OMP_THREAD_LIMIT"))
+        raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+
+    monkeypatch.setattr(ocr.subprocess, "run", run)
+    with pytest.raises(subprocess.TimeoutExpired):
+        ocr._tesseract(tmp_path / "x.png", "3")
+    # Export: eine Seite, deren Erkennung zu lange dauert, kommt ohne Textebene ins PDF
+    pages = PdfReader(io.BytesIO(export.build_pdf([("image/jpeg", receipt_image())] * 2))).pages
+    assert len(pages) == 2 and all(len(p.images) == 1 for p in pages)
+    assert limits == ["1", "1", "1"]
 
 
 @needs_tesseract
@@ -165,6 +188,30 @@ def test_complete_takes_missing_fields_from_other_reading():
 def test_vote_date_prefers_majority():
     readings = ["A\nDatum 14.12.2020", "A\nDatum 14.12.2026", "A\nDatum: 14.12.2026"]
     assert "14.12.2026" in ocr._vote_date(readings)
+
+
+def test_short_amounts_are_not_turned_upside_down(monkeypatch):
+    """Die Lagekorrektur je Zeile dreht kurze Beträge auf den Kopf – sie läuft nur, wenn gar kein Betrag lesbar ist."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    upright = {}
+
+    def engine(img, use_det, use_cls, use_rec):
+        lines = upright[use_cls]
+        boxes = np.array([[[10, 40 * i], [300, 40 * i], [300, 40 * i + 30], [10, 40 * i + 30]] for i in range(len(lines))])
+        return SimpleNamespace(boxes=boxes if lines else None, txts=lines)
+    monkeypatch.setattr(ocr, "_rapid", lambda: engine)
+    page = Image.new("RGB", (400, 400), "white")
+    upright.update({True: ("Eisdiele", "66'0"), False: ("Eisdiele", "0,99 €")})
+    assert ocr.rapid_text(page) == "Eisdiele\n0,99 €"
+    # kopfstehende Seite: ohne Korrektur kaum etwas lesbar
+    upright.update({True: ("Milch 1,29", "Summe 1,29"), False: ("6Z'L",)})
+    assert ocr.rapid_text(page) == "Milch 1,29\nSumme 1,29"
+    # Brief ohne Beträge: die erste Lesart bleibt
+    upright.update({True: ("Sehr geehrte Damen",), False: ("Sehr geehrte Damen und Herren",)})
+    assert ocr.rapid_text(page) == "Sehr geehrte Damen und Herren"
 
 
 needs_poppler = pytest.mark.skipif(not (shutil.which("pdftoppm") and shutil.which("pdftotext")), reason="Poppler fehlt")

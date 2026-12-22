@@ -98,13 +98,13 @@ box(40,505,200,105,"iCloud Drive","Backup am Handy herunterladen und in der Date
 
 group(300,70,740,880,"Unraid-Server (Heimnetz)","ext")
 cont=group(320,105,700,575,"Container SlipSnap · ghcr.io/rensda/slipsnap · Python 3.14 · läuft als 99:100 · read-only","app")
-uv=box(340,145,660,50,"Uvicorn + FastAPI · HTTPS :8443","Content-Security-Policy · Origin-Prüfung bei schreibenden Aufrufen · Sitzungen nur im Arbeitsspeicher")
+uv=box(340,145,660,50,"Uvicorn + FastAPI · HTTPS :8443","CSP · Origin-Prüfung bei schreibenden Aufrufen · Sitzungen nur im Arbeitsspeicher · Hinweise für Admins (Zertifikat, Backup, Platz)")
 box(340,215,206,115,"Anmeldung","Passkeys, Benutzer und Admin, Wiederherstellungs­schlüssel, Upload-Schlüssel".replace("\u00ad",""))
 box(567,215,206,115,"Dokumente","Erfassen, Kategorien, Arten, Jahr/Monat, smarte Suche, Favoriten, Trends, Papierkorb, Protokoll")
 box(794,215,206,115,"Export","PDF (durchsuchbar), Drucken, ZIP mit PDFs + Übersicht.csv")
-prep=box(340,350,206,130,"Aufbereitung beim Erfassen","PDF entschärfen · Bild aufrecht drehen, EXIF/GPS entfernen, begradigen, zuschneiden ohne Textverlust · max. 3000 px · Duplikate per SHA-256")
-ocrw=box(567,350,206,130,"OCR-Worker","RapidOCR (ONNX) + Tesseract, Poppler · Händler, Datum, Betrag, Art · RKSV-QR-/Strichcode (zxing-cpp) · optional KI-Erkennung")
-bg=box(794,350,206,130,"Hintergrunddienste","E-Mail-Import (IMAP): AGB & Co. weglassen, Rechnung im Mailtext → PDF (WeasyPrint, lädt nichts nach) · Backups nach Zeitplan mit Aufbewahrung · Papierkorb leeren (30 Tage)")
+prep=box(340,350,206,130,"Aufbereitung beim Erfassen","PDF entschärfen · Bild dekodieren, EXIF/GPS entfernen · Duplikate per SHA-256 · sofort verschlüsselt ablegen")
+ocrw=box(567,350,206,130,"OCR-Worker","Foto drehen, begradigen, zuschneiden ohne Textverlust, max. 3000 px · RapidOCR (ONNX) + Tesseract, Poppler · Händler, Datum, Betrag, Art, Kategorie · RKSV-Code (zxing-cpp) · optional KI")
+bg=box(794,350,206,130,"Hintergrunddienste","E-Mail-Import (IMAP): AGB & Co. weglassen, Rechnung im Mailtext → PDF (WeasyPrint, lädt nichts nach) · Backups nach Zeitplan, mit Nachholen und Belegprüfung · Papierkorb (30 Tage)")
 cr=box(340,500,660,120,"Verschlüsselung (AES-256-GCM · HKDF · Argon2id)",col="crypto",lines=[
  "• Master-Schlüssel (/keys) → Datenbank-Schlüssel (SQLCipher) und Familienschlüssel",
  "• Benutzerschlüssel pro Person, nur im Arbeitsspeicher: aus Passkey-PRF, Passphrase oder Wiederherstellungsschlüssel",
@@ -120,7 +120,7 @@ av=box(340,845,260,80,"Container ClamAV (optional)","clamav/clamav · clamd TCP 
 group(1080,70,260,130,"Heimnetz","ext",True)
 lan=box(1100,105,220,75,"Backup-Ziele im Netz","SMB 2/3 · SFTP (Host-Schlüssel wird gemerkt)","ext")
 group(1080,230,260,345,"Internet (optional)","ext",True)
-imap=box(1100,265,220,60,"E-Mail-Postfächer","IMAP, ein oder mehrere Konten, nur ungelesene Mails","ext")
+imap=box(1100,265,220,60,"E-Mail-Postfächer","IMAP, ein oder mehrere Konten, neue Mails","ext")
 od=box(1100,340,220,60,"OneDrive","Microsoft Graph, OAuth (eigene App-Registrierung)","ext")
 gd=box(1100,415,220,60,"Google Drive","Drive API, OAuth (nur eigene Dateien)","ext")
 ki=box(1100,490,220,70,"KI-Anbieter (EU)","Belegbild bzw. PDF-Seiten an OVHcloud, Mistral oder eigenen Anbieter · auch bei „Text neu“ · standardmäßig aus","ext")

@@ -18,6 +18,7 @@ import socket
 import time
 from pathlib import Path
 
+from .backup import outdated
 from .cloud import CloudError
 
 PREFIX = "SlipSnap-Backup-"
@@ -70,7 +71,7 @@ class Target:
 
     def configure(self, values: dict) -> None:
         c = self.config()
-        new = {k: v for k, v in c.items() if k in ("last", "schedule", "last_scheduled")}
+        new = {k: v for k, v in c.items() if k in ("last", "schedule", "schedule_since", "last_scheduled")}
         for f in self.fields:
             v = values.get(f["name"])
             if _is_secret(f) and (v is None or (isinstance(v, str) and v.strip() == "")):
@@ -113,9 +114,13 @@ class Target:
             self.delete(name)
         return self.describe()
 
-    def prune(self, keep: int) -> int:
-        files = sorted((f for f in self.list()), key=lambda f: f["name"])
-        old = files[:-keep] if keep > 0 else []
+    def prune(self, keep: int, hold=()) -> int:
+        raw = self._list_raw()
+        for f in raw:  # halbe Übertragungen abgebrochener Läufe
+            if f["name"].startswith(PREFIX) and f["name"].endswith(SUFFIX + ".part"):
+                self.delete(f["id"])
+        names = outdated((f["name"] for f in raw if _is_backup(f["name"])), keep, hold)
+        old = [f for f in raw if f["name"] in names]
         for f in old:
             self.delete(f["id"])
         return len(old)
@@ -194,7 +199,7 @@ class FolderTarget(Target):
             os.replace(tmp, dest)
         except OSError as exc:
             tmp.unlink(missing_ok=True)
-            raise CloudError(f"Kopieren in den Ordner fehlgeschlagen: {exc}") from exc
+            raise CloudError(f"Kopieren in den Ordner fehlgeschlagen: {exc.strerror or exc}") from exc
 
     def _remove_old_parts(self) -> None:
         """Reste abgebrochener Läufe. Jüngere bleiben: vielleicht schreibt gerade ein zweiter Server in den Ordner."""
@@ -306,7 +311,14 @@ class SftpTarget(Target):
         def go(s):
             tmp = posixpath.join(self._dir(), path.name + ".part")
             final = posixpath.join(self._dir(), path.name)
-            s.put(str(path), tmp, confirm=True)
+            try:
+                s.put(str(path), tmp, confirm=True)
+            except Exception:
+                try:
+                    s.remove(tmp)
+                except Exception:  # noqa: BLE001 – Verbindung weg: das räumt der nächste Lauf auf
+                    pass
+                raise
             try:
                 s.posix_rename(tmp, final)
             except Exception:  # noqa: BLE001 – Server ohne posix-rename

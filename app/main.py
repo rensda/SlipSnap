@@ -11,9 +11,9 @@ from fastapi.staticfiles import StaticFiles
 
 from . import (routes_admin, routes_ai, routes_audit, routes_auth, routes_backup, routes_categories, routes_doc_types,
                routes_docs, routes_filters, routes_mail, routes_virus)
+from .backup import cleanup as cleanup_backups
 from .config import Settings, load_settings
 from .context import AppContext
-from .deps import delete_temp
 
 STATIC = Path(__file__).parent / "static"
 UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
@@ -27,11 +27,8 @@ CSP = (
 def create_app(settings: Settings | None = None, start_scheduler: bool = True) -> FastAPI:
     settings = settings or load_settings()
     app = FastAPI(title="SlipSnap", version=settings.version, docs_url=None, redoc_url=None, openapi_url=None)
+    cleanup_backups(settings)  # vor dem Öffnen der Datenbank: das gelingt auf einer vollen Platte nicht
     app.state.ctx = AppContext.create(settings)
-    # Reste von Backup-Downloads und -Uploads, bei denen der Container beendet wurde
-    for pattern in ("slipsnap-dl-*", "slipsnap-restore-*"):
-        for rest in settings.data_dir.glob(pattern):
-            delete_temp(rest)
     if start_scheduler:
         app.state.ctx.start()
         # verbesserte Felderkennung auf bestehende „für alle“-Dokumente anwenden (private beim Anmelden)
