@@ -34,6 +34,40 @@ def test_same_file_is_never_stored_twice(family):
     assert _up(admin, (10, 20, 30))["id"] != a["id"]
 
 
+def test_same_file_sent_twice_at_once_is_stored_once(app, admin, monkeypatch):
+    """„Nochmal“ nach einer abgebrochenen Verbindung, während der erste Versuch am Server noch läuft."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from fastapi import HTTPException
+
+    from app import routes_docs
+    ctx = app.state.ctx
+    session = ctx.sessions.get(admin.client.cookies.get("slipsnap_sid"))
+    user = routes_docs.CurrentUser(session.user_id, "rene", "Rene", True, session.user_key, session)
+    both = threading.Barrier(2)
+    slow = routes_docs.prepare_pages
+
+    def wait_for_other(*args, **kwargs):
+        both.wait(20)  # beide haben die Prüfung am Anfang hinter sich
+        return slow(*args, **kwargs)
+
+    monkeypatch.setattr(routes_docs, "prepare_pages", wait_for_other)
+    raw = [(jpeg_bytes((70, 80, 90)), "image/jpeg", "bon.jpg")]
+
+    def send(_):
+        try:
+            return routes_docs._create_doc(ctx, user, raw, "shared", {})["id"]
+        except HTTPException as exc:
+            assert exc.status_code == 409
+            return exc.detail["id"]
+
+    with ThreadPoolExecutor(2) as pool:
+        ids = list(pool.map(send, range(2)))
+    assert ids[0] == ids[1]
+    assert len(admin.client.get("/api/docs").json()["documents"]) == 1
+
+
 def test_legacy_same_file_is_marked():
     from app.routes_docs import _dup_map
     docs = [{"id": "a", "meta": {"hashes": ["x"]}}, {"id": "b", "meta": {"hashes": ["x"]}},
