@@ -133,6 +133,10 @@ button.cell:active, a.cell:active { background: var(--fill); }
 .capture-pages .cp .rm { position: absolute; top: 4px; right: 4px; width: 26px; height: 26px; border-radius: 13px; border: 0; background: rgba(0,0,0,.55); color: #fff; display: grid; place-items: center; cursor: pointer; }
 .capture-pages .cp .rm svg { width: 14px; height: 14px; }
 .capture-pages .cp .no { position: absolute; bottom: 4px; left: 6px; color: #fff; font-weight: 600; font-size: 12px; text-shadow: 0 1px 2px rgba(0,0,0,.6); }
+.shared-file .thumb { width: 44px; height: 56px; border-radius: 6px; overflow: hidden; background: var(--fill); flex-shrink: 0; display: grid; place-items: center; color: var(--label2); }
+.shared-file .thumb img { width: 100%; height: 100%; object-fit: cover; }
+.shared-file .thumb svg { width: 22px; height: 22px; }
+.shared-ask { margin: 12px 0 30px; }
 
 /* Tab-Leiste */
 .tabbar {
