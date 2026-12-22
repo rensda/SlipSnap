@@ -968,7 +968,8 @@ def test_photo_from_iphone_mail_is_accepted():
     assert names(photo_mail(photo(), html='<p class="MsoNormal">Termin passt.</p><img src="cid:bild1">')) == []
 
 
-def test_inline_photo_only_without_other_content(app, admin):
+def test_inline_photo_only_without_other_content(app, admin, monkeypatch):
+    monkeypatch.setattr(app.state.ctx.ocr, "enqueue", lambda *a, **k: None)  # das Rauschbild zu lesen dauert lange
     invoice = photo_mail(photo(1300), html="<p>Rechnung Nr. 4711, Gesamtbetrag 12,00 €</p>", subject="Rechnung")
     _, mail = mailbox(app, admin, {
         "INBOX": {b"1": photo_mail(photo()), b"2": invoice}, "Junk": {b"1": photo_mail(photo(1250), subject="Spam-Foto")},
