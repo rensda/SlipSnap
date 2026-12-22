@@ -89,6 +89,8 @@ def _texts_per_file(pages: list[tuple[str, bytes]], text: str | None) -> list[st
 def build_pdf(pages: list[tuple[str, bytes]], title: str = "", subject: str = "", keywords: str = "",
               text: str | None = None) -> bytes:
     """text: schon erkannter Text des Dokuments; ohne ihn liest Tesseract die Fotos."""
+    if len(pages) == 1 and pages[0][0] == PDF_MIME:
+        return pages[0][1]  # unverändert: digitale Signaturen bleiben gültig, Formularfelder erhalten
     writer = PdfWriter()
     for (mime, data), known in zip(pages, _texts_per_file(pages, text)):
         part = data if mime == PDF_MIME else None

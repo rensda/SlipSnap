@@ -1,4 +1,4 @@
-"""PDF- und ZIP-Export: gespeicherter Text statt neuer Texterkennung."""
+"""PDF- und ZIP-Export: gespeicherter Text statt neuer Texterkennung, ein einzelnes PDF byte-gleich."""
 import io
 import zipfile
 
@@ -90,3 +90,16 @@ def test_export_routes_use_stored_text(app, admin, monkeypatch):
     # noch nicht (neu) erkannt: Foto lesen
     _set_text(app, admin, doc_id, "alter Text", status="failed")
     assert page_texts(admin.client.get(f"/api/docs/{doc_id}/export.pdf").content)[0].strip() == "neu gelesen"
+
+
+def test_single_pdf_is_passed_on_unchanged(admin):
+    """Sonst wären Amts- und Handysignaturen ungültig und Formularfelder weg."""
+    raw = text_pdf("Vertrag", "Seite 2")
+    r = admin.client.post("/api/docs", data={"visibility": "shared", "title": "Vertrag"},
+                          files=[("files", ("a.pdf", raw, "application/pdf"))])
+    doc_id = r.json()["id"]
+    for q in ("", "?download=true"):
+        r = admin.client.get(f"/api/docs/{doc_id}/export.pdf{q}")
+        assert r.content == raw and "Vertrag.pdf" in r.headers["content-disposition"]
+    z = zipfile.ZipFile(io.BytesIO(admin.client.get("/api/docs/export.zip").content))
+    assert z.read(next(n for n in z.namelist() if n.endswith("Vertrag.pdf"))) == raw
