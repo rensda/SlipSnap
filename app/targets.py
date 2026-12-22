@@ -192,7 +192,7 @@ class FolderTarget(Target):
             os.replace(tmp, dest)
         except OSError as exc:
             tmp.unlink(missing_ok=True)
-            raise CloudError(f"Kopieren in den Ordner fehlgeschlagen: {exc}") from exc
+            raise CloudError(f"Kopieren in den Ordner fehlgeschlagen: {exc.strerror or exc}") from exc
 
     def download(self, file_id: str, dest: Path) -> None:
         shutil.copyfile(self._dir() / self._safe_name(file_id), dest)

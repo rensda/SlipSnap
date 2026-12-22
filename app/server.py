@@ -2,14 +2,20 @@
 from __future__ import annotations
 
 import faulthandler
+import logging
 import os
 import signal
 import shutil
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 import uvicorn
+from cryptography import x509
+
+CERT_DAYS = 21  # so viele Tage vor dem Ablauf des Zertifikats warnen
+EXPIRES = "SLIPSNAP_TLS_EXPIRES"  # Ablauf des ausgelieferten Zertifikats, für den Hinweis in der App (health.py)
 
 
 def _chown_tree(path: Path, uid: int, gid: int) -> None:
@@ -54,6 +60,19 @@ def drop_privileges(cert: Path | None, key: Path | None) -> tuple[Path | None, P
     return cert, key
 
 
+def note_expiry(cert: Path) -> None:
+    """Merkt sich den Ablauf des Zertifikats, das ab jetzt bis zum nächsten Neustart ausgeliefert wird."""
+    try:
+        end = x509.load_pem_x509_certificate(cert.read_bytes()).not_valid_after_utc
+    except (OSError, ValueError):
+        return  # das meldet uvicorn gleich selbst
+    os.environ[EXPIRES] = end.isoformat()
+    if (end - datetime.now(timezone.utc)).days < CERT_DAYS:
+        logging.getLogger("slipsnap").warning(
+            "Zertifikat gültig bis %s: bitte erneuern und den Container neu starten, sonst lässt sich SlipSnap "
+            "danach nicht mehr öffnen", end.astimezone().strftime("%d.%m.%Y %H:%M"))
+
+
 def main() -> None:
     os.umask(0o077)
     # Diagnose: `docker kill -s USR1 SlipSnap` schreibt die Stacks aller Threads ins Log
@@ -72,6 +91,7 @@ def main() -> None:
                 "SLIPSNAP_TLS=off setzen, wenn ein Reverse Proxy HTTPS übernimmt."
             )
         cert, key = drop_privileges(cert, key)
+        note_expiry(cert)
         kwargs = {"ssl_certfile": str(cert), "ssl_keyfile": str(key)}
     else:
         drop_privileges(None, None)

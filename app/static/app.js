@@ -309,7 +309,45 @@ function paintDots(root = document) { $$(".dot[data-color]", root).forEach((d) =
 async function refreshStatus() {
   const s = await api("/api/status", { allow401: true });
   state.user = s.user; state.setupRequired = s.setup_required; state.version = s.version;
+  state.statusAt = Date.now();
 }
+
+// Hinweise für Administratoren über der Belegliste (app/health.py). Solche mit „once“ blendet dieser
+// Browser aus, sobald ihr Ziel geöffnet wurde.
+const SEEN_KEY = "slipsnap.notices";
+function seenNotices() { try { return JSON.parse(localStorage.getItem(SEEN_KEY)) || []; } catch { return []; } }
+
+function markNotices() {
+  if (!state.user || !state.user.warnings) return;
+  if (state.user.warnings.some((w) => w.href === location.hash)) state.statusAt = 0;  // danach ist es vielleicht behoben
+  const seen = seenNotices();
+  const ids = state.user.warnings.filter((w) => w.once && (seen.includes(w.id) || w.href === location.hash)).map((w) => w.id);
+  try { localStorage.setItem(SEEN_KEY, JSON.stringify(ids)); } catch { /* Speicher gesperrt: Hinweis bleibt eben stehen */ }
+}
+
+function drawNotices() {
+  const box = $("#notices");
+  if (!box) return;
+  const seen = seenNotices();
+  const list = ((state.user && state.user.warnings) || []).filter((w) => !(w.once && seen.includes(w.id)));
+  box.innerHTML = list.length ? `<div class="group">${list.map((w) => {
+    const body = `<span class="badge-ico ${w.once ? "bg-orange" : "bg-red"}">${icon("shield")}</span>
+      <div class="grow"><div class="${w.once ? "" : "warn"}">${esc(w.title)}</div><div class="sub">${esc(w.text)}</div></div>`;
+    return w.href ? `<a class="cell indent" href="${esc(w.href)}">${body}${icon("chev", "chev")}</a>` : `<div class="cell indent">${body}</div>`;
+  }).join("")}</div>` : "";
+}
+
+// Die App bleibt oft tagelang offen: beim Öffnen der Liste nachfragen, höchstens alle 5 Minuten
+async function refreshNotices() {
+  drawNotices();
+  if (!$("#notices") || !state.user || !state.user.is_admin || Date.now() - state.statusAt < 5 * 60000) return;
+  state.statusAt = Date.now();
+  try {
+    const { user } = await api("/api/status", { allow401: true });
+    if (user && state.user) { state.user.warnings = user.warnings; drawNotices(); }
+  } catch { /* offline: beim nächsten Mal */ }
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshNotices(); });
 
 function setTabs(active) {
   const bar = $("#tabbar");
@@ -325,6 +363,7 @@ async function route() {
   const hash = location.hash.replace(/^#/, "") || "/";
   const app = $("#app");
   if (state.sel) { state.sel = null; drawSelBar(); }
+  markNotices();
   if (hash.startsWith("/einladung/")) return viewInvite(hash.split("/")[2]);
   if (!state.user) {
     if (state.setupRequired) return viewSetup();
@@ -475,7 +514,9 @@ async function viewDocs() {
     <label class="search">${icon("search")}<input id="q" type="search" placeholder="Suchen, z. B. Spar Dezember über 50 €" value="${esc(state.query)}"></label>
     <div class="segmented" id="seg"><button data-f="all">Alle</button><button data-f="private">Nur für mich</button><button data-f="shared">Für alle</button></div>
     <div class="chips" id="chips"></div></div>
+    <div id="notices"></div>
     <main id="list">${skeletonList()}</main>`);
+  refreshNotices();
   $$("#seg button").forEach((b) => {
     b.classList.toggle("on", b.dataset.f === state.filter);
     b.onclick = () => { state.filter = b.dataset.f; $$("#seg button").forEach((x) => x.classList.toggle("on", x === b)); loadDocs(); };
@@ -2099,10 +2140,11 @@ async function viewBackup(params) {
   }
   const st = await api("/api/backup/status");
   const last = st.last_run;
+  const lastGood = (l) => l.ok_at && l.ok_at !== l.started ? ` · Letztes gutes Backup ${esc(fmtDateTime(l.ok_at))}` : "";
   const targetRow = ([pid, t]) => {
     const lan = t.kind === "lan";
     const status = t.connected ? `${lan ? "Eingerichtet" : "Verbunden"}${t.account ? ` · ${esc(t.account)}` : ""}` : t.configured ? "Nicht verbunden" : "Nicht eingerichtet";
-    const lastT = t.last ? (t.last.ok ? `Zuletzt ${esc(fmtDateTime(t.last.at))}` : `Fehler ${esc(fmtDateTime(t.last.at))}: ${esc(t.last.error)}`) : "";
+    const lastT = t.last ? (t.last.ok ? `Zuletzt ${esc(fmtDateTime(t.last.at))}` : `Fehler ${esc(fmtDateTime(t.last.at))}: ${esc(t.last.error)}${lastGood(t.last)}`) : "";
     const sched = t.connected ? `<div class="sub">${esc(describeSchedule(t.schedule))}</div>` : "";
     return `<div class="cell indent"><span class="badge-ico ${t.connected ? "bg-blue" : "bg-gray"}">${icon(lan ? "folder" : "cloud")}</span>
       <div class="grow"><div>${esc(t.name)}</div><div class="sub ${t.last && !t.last.ok ? "warn" : ""}">${status}${lastT ? ` · ${lastT}` : ""}</div>${sched}</div></div>
@@ -2127,7 +2169,7 @@ async function viewBackup(params) {
     <div class="section-title">Jetzt sichern</div><div class="group">
       <a class="cell indent" href="/api/backup/download" data-file id="dl"><span class="badge-ico bg-gray">${icon("download")}</span><span class="grow">Backup herunterladen</span></a>
       <button class="cell indent" id="run" ${Object.values(st.targets).some((t) => t.connected) ? "" : "disabled"}><span class="badge-ico bg-blue">${icon("cloud")}</span><span class="grow">${st.running ? "Backup läuft…" : "Jetzt zu allen Zielen sichern"}</span></button></div>
-    <div class="section-foot">iCloud Drive: „Backup herunterladen“ und in der Dateien-App unter iCloud Drive sichern.${last ? ` Letztes Backup: ${esc(fmtDateTime(last.started))}${last.ok ? "" : ` – <span class="warn">${esc(last.error || "nicht alle Ziele erreicht")}</span>`}.` : ""}</div>
+    <div class="section-foot">iCloud Drive: „Backup herunterladen“ und in der Dateien-App unter iCloud Drive sichern.${last ? ` Letztes Backup: ${esc(fmtDateTime(last.started))}${last.ok ? "" : ` – <span class="warn">${esc(last.error || "nicht alle Ziele erreicht")}</span>${lastGood(last)}`}.` : ""}</div>
     <div class="section-title">Im Heimnetz</div><div class="group">${Object.entries(st.targets).filter(([, t]) => t.kind === "lan").map(targetRow).join("")}</div>
     <div class="section-foot">SMB-Freigabe, SFTP-Server oder ein eingebundener Ordner (z. B. NFS über Unraid).</div>
     <div class="section-title">Cloud</div><div class="group">${Object.entries(st.targets).filter(([, t]) => t.kind !== "lan").map(targetRow).join("")}</div>

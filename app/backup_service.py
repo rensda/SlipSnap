@@ -23,6 +23,12 @@ def all_ids() -> list[str]:
     return list(cloud.PROVIDERS) + list(targets.TARGETS)
 
 
+def last_ok(last: dict | None) -> str | None:
+    """Zeitpunkt des letzten gelungenen Backups aus einem gespeicherten Ergebnis."""
+    last = last or {}
+    return last.get("ok_at") or (last.get("at") or last.get("started") if last.get("ok") else None)
+
+
 class BackupService:
     def __init__(self, ctx, transport=None):
         self.ctx = ctx
@@ -121,6 +127,8 @@ class BackupService:
                     log.exception("Übertragung zu %s fehlgeschlagen", pid)
                     entry = {"ok": False, "at": datetime.now().isoformat(timespec="seconds"), "error": str(exc)[:300]}
                     result["ok"] = False
+                # bleibt nach Fehlern erhalten: seit wann fehlt ein Backup?
+                entry["ok_at"] = entry["at"] if entry["ok"] else last_ok(prov.config().get("last"))
                 prov.save(last=entry)
                 result["targets"][pid] = entry
             backup.prune_local(self.local_dir(), int(self.schedule_for(SERVER).get("keep", LOCAL_KEEP)), hold)
@@ -131,6 +139,8 @@ class BackupService:
             log.exception("Backup fehlgeschlagen")
             result.update(ok=False, error=str(exc)[:300])
         finally:
+            result["ok_at"] = started if "file" in result and not reuse \
+                else last_ok(backup.backup_config(self.ctx).get("last_run"))
             self.running = False
             self.lock.release()
             self.ctx.settings_store.update(backup.SETTINGS_KEY, last_run=result)
