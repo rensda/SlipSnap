@@ -16,6 +16,8 @@ from urllib.parse import quote, urlencode
 
 import httpx
 
+from .backup import outdated
+
 UPLOAD_CHUNK = 320 * 1024 * 20  # 6,25 MiB – Vielfaches von 320 KiB (OneDrive) und 256 KiB (Google)
 TIMEOUT = httpx.Timeout(60.0, connect=15.0)
 
@@ -118,9 +120,10 @@ class Provider:
     def download(self, file_id: str, dest: Path) -> None: ...
     def delete(self, file_id: str) -> None: ...
 
-    def prune(self, keep: int) -> int:
-        files = sorted((f for f in self.list() if f["name"].startswith("SlipSnap-Backup-")), key=lambda f: f["name"])
-        old = files[:-keep] if keep > 0 else []
+    def prune(self, keep: int, hold=()) -> int:
+        files = [f for f in self.list() if f["name"].startswith("SlipSnap-Backup-")]
+        names = outdated((f["name"] for f in files), keep, hold)
+        old = [f for f in files if f["name"] in names]
         for f in old:
             self.delete(f["id"])
         return len(old)

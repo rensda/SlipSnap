@@ -58,6 +58,8 @@ main { padding: 0 16px 24px; max-width: var(--content); margin: 0 auto; }
 .section-title { font-size: 13px; text-transform: uppercase; color: var(--label2); letter-spacing: -.08px; margin: 22px 16px 7px; }
 .section-foot { font-size: 13px; color: var(--label2); margin: 7px 16px 0; line-height: 1.38; letter-spacing: -.08px; }
 .group { background: var(--card); border-radius: var(--radius); overflow: hidden; }
+#notices { padding: 12px 16px 0; max-width: var(--content); margin: 0 auto; }
+#notices:empty { display: none; }
 .cell { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 11px 16px; position: relative; width: 100%; background: none; border: 0; text-align: left; color: var(--label); cursor: default; }
 button.cell, a.cell { cursor: pointer; }
 button.cell:active, a.cell:active { background: var(--fill); }
@@ -266,6 +268,7 @@ a.btn { text-decoration: none; }
   .navbar { padding-top: 14px; }
   .navbar.large h1 { margin-top: 10px; }
   main { padding: 0 24px 40px; }
+  #notices { padding: 12px 24px 0; }
   .navbar.large > *, .navbar > .row { max-width: calc(var(--content) - 48px); }
   .navbar.large { padding-left: 24px; padding-right: 24px; }
   .toast { bottom: 32px; margin-left: calc(var(--sidebar) / 2); }
