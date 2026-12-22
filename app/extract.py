@@ -164,6 +164,57 @@ def find_amount(text: str) -> Decimal | None:
     return max((a for line in lines if re.search(r"€|eur", line, re.I) or _foreign(line) for a in _amounts(line)), default=None)
 
 
+# --- Gutschriften -------------------------------------------------------------
+REFUND_WORD = re.compile(r"gutschrift|storno-?(?:rechnung|beleg|bon)|rechnungskorrektur|(?:rück)?erstattung|rückzahlung|retoure|"
+                         r"rücknahme|rückgabe")
+REFERENCE = re.compile(r"-|nr|nummer|vom|für|zu|zur|rechnung|bestellung|bon|.*\d.*")
+# Ohne gedrucktes Minus zählt die Überschrift nur mit Nummer oder Bezug („Rückgabe: 12.12.“ ist ein Termin) …
+REFUND_DOC = re.compile(r"(?=.*\d)(?:.*(?:gutschrift|storno|rechnungskorrektur)|"
+                        r"(?=.*\b(?:nr|nummer|bestellung|rechnung|bon)\b).*(?:erstattung|retoure))", re.I)
+# … oder mit einem zweiten Merkmal im Text
+REFUND_PROOF = re.compile(r"gutschrifts-?(?:nr|nummer|datum|betrag)|erstattungsbetrag|gesamterstattung", re.I)
+CREDITED = re.compile(r"betrag wird (?!.*\b(?:nicht|kein))[^.\n]*(?:gutgeschrieben|erstattet)", re.I)
+# Merkmale einer gewöhnlichen Rechnung oder eines Einkaufs; „zu Rechnung 12“ ist nur der Bezug
+BILL_MARKS = re.compile(r"(?<!zu )(?<!zur )(?<!zu der )\brechnung(?!skorrektur)|zahlbar|fällig|zahlen|abgebucht|abbuchung|einzug|"
+                        r"überweisen sie|rückgeld|gegeben|trinkgeld|nachzahlung|buchung", re.I)
+# Bank und Zahlungsdienst drucken auch Ausgaben mit Minus
+BANK = re.compile(r"kontoauszug|kontostand|saldo|überweisung|lastschrift|umsätze|transaktion|paypal|kreditkartenabrechnung|"
+                  r"\biban\b", re.I)
+SIGNED = re.compile(rf"(?:(?<!\S)[-−](?:€|EUR)?(?={AMOUNT.pattern})|(?<!\S)(?:€|EUR)?(?={AMOUNT.pattern}[-−](?!\S)))")
+TOTAL_ONLY = re.compile(r"summe|gesamt(?:betrag|summe|erstattung)?|total|(?:rechnungs|end|erstattungs|gutschrifts|auszahlungs)betrag|"
+                        r"inklusive|inkl|brutto|mwst|ust|eur|euro", re.I)
+
+
+def _signed(line: str) -> set[Decimal]:
+    """Beträge mit direkt angehängtem Minus („-49,99“, „120,00-“). „- 49,99“ oder „-----49,99“ ist nur ein Strich."""
+    return {a for m in SIGNED.finditer(line) if not re.search(r"(?:[-−–—_]|\.\.)\s*$", line[:m.start()])
+            for a in _amounts(line[m.end():])[:1]}
+
+
+def _refund_title(cell: str) -> bool:
+    """Überschrift nur aus dem Begriff und höchstens Nummer, Datum oder Bezug („Gutschrift Nr. 7“, „RETOURE“)."""
+    first, *rest = re.findall(r"[^\s:;,.()/]+", cell.lower()) or [""]
+    return bool(REFUND_WORD.fullmatch(first)) and all(REFUND_WORD.fullmatch(w) or REFERENCE.fullmatch(w) for w in rest)
+
+
+def is_refund(text: str, amount: Decimal) -> bool:
+    """Gutschrift nur, wenn es sicher ist: Minus direkt an der Summe, oder der Beleg heißt selbst so."""
+    lines = [_fix_total_words(l) for l in tidy_numbers(text).splitlines() if l.strip()]
+    first = next((i for i, l in enumerate(lines) if _amounts(l)), len(lines))
+    titles = [cell for l in lines[:first] for cell in re.split(r"\s{3,}", l.strip()) if _refund_title(cell)]
+    if any(amount in _signed(l) and all(map(TOTAL_ONLY.fullmatch, re.findall(r"[^\W\d_]+", l))) for l in lines):
+        if titles:
+            return True
+        paid = sum(Decimal(i["price"]) for i in find_items("\n".join(lines)))
+        # ohne Überschrift darf nichts dagegensprechen: weder die Artikel noch ein gleicher oder höherer Betrag ohne Minus
+        return not BANK.search(text) and (paid == -amount or paid != amount and not any(
+            a >= amount for l in lines for a in _amounts(l) if a not in _signed(l)))
+    if not titles or BILL_MARKS.search(text):
+        return False
+    return any(map(REFUND_DOC.match, titles)) or bool(REFUND_PROOF.search(text)) \
+        or any("gutschrift" in t.lower() for t in titles) and bool(CREDITED.search(text))
+
+
 def _foreign(text: str) -> str | None:
     """Die am häufigsten genannte Fremdwährung."""
     counts = {code: len(pat.findall(text)) for code, pat in CURRENCIES.items()}
@@ -246,7 +297,7 @@ def find_date(text: str) -> date | None:
 DATE_LABEL = re.compile(r"(?:rechnungs|ausstellungs|gutschrifts|kauf)-?datum|invoice\s*date|date\s*paid|datum\s*der\s*rechnung|\bgekauft|"
                         r"(?<!zu )(?<!zur )rechnung\s(?:nr\.?\s*)?[\w/-]{0,30}\s*vom\b", re.I)
 OTHER_DATE = re.compile(r"fällig|zahlbar|liefer|geb(urt|oren|\.)|gültig|bestell|auftrag|beginn|leistung|zulassung|(\b|an|ab)reise|"
-                        r"einzug|abbuch|abgebucht|zahlungs(termin|ziel|frist)|zeitraum")
+                        r"einzug|abbuch|abgebucht|zahlungs(termin|ziel|frist)|zeitraum|^\s*zu[rm]?\s+(bon|rechnung)")
 PLACE_DATE = re.compile(r"(^|\s{2})[a-zäöüß][a-zäöüß./ -]{2,30},\s*(am\s*)?\d{1,2}\.\s?(\d|[a-zä])")  # „Wien, am 14. April 2026“
 
 
@@ -464,7 +515,8 @@ def find_merchant(text: str, people: tuple[str, ...] = ()) -> str | None:
     return _firm_line(all_lines, people)
 
 
-INVOICE_WORD = re.compile(r"(?<!be)(?<!um)(?<!ab)rechnung(?:s-?\s?(?:nr|nummer|datum|betrag)\w*)?\b|\binvoice\b|\b(?:honorar|kosten)note\b|vorschreibung\b")
+INVOICE_WORD = re.compile(r"(?<!be)(?<!um)(?<!ab)rechnung(?:s-?\s?(?:nr|nummer|datum|betrag)\w*)?\b|\binvoice\b|"
+                          r"\bgutschrifts(?:nummer|datum|betrag)\b|\b(?:honorar|kosten)note\b|vorschreibung\b")
 # Merkmale einer Kassa (Bon) bzw. einer zugesandten Rechnung – viele Bons tragen auch die Überschrift „Rechnung“
 TILL = re.compile(r"\b(kassa|kasse|kassier\w*|kassen\w*|bon|barbeleg|beleg|quittung|rückgeld|retour|zurück|gegeben|bankomat|girocard|maestro|"
                   r"kontaktlos|contactless|kundenbeleg|tisch|stol|kellner|bediente?|trinkgeld|tip|receipt|parkdauer|parkgebühr|bar|"
@@ -678,12 +730,12 @@ def extract(text: str, people: tuple[str, ...] = ()) -> dict:
     dt = find_date(text)
     doc_type = guess_type(text)
     items = find_items(tidy_numbers(text)) if doc_type == "Kassenbon" or not POSTED.search(text.lower()) else []
-    if doc_type != "Kassenbon" and (amount is None or sum(Decimal(i["price"]) for i in items) != amount):
+    if doc_type != "Kassenbon" and (amount is None or abs(sum(Decimal(i["price"]) for i in items)) != amount):
         items = []  # „Rechnung“ einer Kassa: Posten nur, wenn sie genau die Summe ergeben
     return {
         "merchant": find_merchant(text, people),
         "date": dt.isoformat() if dt else None,
-        "amount": f"{amount:.2f}" if amount is not None else None,
+        "amount": f"{-amount if amount and is_refund(text, amount) else amount:.2f}" if amount is not None else None,
         "currency": find_currency(text, amount) if amount is not None else None,
         "doc_type": doc_type,
         "items": items,

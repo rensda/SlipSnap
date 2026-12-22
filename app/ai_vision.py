@@ -23,6 +23,8 @@ from decimal import Decimal, InvalidOperation
 import httpx
 from PIL import Image, ImageOps
 
+from .extract import is_refund
+
 log = logging.getLogger("slipsnap.ai")
 
 SETTINGS_KEY = "ai_vision"
@@ -219,7 +221,6 @@ def parse_date(v, today: date | None = None) -> str | None:
 
 def validate(raw: dict, doc_types: list[str] | None = None, today: date | None = None) -> dict:
     """Antwort des Modells prüfen. Ungültige Werte werden None, nicht geraten."""
-    total = parse_amount(raw.get("total"))
     cur = raw.get("currency")
     cur = cur.strip().upper() if isinstance(cur, str) and re.fullmatch(r"\s*[A-Za-z]{3}\s*", cur) else None
     if cur is None and isinstance(raw.get("currency"), str) and raw["currency"].strip() == "€":
@@ -249,6 +250,11 @@ def validate(raw: dict, doc_types: list[str] | None = None, today: date | None =
     if isinstance(text, list):
         text = "\n".join(str(t) for t in text)
     text = text.replace("\r\n", "\n").strip()[:MAX_TEXT] if isinstance(text, str) else ""
+    total = parse_amount(raw.get("total"), negative=True)
+    if total and is_refund(text, abs(total)):
+        total = -abs(total)
+    elif total is not None and total < 0:
+        total = None
     return {
         "merchant": _str(raw.get("merchant"), 100),
         "date": parse_date(raw.get("date"), today),
@@ -270,7 +276,8 @@ def merge(found: dict, ai: dict) -> tuple[dict, list[str]]:
             out[key] = ai[key]
             used.append(key)
     if ai.get("amount"):
-        out["amount"], out["currency"] = ai["amount"], ai.get("currency") or "EUR"
+        refund = found.get("amount") == f"-{ai['amount']}"  # Gutschrift: das Vorzeichen hat die lokale Erkennung geprüft
+        out["amount"], out["currency"] = found["amount"] if refund else ai["amount"], ai.get("currency") or "EUR"
         used += ["amount", "currency"]
     if ai.get("items"):
         out["items"] = ai["items"]
