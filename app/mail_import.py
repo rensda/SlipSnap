@@ -18,6 +18,7 @@ from datetime import datetime
 from email.header import decode_header, make_header
 from email.message import Message
 from email.parser import BytesHeaderParser
+from email.policy import Compat32
 from email.utils import parseaddr
 from pathlib import Path
 
@@ -36,6 +37,7 @@ MAX_PER_RUN = 50
 MAX_MESSAGE = 50 * 1024 * 1024  # größere Nachrichten werden nicht abgeholt (Schutz vor Speicher-Überlauf)
 SKIP_LOG = 20  # so viele nicht übernommene Nachrichten werden zur Kontrolle angezeigt
 MAX_HEADER = 2000  # Zeichen je Kopfzeile; decode_header braucht quadratisch Zeit und hält dabei alle Threads an
+MAX_CONTENT_HEADER = 10_000  # Zeichen; reicht für jeden echten Dateinamen, auch prozentkodiert
 # Absender schreiben PDF-Anhänge oft mit falschem oder allgemeinem Typ
 PDF_ALIASES = {"application/x-pdf", "application/acrobat", "application/vnd.pdf", "text/pdf", "text/x-pdf",
                "application/octet-stream", "binary/octet-stream", "application/download",
@@ -51,6 +53,18 @@ def _text(value: str | None) -> str:
         return textsafe.clean(str(make_header(decode_header(value))))
     except Exception:  # noqa: BLE001
         return textsafe.clean(value)
+
+
+class _Policy(Compat32):
+    """Kürzt überlange Content-Kopfzeilen: Trenner, Zeichensatz und Dateiname zerlegt Python mit quadratischem Aufwand."""
+
+    def header_source_parse(self, sourcelines):
+        name, value = super().header_source_parse(sourcelines)
+        return name, value[:MAX_CONTENT_HEADER] if name.lower() in ("content-type", "content-disposition") else value
+
+
+def parse(raw: bytes) -> Message:
+    return email.message_from_bytes(raw, policy=_Policy())
 
 
 def _sender(msg: Message) -> str:
@@ -534,7 +548,7 @@ class MailImporter:
         if typ != "OK" or raw is None:
             note_skip(head, "Nachricht konnte nicht abgerufen werden", folder, parts=[])
             return "retry"  # nächster Versuch beim nächsten Abruf
-        msg = email.message_from_bytes(raw)
+        msg = parse(raw)
         files = attachments(msg)
         if len(files) > docs.MAX_PAGES:
             note_skip(msg, f"Zu viele Anhänge ({len(files)}, höchstens {docs.MAX_PAGES})", folder)
@@ -593,6 +607,7 @@ class MailImporter:
             note_skip(msg, same["message"], folder)
         elif not files:
             note_skip(msg, "Kein PDF- oder Bild-Anhang" + (
+                ", Mailtext zu groß" if body_pdf and mail_pdf.too_large(msg) else
                 ", Mailtext sieht nicht nach Rechnung aus" if body_pdf and mail_pdf.body(msg) else ""), folder)
         else:
             removed: list[str] = []

@@ -1055,3 +1055,50 @@ def test_reading_page_one_has_a_time_limit(monkeypatch):
     t = time.monotonic()
     assert mail_import.extra_kind(pdf, "application/pdf", "anhang.pdf") is None
     assert time.monotonic() - t < 5
+
+
+PUNYCODE = b"a" * 250_000 + b"-" + b"a" * 250_000  # Pythons Decoder braucht dafür quadratisch Zeit
+
+
+def test_slow_charsets_do_not_hold_up_the_import(app, admin):
+    import base64
+    import time
+    head = b"From: a@b.c\r\nMIME-Version: 1.0\r\n"
+    fake = FakeImap({
+        b"1": head + b"Subject: Text\r\nContent-Type: text/plain; charset=punycode\r\n"
+              b"Content-Transfer-Encoding: base64\r\n\r\n" + base64.encodebytes(PUNYCODE),
+        b"2": head + b"Subject: Dateiname\r\nContent-Type: application/pdf\r\n"
+              b"Content-Disposition: attachment; filename*=punycode''" + PUNYCODE + b"\r\n\r\nx",
+        b"3": head + b"Subject: Trenner\r\nContent-Type: multipart/mixed; boundary*=punycode''" + PUNYCODE
+              + b"\r\n\r\nx",
+    })
+    t = time.monotonic()
+    r = start_import(app, admin, fake)
+    assert time.monotonic() - t < 2
+    assert (r["ok"], r["skipped"]) == (True, 3), r
+    assert all(e["reason"].startswith("Kein PDF- oder Bild-Anhang") for e in first(admin)["skipped_log"])
+
+
+@pytest.mark.parametrize("charset", ["utf-7", "UNICODE-1-1-UTF-7", "unicode_escape", "raw_unicode_escape", "idna", "undefined"])
+def test_mail_text_is_not_decoded_with_exotic_charsets(charset):
+    import email
+    raw = f"Content-Type: text/plain; charset={charset}\r\n\r\nSumme +2AA- \\ud800 xn--a".encode()
+    assert mail_pdf.body(email.message_from_bytes(raw)) == ("text", "Summe +2AA- \\ud800 xn--a")
+
+
+def test_overlong_attachment_header_keeps_the_attachment():
+    from app.mail_import import parse
+    got = attachments(parse(_file_mail('; filename="' + "r" * 50_000 + '.pdf"')))
+    assert [m for _, m, _ in got] == ["application/pdf"]
+    name = "Rechnung für Anna " + "ä" * 230 + ".pdf"  # längster üblicher Dateiname, prozentkodiert
+    from urllib.parse import quote
+    got = attachments(parse(_file_mail(f"; filename*=utf-8''{quote(name)}")))
+    assert [n for _, _, n in got] == [name]
+
+
+def test_oversized_mail_text_is_skipped_with_reason(app, admin):
+    """Riesige Mailtexte werden nicht ausgewertet; der Grund steht in der Liste."""
+    big = html_mail("Riesig", "<p>Rechnung 5, Summe 9,90 €</p>" + "x" * mail_pdf.MAX_HTML)
+    r = start_import(app, admin, FakeImap({b"1": big}))
+    assert (r["ok"], r["imported"], r["skipped"]) == (True, 0, 1), r
+    assert first(admin)["skipped_log"][0]["reason"] == "Kein PDF- oder Bild-Anhang, Mailtext zu groß"
