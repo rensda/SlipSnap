@@ -11,7 +11,7 @@ import pytest
 from pypdf import PdfReader
 
 from app import backup, backup_crypto, cloud
-from conftest import Person
+from conftest import Person, new_client
 
 PASS = "korrekt-pferd-batterie"
 
@@ -120,6 +120,37 @@ def test_restore_on_fresh_install(tmp_path, settings, admin):
                               files={"file": ("b.slipsnap", blob, "application/octet-stream")})
     assert r.status_code == 401
     app2.state.ctx.ocr.wait(60)
+
+
+@pytest.mark.parametrize("case", ["setup_finished", "admin_removed"])
+def test_restore_checks_permission_again_before_replacing(app, settings, monkeypatch, case):
+    """Eine offen gehaltene Anfrage darf nichts mehr ersetzen, wenn das Recht dazu inzwischen weg ist."""
+    c = app.state.ctx
+    owner = Person(app)
+
+    def extract(f, passphrase, staging):
+        (staging / "keys").mkdir(parents=True)
+        (staging / "keys" / "master.key").write_text("00" * 32)
+        if case == "setup_finished":
+            assert owner.setup().status_code == 200
+        return {}
+
+    def wait(timeout=None):
+        if case == "admin_removed":  # auch das Warten auf laufende Aufträge dauert bis zu 5 Minuten
+            c.sessions.delete_user(1)
+
+    if case == "admin_removed":
+        assert owner.setup().status_code == 200
+    applied = []
+    monkeypatch.setattr(backup, "extract", extract)
+    monkeypatch.setattr(backup, "apply", lambda *a: applied.append(a))
+    monkeypatch.setattr(c.ocr, "wait", wait)
+    client = new_client(app) if case == "setup_finished" else owner.client
+    r = client.post("/api/backup/restore", data={"passphrase": PASS},
+                    files={"file": ("b.slipsnap", b"x", "application/octet-stream")})
+    assert r.status_code == 401 and not applied
+    assert app.state.ctx is c and not c.backup._stop.is_set()
+    assert not (settings.data_dir / ".restore-staging").exists()
 
 
 class FakeDrive:

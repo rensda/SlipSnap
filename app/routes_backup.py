@@ -244,6 +244,12 @@ def _restore_from(request: Request, c: AppContext, src_path: Path, passphrase: s
             shutil.rmtree(staging, ignore_errors=True)
             raise HTTPException(400, f"Backup konnte nicht gelesen werden: {exc}") from exc
         c.ocr.wait(300)
+        try:
+            # Upload, Entpacken und Warten dauern: inzwischen kann die Einrichtung fertig oder der Admin entfernt sein
+            _may_restore(request, request.app.state.ctx)
+        except HTTPException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
         c.backup.stop()
         backup.apply(c.settings, staging)
         new_ctx = AppContext.create(c.settings)
