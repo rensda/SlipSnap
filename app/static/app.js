@@ -90,14 +90,43 @@ function toast(msg) {
   toast._t = setTimeout(() => t.classList.remove("show"), 2600);
 }
 
+// Server nicht erreichbar (Handy nicht im Heimnetz, Container startet gerade): verständlich melden statt „Failed to fetch“
+const unreachable = (msg = "SlipSnap ist nicht erreichbar. Bist du im Heim-WLAN?") => Object.assign(new Error(msg), { offline: true });
+const loginNeeded = () => { sessionLost(); return Object.assign(new Error("Bitte neu anmelden"), { status: 401 }); };
+let shownAt = 0; // wann die App zuletzt in den Vordergrund kam
+
+/** fetch mit Zeitgrenze (ms). Beim Lesen gilt immer eine, Hochladen und Speichern dürfen ohne Angabe beliebig dauern. */
+async function request(path, init = {}, wait = 0) {
+  const t = Date.now(), read = !init.method || init.method === "GET";
+  if (read && !wait) wait = 15000;
+  const stop = new AbortController();
+  if (wait) setTimeout(() => stop.abort(), wait);
+  try { return await fetch(path, { ...init, signal: stop.signal }); }
+  catch {
+    // iOS trennt Verbindungen, solange die App im Hintergrund ist: Lesen dann einmal wiederholen
+    if (read && shownAt > t) return request(path, init, wait);
+    throw unreachable();
+  }
+}
+
+function showFail(el, e, again) {
+  el.innerHTML = `<div class="empty">${icon("cloud", "big")}<h2>${e.offline ? "Keine Verbindung" : "Das hat nicht geklappt"}</h2><p>${esc(e.message)}</p>
+    <button class="btn primary-cta" id="retry">Nochmal versuchen</button></div>`;
+  $("#retry", el).onclick = (ev) => busy(ev.currentTarget, async () => again());
+}
+
 async function api(path, opts = {}) {
-  const init = { method: opts.method || "GET", headers: {}, credentials: "same-origin" };
+  const init = { method: opts.method || "GET", headers: {}, credentials: "same-origin" }, from = location.hash;
   if (opts.json !== undefined) { init.headers["Content-Type"] = "application/json"; init.body = JSON.stringify(opts.json); }
   if (opts.form) init.body = opts.form;
-  const res = await fetch(path, init);
-  if (res.status === 401 && !opts.allow401) { state.user = null; route(); throw new Error("Bitte neu anmelden"); }
+  const res = await request(path, init, opts.wait);
+  if (res.status === 401 && !opts.allow401) throw loginNeeded();
   const ct = res.headers.get("content-type") || "";
-  const data = ct.includes("json") ? await res.json() : null;
+  const data = ct.includes("json") ? await res.json().catch(() => { throw unreachable(); }) : null;
+  // Fehlerseite des Proxys, z. B. während des täglichen Neustarts
+  if (!data && res.status >= 502 && res.status <= 504) throw unreachable("SlipSnap antwortet gerade nicht. Bitte gleich nochmals versuchen.");
+  // Ansicht inzwischen verlassen: ihre späte Antwort darf die neue nicht überschreiben (der Anmeldestatus gilt überall)
+  if (init.method === "GET" && !opts.allow401 && location.hash !== from) return new Promise(() => {});
   if (!res.ok) {
     const d = data && data.detail;
     const err = new Error(typeof d === "string" ? d : Array.isArray(d) ? d.map((x) => x.msg).join(", ") : d && d.message ? d.message : `Fehler ${res.status}`);
@@ -218,6 +247,9 @@ function openSheet(html, onMount) {
   return close;
 }
 
+// Ansicht gewechselt: Ein offenes Blatt gehört zur vorigen (sonst löscht „Löschen“ in der Liste noch den vorigen Beleg)
+function closeSheets() { $$("#sheet-root .backdrop:not([data-keep])").forEach((b) => b.remove()); }
+
 function sheetNav(title, left = "Abbrechen", right = "") {
   return `<div class="navbar"><div class="row"><button class="navbtn" data-close>${esc(left)}</button>
     <div class="title-inline">${esc(title)}</div><span class="navbtn right">${right}</span></div></div>`;
@@ -282,6 +314,7 @@ function showRecoveryCode(code) {
       };
       setTimeout(() => { const b = $("#rcok", el); if (b) b.disabled = false; }, 4000);
       $("#rcok", el).onclick = () => { close(); resolve(); };
+      el.dataset.keep = "1"; // wird nur einmal angezeigt: bleibt auch bei „Zurück“ offen
       el.onclick = null;
     });
   });
@@ -290,7 +323,7 @@ function showRecoveryCode(code) {
 // ---------------------------------------------------------------- Zustand und Routing
 const CAPTURE_FORM = { vis: "shared", ty: "", ca: "", t: "", dt: "" }; // Standard: für die ganze Familie
 const state = { user: null, setupRequired: false, version: "", docs: null, summary: null, filter: "all", query: "", capture: [],
-  form: { ...CAPTURE_FORM }, uploads: [], picking: false,
+  form: { ...CAPTURE_FORM }, uploads: [], picking: false, draft: null, back: "", last: null, build: "",
   filters: { year: "", month: "", category: "", doc_type: "", tag: "", owner: "", merchant: "", counted: "" }, ovOwner: "", ovMerchant: "", owners: {}, categories: null, types: null };
 
 async function loadCategories(force = false) {
@@ -309,9 +342,50 @@ const dot = (color) => `<span class="dot" data-color="${esc(color || "#C7C7CC")}
 function paintDots(root = document) { $$(".dot[data-color]", root).forEach((d) => (d.style.background = d.dataset.color)); }
 
 async function refreshStatus() {
-  const s = await api("/api/status", { allow401: true });
-  state.user = s.user; state.setupRequired = s.setup_required; state.version = s.version;
+  const s = await api("/api/status", { allow401: true, wait: 6000 });
+  state.setupRequired = s.setup_required; state.version = s.version;
+  state.build = state.build || s.version; // mit dieser Version wurde die App geöffnet
+  if (state.user && !s.user) throw loginNeeded();
+  state.user = s.user;
 }
+
+// Sitzung weg (z. B. täglicher Neustart des Containers): nach dem Anmelden dort weitermachen, wo man war
+function sessionLost() {
+  if (!state.user) return;
+  const mine = location.hash.startsWith("#/dokument/") && viewDoc.mine ? viewDoc.mine() : null;
+  state.draft = mine && Object.keys(mine).length ? { id: location.hash.split("/")[2], mine } : null;
+  state.back = location.hash;
+  state.user = null;
+  closeSheets(); route();
+}
+
+function signedIn() {
+  const other = state.last && state.last !== state.user.id;
+  const open = state.capture.length || state.uploads.length || state.draft;
+  const back = (!other && state.back) || "#/";
+  state.back = "";
+  if (other || (state.build !== state.version && !open)) {
+    // Ganz neu laden: Jemand anderer soll nichts vom Vorigen vorfinden (Fotos, Eingaben, Suche), und nach einem
+    // Update liefe sonst bis zum Beenden der App das alte Programm weiter
+    history.replaceState(null, "", back);
+    return location.reload();
+  }
+  if (location.hash === back) route(); else location.hash = back;
+  resend();
+}
+
+// Zurück in der App oder im Netz: Fehlgeschlagenes wiederholen und die Sitzung gleich prüfen, nicht erst,
+// wenn der Beleg schon fotografiert ist. Solange die Kamera offen ist, bleibt die Ansicht unberührt.
+async function resume() {
+  if (document.visibilityState !== "visible") return;
+  shownAt = Date.now();
+  const retry = $("#retry");
+  if (retry) return retry.click();
+  if (!state.user || state.picking) return;
+  try { await refreshStatus(); resend(); } catch (e) { if (e.status === 401) toast(e.message); }
+}
+document.addEventListener("visibilitychange", resume);
+window.addEventListener("online", resume);
 
 function setTabs(active) {
   const bar = $("#tabbar");
@@ -324,8 +398,15 @@ function setTabs(active) {
 function render(html) { $("#app").innerHTML = html; window.scrollTo(0, 0); }
 
 async function route() {
+  const from = location.hash;
+  try { await show(); }
+  catch (e) { if (e.status !== 401 && location.hash === from) showFail($("#app"), e, route); }
+}
+
+async function show() {
   const hash = location.hash.replace(/^#/, "") || "/";
   const app = $("#app");
+  if (state.user) state.last = state.user.id; else state.docs = state.favs = null;
   if (state.sel) { state.sel = null; drawSelBar(); }
   if (hash.startsWith("/einladung/")) return viewInvite(hash.split("/")[2]);
   if (!state.user) {
@@ -355,7 +436,7 @@ async function route() {
   if (hash.split("?")[0] === "/backup" && state.user.is_admin) return viewBackup(new URLSearchParams(hash.split("?")[1] || ""));
   app.innerHTML = ""; location.hash = "#/";
 }
-window.addEventListener("hashchange", route);
+window.addEventListener("hashchange", () => { closeSheets(); route(); });
 
 // ---------------------------------------------------------------- Anmeldung, Einrichtung, Einladung
 function hero(sub) {
@@ -368,7 +449,7 @@ function viewLogin() {
     <div class="auth-actions stack-gap"><button class="btn" id="login">${icon("key")} Mit Passkey anmelden</button>
     <a class="linkbtn" href="#/wiederherstellen">Neues Gerät? Mit Wiederherstellungsschlüssel anmelden</a></div>`);
   $("#login").onclick = (e) => busy(e.currentTarget, async () => {
-    if (await loginPasskey()) { await refreshStatus(); location.hash = "#/"; route(); }
+    if (await loginPasskey()) { await refreshStatus(); signedIn(); }
   });
 }
 
@@ -393,14 +474,14 @@ function viewSetup() {
 async function viewInvite(token) {
   setTabs(null);
   let info;
-  try { info = await api("/api/invite/info", { method: "POST", json: { token } }); }
-  catch (e) { render(`${hero(esc(e.message))}<div class="auth-actions"><a class="btn secondary" href="#/">Zur Anmeldung</a></div>`); return; }
+  try { info = await api("/api/invite/info", { method: "POST", json: { token }, wait: 15000 }); }
+  catch (e) { if (e.offline) throw e; render(`${hero(esc(e.message))}<div class="auth-actions"><a class="btn secondary" href="#/">Zur Anmeldung</a></div>`); return; }
   render(`${hero(`Hallo ${esc(info.display_name)}! Du wurdest zu SlipSnap eingeladen. Erstelle jetzt deinen Passkey für <b>${esc(info.username)}</b>.`)}
     <div class="auth-actions"><button class="btn" id="go">${icon("key")} Passkey erstellen</button></div>`);
   $("#go").onclick = (e) => busy(e.currentTarget, async () => {
     const res = await registerPasskey(() => api("/api/invite/begin", { method: "POST", json: { token } }));
     await showRecoveryCode(res.recovery_code);
-    await refreshStatus(); location.hash = "#/";
+    await refreshStatus(); signedIn();
   });
 }
 
@@ -418,7 +499,7 @@ function viewRecover() {
     toast("Angemeldet");
     try { await registerPasskey(() => api("/api/passkeys/begin", { method: "POST" })); toast("Neuer Passkey gespeichert"); }
     catch (err) { toast("Passkey nicht erstellt: " + err.message); }
-    location.hash = "#/";
+    signedIn();
   });
 }
 
@@ -482,8 +563,7 @@ async function viewDocs() {
     b.classList.toggle("on", b.dataset.f === state.filter);
     b.onclick = () => { state.filter = b.dataset.f; $$("#seg button").forEach((x) => x.classList.toggle("on", x === b)); loadDocs(); };
   });
-  await Promise.all([loadCategories().catch(() => {}), loadFavs()]);
-  drawChips();
+  Promise.all([loadCategories().catch(() => {}), loadFavs()]).then(drawChips);
   $("#q").oninput = (e) => {
     state.query = e.target.value;
     clearTimeout(viewDocs._t);
@@ -500,19 +580,25 @@ function docParams() {
   return params;
 }
 
-async function loadDocs() {
+async function loadDocs(quiet = false) {
+  clearTimeout(loadDocs._t);
+  const seq = (loadDocs.seq = (loadDocs.seq || 0) + 1), key = docParams().toString();
   try {
-    const params = docParams();
-    const res = await api("/api/docs" + (params.toString() ? `?${params}` : ""));
-    state.docs = res.documents; state.summary = res.summary; state.smart = res.query;
+    const res = await api("/api/docs" + (key ? `?${key}` : ""));
+    if (seq !== loadDocs.seq) return; // späte Antwort auf eine ältere Suche
+    state.docs = res.documents; state.summary = res.summary; state.smart = res.query; state.docsKey = key;
     if (res.uncategorized !== state.uncat) { state.uncat = res.uncategorized; drawChips(); }
     if (state.sel) { const ids = new Set(state.docs.map((d) => d.id)); state.sel = new Set([...state.sel].filter((id) => ids.has(id))); drawSelBar(); }
-  } catch (e) { toast(e.message); state.docs = []; state.smart = null; }
-  drawList();
+    drawList();
+  } catch (e) {
+    if (seq !== loadDocs.seq || !$("#list")) return;
+    // Nie „Noch keine Dokumente“ zeigen, nur weil der Server nicht antwortet
+    if (key !== state.docsKey || !$("#list .swipe")) return showFail($("#list"), e, () => loadDocs());
+    if (!quiet) toast(e.message); // die Liste am Schirm stimmt noch, nur das Auffrischen ging nicht
+  }
   // Solange Texte erkannt werden, Liste gelegentlich aktualisieren
-  clearTimeout(loadDocs._t);
   if ((state.docs || []).some((d) => d.ocr_status === "pending") && location.hash.replace(/^#/, "") in { "": 1, "/": 1 }) {
-    loadDocs._t = setTimeout(loadDocs, 4000);
+    loadDocs._t = setTimeout(() => loadDocs(true), 4000);
   }
 }
 
@@ -597,8 +683,8 @@ function skeletonList(n = 6) {
 
 function drawList() {
   const list = $("#list");
-  if (!list) return;
-  const docs = state.docs || [];
+  if (!list || !state.docs) return;
+  const docs = state.docs;
   const smart = state.smart && state.query.trim() ? `<div class="smart-hint">${icon("search")}<span>Gesucht: ${state.smart.labels.map((l) => `<b>${esc(l)}</b>`).join(" · ")}</span></div>` : "";
   const filtered = state.query.trim() || state.filter !== "all" || Object.values(state.filters).some((v) => v !== "");
   if (!docs.length) {
@@ -725,7 +811,7 @@ function bulkCountedSheet() {
 
 async function loadFavs() {
   if (state.favs) return state.favs;
-  try { state.favs = (await api("/api/filters")).filters; } catch { state.favs = []; }
+  try { state.favs = (await api("/api/filters")).filters; } catch { /* nächstes Mal wieder versuchen */ }
   return state.favs;
 }
 
@@ -833,10 +919,12 @@ async function viewOverview() {
   setTabs("overview");
   render(`<div class="navbar large"><h1>Übersicht</h1><div class="segmented hidden" id="ovseg"></div></div><main id="ov"><div class="empty"><span class="spinner dark"></span></div></main>`);
   let ov;
-  const oq = new URLSearchParams();
+  const oq = new URLSearchParams(), seq = (viewOverview.seq = (viewOverview.seq || 0) + 1);
   if (state.ovOwner) oq.set("owner", state.ovOwner);
   if (state.ovMerchant) oq.set("merchant", state.ovMerchant);
-  try { ov = await api(`/api/docs/overview${oq.toString() ? `?${oq}` : ""}`); } catch (e) { toast(e.message); return; }
+  try { ov = await api(`/api/docs/overview${oq.toString() ? `?${oq}` : ""}`); }
+  catch (e) { if (seq === viewOverview.seq && $("#ov")) showFail($("#ov"), e, viewOverview); return; }
+  if (seq !== viewOverview.seq) return; // inzwischen andere Person oder anderer Händler gewählt
   ov.owners.forEach((o) => { state.owners[o.id] = o.name; });
   if (state.ovOwner && !ov.owners.some((o) => String(o.id) === String(state.ovOwner))) { state.ovOwner = ""; return viewOverview(); }
   const seg = $("#ovseg");
@@ -1513,7 +1601,7 @@ function viewSettings() {
       <button class="cell action" id="go">Neuen Schlüssel erzeugen</button></div><p></p><div class="group"><button class="cell action" data-close>Abbrechen</button></div></main>`,
     (el, close) => { $("#go", el).onclick = async () => { try { const r = await api("/api/recovery-code", { method: "POST" }); close(); await showRecoveryCode(r.recovery_code); tokenRevoked(r); } catch (e) { toast(e.message); } }; });
   $("#pp").onclick = async () => { const p = await askPassphrase(); if (p) { try { const r = await api("/api/passphrase", { method: "POST", json: { passphrase: p } }); toast("Passphrase gespeichert"); tokenRevoked(r); } catch (e) { toast(e.message); } } };
-  $("#lo").onclick = async () => { await api("/api/logout", { method: "POST" }); state.user = null; state.docs = null; state.favs = null; location.hash = "#/"; route(); };
+  $("#lo").onclick = async () => { try { await api("/api/logout", { method: "POST" }); } catch (e) { toast(e.message); return; } state.user = null; state.docs = null; state.favs = null; location.hash = "#/"; route(); };
 }
 
 // ---------------------------------------------------------------- E-Mail-Import (Admin)
@@ -1525,6 +1613,7 @@ function mailStatus(a) {
 }
 
 async function viewMailAccounts() {
+  if (location.hash !== "#/email-import") return; // während eines langen Abrufs weiternavigiert
   setTabs("settings");
   const [{ accounts }, { users }] = await Promise.all([api("/api/mail-import"), api("/api/users")]);
   const owner = (id) => (users.find((u) => u.id === id) || {}).display_name || "";
@@ -1544,6 +1633,7 @@ async function viewMailAccounts() {
 }
 
 async function viewMailImport(id) {
+  if (location.hash !== `#/email-import/${id}`) return; // während eines langen Abrufs weiternavigiert
   setTabs("settings");
   const isNew = id === "neu";
   const [{ accounts, intervals }, { users }] = await Promise.all([api("/api/mail-import"), api("/api/users")]);
@@ -1622,6 +1712,7 @@ async function viewMailImport(id) {
 
 // ---------------------------------------------------------------- KI-Erkennung (Admin)
 async function viewAiSettings(results = null) {
+  if (location.hash !== "#/ki-erkennung") return; // während eines langen Tests weiternavigiert
   setTabs("settings");
   const cfg = await api("/api/ai-settings");
   const sw = (id, label, on) => `<div class="cell"><span class="grow">${label}</span><label class="switch"><input type="checkbox" id="${id}" ${on ? "checked" : ""}><span></span></label></div>`;
@@ -1679,7 +1770,7 @@ async function viewAiSettings(results = null) {
     const sel = $(".psel", g);
     if (!sel || !$(".purl", g).value) { if (sel) sel.closest(".cell").remove(); return; }
     try {
-      const { models } = await api(`/api/ai-settings/models/${encodeURIComponent(g.dataset.pid)}`);
+      const { models } = await api(`/api/ai-settings/models/${encodeURIComponent(g.dataset.pid)}`, { wait: 60000 });
       const cur = $(".pmod", g).value.split(",").map((m) => m.trim()).filter(Boolean);
       const label = (m) => `${m.id}${m.vision === true ? " · Bild" : m.vision === false ? " · nur Text" : ""}`;
       sel.innerHTML = `<option value="">${models.length ? "Modell wählen …" : "Keine Modelle gefunden"}</option>` +
@@ -1927,14 +2018,14 @@ function fileNameFrom(res, fallback) {
 }
 
 async function fetchFile(url) {
-  const res = await fetch(url, { credentials: "same-origin" });
-  if (res.status === 401) { state.user = null; route(); throw new Error("Bitte neu anmelden"); }
+  const res = await request(url, { credentials: "same-origin" }, 1800000); // ein großer Export darf dauern
+  if (res.status === 401) throw loginNeeded();
   if (!res.ok) {
     let msg = `Fehler ${res.status}`;
     try { const j = await res.json(); if (typeof j.detail === "string") msg = j.detail; } catch { /* */ }
     throw new Error(msg);
   }
-  const blob = await res.blob();
+  const blob = await res.blob().catch(() => { throw unreachable(); });
   return new File([blob], fileNameFrom(res, url.split("/").pop().split("?")[0]), { type: blob.type || "application/octet-stream" });
 }
 
@@ -2137,7 +2228,7 @@ function targetSetupSheet(pid, t, redirect, onDone) {
 }
 
 async function targetFilesSheet(pid, t) {
-  const { files } = await api(`/api/backup/targets/${pid}/files`);
+  const { files } = await api(`/api/backup/targets/${pid}/files`, { wait: 120000 });
   openSheet(`${sheetNav(`Backups in ${t.name}`, "Fertig")}<main>
     <div class="section-title"></div><div class="group">${files.length ? files.map((f, i) => `
       <button class="cell" data-i="${i}"><div class="grow"><div class="ellipsis">${esc(f.name.replace("SlipSnap-Backup-", "").replace(".slipsnap", "").replace("_", " "))}</div>
@@ -2236,4 +2327,9 @@ async function viewBackup(params) {
 
 // ---------------------------------------------------------------- Start
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
-refreshStatus().then(route).catch((e) => { $("#app").innerHTML = `<div class="empty"><h2>Keine Verbindung</h2><p>${esc(e.message)}</p></div>`; });
+async function start() {
+  const slow = setTimeout(() => { if (!$("#app").innerHTML) $("#app").innerHTML = '<div class="empty"><span class="spinner dark"></span> Verbinde…</div>'; }, 700);
+  try { await refreshStatus(); } catch (e) { return showFail($("#app"), e, start); } finally { clearTimeout(slow); }
+  return route();
+}
+start();
