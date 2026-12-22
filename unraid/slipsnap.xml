@@ -9,7 +9,7 @@
   <ExtraParams>--read-only --tmpfs /tmp:rw,nosuid,nodev,size=2g --security-opt no-new-privileges:true --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE --cap-add FOWNER</ExtraParams>
   <Support>https://github.com/rensda/SlipSnap</Support>
   <Project>https://github.com/rensda/SlipSnap</Project>
-  <Overview>Scan receipts and documents and archive them encrypted (paperless office). Sign-in with passkeys, private and shared documents for the family. The app interface is in German.</Overview>
+  <Overview>Scan receipts and documents and archive them encrypted (paperless office). Sign-in with passkeys, private and shared documents for the family. The app is available in English and German.</Overview>
   <Category>Productivity: Tools:</Category>
   <WebUI>https://[IP]:[PORT:8443]/</WebUI>
   <Icon>https://raw.githubusercontent.com/rensda/SlipSnap/main/app/static/icons/icon-512.png</Icon>

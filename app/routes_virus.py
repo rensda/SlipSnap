@@ -97,7 +97,7 @@ def _scan_all(c: AppContext, user_id: int, user_key: bytes, job: virusscan.ScanA
                 try:
                     virusscan.scan_bytes(host, port, data)
                 except virusscan.Infected as exc:
-                    job.found.append({"id": row["id"], "title": meta.get("title") or "Dokument",
+                    job.found.append({"id": row["id"], "title": meta.get("title") or "",
                                       "date": meta.get("doc_date") or row["created_at"][:10],
                                       "page": page_no, "signature": exc.signature,
                                       "in_trash": row["deleted_at"] is not None})
