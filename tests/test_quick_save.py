@@ -91,9 +91,16 @@ def test_only_photos_are_finished_and_order_stays(admin, app, slow, held):
     # gleiche Datei nochmals: auch vor der Verarbeitung erkannt (Prüfsumme des Originals)
     r = admin.client.post("/api/docs", data={"visibility": "shared"}, files=[("files", files[0])])
     assert r.status_code == 409
+    with app.state.ctx.db.transaction() as conn:
+        conn.execute("UPDATE documents SET updated_at='2020-01-01T00:00:00Z' WHERE id=?", (doc_id,))
+    before = _doc(admin, doc_id)
     held(run=True)
     app.state.ctx.ocr.wait(60)
     assert slow == [(1200, 800), (1000, 600)]
+    # Bild-Adresse = Zeitstempel und Größe: neu nur für fertige Fotos, sonst lädt die App jedes Mal alle neu
+    after = _doc(admin, doc_id)
+    assert after["updated_at"] == before["updated_at"]
+    assert [a["size"] != b["size"] for a, b in zip(after["pages"], before["pages"])] == [True, False, True]
     assert _size(admin, doc_id) == (800, 1200) and _size(admin, doc_id, 3) == (600, 1000)
     assert admin.client.get(f"/api/docs/{doc_id}/pages/2").content == pdf.getvalue()
     assert [p["mime"] for p in _doc(admin, doc_id)["pages"]] == ["image/jpeg", "application/pdf", "image/jpeg"]

@@ -166,8 +166,8 @@ class OcrWorker:
             meta = json.loads(crypto.decrypt(dek, now["meta"], _aad(doc_id, "meta")))
             if todo := [n for n in meta.pop("unfinished", []) if n != page_no]:
                 meta["unfinished"] = todo
-            # updated_at: neue Bild-Adresse für den Browser-Zwischenspeicher (Seiten werden eine Stunde gehalten)
-            conn.execute("UPDATE documents SET meta=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?",
+            # updated_at bleibt: die Größe in der Bild-Adresse genügt, sonst lädt die App alle Fotos des Belegs neu
+            conn.execute("UPDATE documents SET meta=? WHERE id=?",
                          (crypto.encrypt(dek, json.dumps(meta).encode(), _aad(doc_id, "meta")), doc_id))
         return True
 
