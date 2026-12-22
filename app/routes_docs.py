@@ -131,14 +131,15 @@ def doc_types(c: AppContext = Depends(ctx), _: CurrentUser = Depends(current_use
         return {"types": [t["name"] for t in dt.list_types(conn)]}
 
 
-def _matches(doc: dict, text: str, terms: list[str]) -> bool:
+def _matches(doc: dict, text: str, terms: list) -> bool:
     m = doc["meta"]
-    hay = " ".join(str(x or "") for x in (
-        m.get("title"), m.get("merchant"), m.get("doc_type"), m.get("notes"), m.get("amount"), doc["owner"]["name"],
+    hay = smart_search.fold(" ".join(str(x or "") for x in (
+        m.get("title"), m.get("merchant"), re.sub(r"\W", "", m.get("merchant") or ""),  # „mediamarkt“ findet Media Markt
+        m.get("doc_type"), m.get("notes"), m.get("amount"), doc["owner"]["name"],
         (doc.get("category") or {}).get("name"), " ".join(m.get("tags") or []),
         " ".join(m.get("original_names") or []), text,
-    )).lower()
-    return all(t in hay for t in terms)
+    )))
+    return all(found(hay) for found in terms)
 
 
 def doc_day(doc: dict) -> str:
@@ -226,7 +227,7 @@ class Filters:
         self.counted = counted
         self.query = smart_search.parse(q)
         self.merchant = merchant_key(merchant)
-        self.terms = self.query.terms
+        self.terms = [smart_search.term_finder(t) for t in self.query.terms]
         self.year, self.month, self.category = year, month, category
         self.doc_type, self.tag, self.visibility = doc_type, tag, visibility
         self.owner = owner
