@@ -940,3 +940,85 @@ def test_mail_the_server_cannot_deliver_does_not_block_others(app, admin):
     fake.errors = {}
     assert app.state.ctx.mail.run()["skipped"] == 1
     assert app.state.ctx.mail.config()["uid_state"]["INBOX"]["retry"] == []
+
+
+class ExpungeImap(FolderImap):
+    """Gelöschte Nachrichten beantwortet ein echter Server bei UID FETCH mit OK ohne Daten."""
+    def uid(self, cmd, *args):
+        if cmd == "FETCH" and args[0] not in self.folders[self.current]:
+            return "OK", [None]
+        return super().uid(cmd, *args)
+
+
+def uid_state(app, folder="INBOX"):
+    return app.state.ctx.mail.config()["uid_state"][folder]
+
+
+def test_too_many_attachments_are_skipped_once(app, admin):
+    from app import routes_docs
+    many = message("Viele", parts=[(text_pdf(f"Rechnung {i}"), "application", "pdf", f"r{i}.pdf", False)
+                                   for i in range(routes_docs.MAX_PAGES + 1)])
+    r = start_import(app, admin, FakeImap({b"1": many}))
+    assert (r["ok"], r["imported"], r["skipped"]) == (True, 0, 1), r
+    assert first(admin)["skipped_log"][0]["reason"] == "Zu viele Anhänge (31, höchstens 30)"
+    assert uid_state(app)["retry"] == []
+    assert app.state.ctx.mail.run()["skipped"] == 0
+
+
+def test_only_temporary_save_errors_are_retried(app, admin, monkeypatch):
+    from fastapi import HTTPException
+
+    from app import routes_docs
+    fake = FakeImap({b"1": message("Rechnung", parts=[(pdf_bytes(), "application", "pdf", "r.pdf", False)])})
+    error = RuntimeError("Platte voll")
+
+    def fail(*a, **k):
+        raise error
+    monkeypatch.setattr(routes_docs, "store_document", fail)
+    assert start_import(app, admin, fake)["skipped"] == 1
+    assert first(admin)["skipped_log"][0]["reason"] == "Speichern fehlgeschlagen: Platte voll"
+    assert uid_state(app)["retry"] == [1] and fake.seen == set()
+    error = HTTPException(503, "Gerade nicht möglich")
+    app.state.ctx.mail.run()
+    assert uid_state(app)["retry"] == [1]
+    error = HTTPException(400, "Geht nie")
+    app.state.ctx.mail.run()
+    assert first(admin)["skipped_log"][0]["reason"] == "Geht nie"
+    assert uid_state(app)["retry"] == [] and fake.seen == {b"1"}
+
+
+def test_new_mails_come_before_retries(app, admin):
+    """50 Nachrichten, die immer wieder scheitern, halten neue nicht auf, auch nicht in den folgenden Ordnern."""
+    bad = {str(10 + i).encode(): message(f"Alt {i}") for i in range(50)}
+    fake = ExpungeImap({"INBOX": {**bad, b"100": message("Neu 1")}, "Archiv": {b"8": message("Neu 2")}})
+    old = {"INBOX": {"validity": None, "last": 59, "retry": list(range(10, 60))},
+           "Archiv": {"validity": None, "last": 7, "retry": []}}
+    order = []
+    fetch = fake.uid
+
+    def uid(cmd, *args):
+        if cmd == "FETCH" and args[1] == "(BODY.PEEK[])":
+            order.append((fake.current, int(args[0])))
+            if args[0] in bad:
+                return "NO", [b"Internal error"]
+        return fetch(cmd, *args)
+    fake.uid = uid
+    fake.response = lambda code: (code, [None])
+    r = start_import(app, admin, fake, folder="INBOX, Archiv", uid_state=old)
+    assert r["ok"] is True
+    assert order[0] == ("INBOX", 100) and order[-1] == ("Archiv", 8) and len(order) == 51
+    # reihum: 59 kam nicht dran und ist beim nächsten Mal zuerst an der Reihe
+    assert uid_state(app) == {"validity": None, "last": 100, "retry": [59, *range(10, 59)]}
+    order.clear()
+    app.state.ctx.mail.run()
+    assert order == [("INBOX", u) for u in (59, *range(10, 59))]
+
+
+def test_deleted_mail_leaves_the_retry_list(app, admin):
+    fake = ExpungeImap({"INBOX": {b"9": message("Newsletter")}})
+    fake.response = lambda code: (code, [None])
+    old = {"INBOX": {"validity": None, "last": 8, "retry": [3, 4]}}
+    r = start_import(app, admin, fake, uid_state=old)
+    assert r["ok"] is True and uid_state(app) == {"validity": None, "last": 9, "retry": []}
+    assert [e["reason"] for e in first(admin)["skipped_log"] if not e["subject"]] == \
+        ["Nachricht ist nicht mehr im Postfach"]

@@ -365,6 +365,7 @@ class MailImporter:
                 continue
             validity = _uidvalidity(conn)
             st = state.get(folder)
+            again: list[int] = []
             if not st or st.get("validity") != validity or "last" not in st:
                 typ, data = conn.uid("SEARCH", None, "UNSEEN")
                 todo = _uids(data) if typ == "OK" else []
@@ -375,11 +376,13 @@ class MailImporter:
             else:
                 typ, data = conn.uid("SEARCH", None, f"UID {int(st['last']) + 1}:*")
                 todo = [u for u in (_uids(data) if typ == "OK" else []) if u > int(st["last"])]
-                todo = sorted(set(todo) | {int(u) for u in st.get("retry") or []})
+                again = [int(u) for u in st.get("retry") or []]
                 start_last = int(st["last"])
-            todo = sorted(todo)
+            # Neue Nachrichten zuerst, und nur sie zählen für die folgenden Ordner: sonst hielten 50 Nachrichten,
+            # die immer wieder scheitern, alle neuen auf
+            todo = sorted(todo) + again
             run_now = todo[:budget]
-            budget -= len(run_now)
+            budget -= min(budget, len(todo) - len(again))
             retry = []
             for uid in run_now:
                 cur.clear()
@@ -521,11 +524,19 @@ class MailImporter:
             return
         typ, msg_data = conn.uid("FETCH", uid, "(BODY.PEEK[])")
         raw = next((p[1] for p in msg_data or [] if isinstance(p, tuple)), None)
+        # OK ganz ohne Daten: so antwortet der Server, wenn es die UID nicht mehr gibt
+        if typ == "OK" and head is None and not any(msg_data or []):
+            note_skip(None, "Nachricht ist nicht mehr im Postfach", folder)
+            return
         if typ != "OK" or raw is None:
-            note_skip(None, "Nachricht konnte nicht abgerufen werden", folder)
+            note_skip(head, "Nachricht konnte nicht abgerufen werden", folder, parts=[])
             return "retry"  # nächster Versuch beim nächsten Abruf
         msg = email.message_from_bytes(raw)
         files = attachments(msg)
+        if len(files) > docs.MAX_PAGES:
+            note_skip(msg, f"Zu viele Anhänge ({len(files)}, höchstens {docs.MAX_PAGES})", folder)
+            conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
+            return
         extras: list[str] = []
         if skip_extras and files:
             files, extras = split_extras(files)
@@ -605,6 +616,12 @@ class MailImporter:
                 try:
                     docs.store_document(self.ctx, owner, "shared", self.ctx.family_key, pages, meta,
                                         source="mail", actor_id=None, origin="mail")
+                except HTTPException as exc:
+                    note_skip(msg, str(exc.detail), folder)
+                    if exc.status_code >= 500:
+                        return "retry"
+                    conn.uid("STORE", uid, "+FLAGS", "(\\Seen)")
+                    return
                 except Exception as exc:  # noqa: BLE001
                     log.warning("E-Mail-Import: Speichern fehlgeschlagen: %s", exc)
                     note_skip(msg, f"Speichern fehlgeschlagen: {str(exc)[:150]}", folder)
