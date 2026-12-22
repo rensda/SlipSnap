@@ -365,6 +365,8 @@ select.plain { background: none; border: 0; color: var(--accent); font: inherit;
 
 /* Wischgesten */
 .swipe { position: relative; overflow: hidden; }
+/* Zeilen außerhalb des Bildschirms erst beim Scrollen zeichnen (lange Listen); 66px = Zeilenhöhe */
+#list .swipe { content-visibility: auto; contain-intrinsic-size: auto 66px; }
 .swipe > a { background: var(--card); position: relative; z-index: 1; transition: transform .25s cubic-bezier(.2,.9,.3,1); touch-action: pan-y; }
 .swipe + .swipe > .cell::before { content: ""; position: absolute; top: 0; left: 72px; right: 0; border-top: .5px solid var(--sep); }
 .sw-bg { position: absolute; top: 0; bottom: 0; display: flex; visibility: hidden; }

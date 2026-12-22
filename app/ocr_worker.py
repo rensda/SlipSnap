@@ -76,12 +76,12 @@ class OcrWorker:
     def _process(self, doc_id: str, dek: bytes, turn: bool = False) -> None:
         c = self.ctx
         with c.db.connect() as conn:
-            doc = conn.execute("SELECT file_gen, visibility, meta FROM documents WHERE id=?", (doc_id,)).fetchone()
+            doc = conn.execute("SELECT file_gen, visibility, meta, ocr_status FROM documents WHERE id=?", (doc_id,)).fetchone()
             pages = conn.execute(
                 "SELECT page_no, mime, size, has_thumb FROM document_pages WHERE document_id=? ORDER BY page_no", (doc_id,)
             ).fetchall()
-        if doc is None or not pages:
-            return
+        if doc is None or not pages or doc["ocr_status"] != "pending":
+            return  # gelöscht oder schon erledigt
         gen = doc["file_gen"]
         unfinished = json.loads(crypto.decrypt(dek, doc["meta"], _aad(doc_id, "meta"))).get("unfinished") or []
         contents = []

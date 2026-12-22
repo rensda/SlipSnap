@@ -16,7 +16,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
@@ -90,7 +90,7 @@ def _app_origin(value: str, pages: list) -> str:
 
 
 def _serialize(conn, row, dek: bytes, user: CurrentUser, with_text: bool = False, cats: dict | None = None,
-               types: dict | None = None) -> dict:
+               types: dict | None = None, owners: dict | None = None, pages: list | None = None) -> dict:
     meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(row["id"], "meta")))
     meta.pop("doc_type_auto", None)
     meta.pop("unfinished", None)
@@ -106,14 +106,16 @@ def _serialize(conn, row, dek: bytes, user: CurrentUser, with_text: bool = False
     if isinstance(ex, dict) and ex.get("doc_type"):
         ex["doc_type"] = types.get(ex["doc_type"])
     category = cats.get(meta.get("category_id"))
-    owner = conn.execute("SELECT display_name FROM users WHERE id=?", (row["owner_id"],)).fetchone()
-    pages = conn.execute(
-        "SELECT page_no, mime, size, has_thumb FROM document_pages WHERE document_id=? ORDER BY page_no", (row["id"],)
-    ).fetchall()
+    if owners is None:
+        owners = _owner_names(conn)
+    if pages is None:
+        pages = conn.execute(
+            "SELECT page_no, mime, size, has_thumb FROM document_pages WHERE document_id=? ORDER BY page_no", (row["id"],)
+        ).fetchall()
     return {
         "id": row["id"],
         "visibility": row["visibility"],
-        "owner": {"id": row["owner_id"], "name": owner["display_name"] if owner else "?"},
+        "owner": {"id": row["owner_id"], "name": owners.get(row["owner_id"], "?")},
         "is_owner": row["owner_id"] == user.id,
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -122,8 +124,13 @@ def _serialize(conn, row, dek: bytes, user: CurrentUser, with_text: bool = False
         "ocr_status": row["ocr_status"],
         "origin": _origin(row, meta, pages),
         **({"text": _text(row, dek)} if with_text else {}),
-        "pages": [dict(p) | {"has_thumb": bool(p["has_thumb"])} for p in pages],
+        "pages": [{"page_no": p["page_no"], "mime": p["mime"], "size": p["size"], "has_thumb": bool(p["has_thumb"])}
+                  for p in pages],
     }
+
+
+def _owner_names(conn) -> dict[int, str]:
+    return {r["id"]: r["display_name"] for r in conn.execute("SELECT id, display_name FROM users")}
 
 
 @router.get("/types")
@@ -146,18 +153,23 @@ def doc_day(doc: dict) -> str:
     return doc["meta"].get("doc_date") or doc["created_at"][:10]
 
 
+_VISIBLE = "deleted_at IS NULL AND (visibility='shared' OR owner_id=?)"
+
+
 def _visible(c: AppContext, user: CurrentUser, conn):
     """Alle Dokumente, die der Benutzer sehen und entschlüsseln kann."""
     cats = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, color FROM categories")}
     types = dt.names(conn)
-    rows = conn.execute(
-        "SELECT * FROM documents WHERE deleted_at IS NULL AND (visibility='shared' OR owner_id=?) "
-        "ORDER BY created_at DESC", (user.id,)
-    ).fetchall()
+    owners = _owner_names(conn)
+    rows = conn.execute(f"SELECT * FROM documents WHERE {_VISIBLE} ORDER BY created_at DESC", (user.id,)).fetchall()
+    pages: dict[str, list] = {}  # alle Seiten auf einmal statt einer Abfrage je Dokument
+    for p in conn.execute("SELECT document_id, page_no, mime, size, has_thumb FROM document_pages WHERE document_id IN "
+                          f"(SELECT id FROM documents WHERE {_VISIBLE}) ORDER BY page_no", (user.id,)):
+        pages.setdefault(p["document_id"], []).append(p)
     for row in rows:
         try:
-            _, dek = _load(c, user, conn, row["id"])
-            doc = _serialize(conn, row, dek, user, cats=cats, types=types)
+            dek = crypto.decrypt(_wrapping_key(c, user, row), row["wrapped_key"], _aad(row["id"], "key"))
+            doc = _serialize(conn, row, dek, user, cats=cats, types=types, owners=owners, pages=pages.get(row["id"], []))
         except (crypto.DecryptionError, HTTPException):
             continue
         if row["ocr_status"] == "pending":
@@ -325,12 +337,30 @@ def _dup_map(docs: list[dict], same_file: set | None = None) -> dict[str, list[s
     return {i: sorted(v) for i, v in out.items()}
 
 
-def _dup_refs(doc: dict, others: list[dict]) -> list[dict]:
-    ids = set(_dup_map(others + [doc]).get(doc["id"], []))
-    mine = set(doc["meta"].get("hashes") or [])
-    return [{"id": d["id"], "title": d["meta"].get("title") or d["meta"].get("doc_type"), "date": doc_day(d),
-             "same_file": bool(mine & set(d["meta"].get("hashes") or []))}
-            for d in others if d["id"] in ids]
+def _dup_refs(c: AppContext, user: CurrentUser, conn, doc: dict) -> list[dict]:
+    """Andere sichtbare Dokumente mit derselben Datei; vollständig ausgewertet werden nur Treffer."""
+    mine = doc["meta"].get("hashes") or []
+    out: list[dict] = []
+    if not mine:
+        return out
+    for row in conn.execute("SELECT id, owner_id, visibility, wrapped_key, meta, created_at FROM documents "
+                            f"WHERE {_VISIBLE} ORDER BY created_at DESC", (user.id,)).fetchall():
+        try:
+            dek = crypto.decrypt(_wrapping_key(c, user, row), row["wrapped_key"], _aad(row["id"], "key"))
+            raw = crypto.decrypt(dek, row["meta"], _aad(row["id"], "meta"))
+        except (crypto.DecryptionError, HTTPException):
+            continue
+        if row["id"] == doc["id"] or not any(h.encode() in raw for h in mine):
+            continue
+        meta = json.loads(raw)
+        if set(mine) & set(meta.get("hashes") or []):
+            out.append({"id": row["id"], "title": meta.get("title") or dt.display(dt.names(conn), meta.get("doc_type")),
+                        "date": meta.get("doc_date") or row["created_at"][:10], "same_file": True})
+    return out
+
+
+# Braucht nur die Detailansicht; ohne sie ist die Antwort der Liste halb so groß
+_DETAIL_ONLY = ("items", "extracted", "hashes", "rksv", "ai")
 
 
 @router.get("")
@@ -343,10 +373,13 @@ def list_docs(f: Filters = Depends(), c: AppContext = Depends(ctx), user: Curren
     for d in out:
         d["duplicates"] = dups.get(d["id"], [])
         d["same_file"] = d["id"] in same_file
+        for key in _DETAIL_ONLY:
+            d["meta"].pop(key, None)
     uncategorized = sum(1 for _, _, d in everything if not (d.get("category") or {}).get("id"))
-    return {"documents": out, "summary": {"count": len(out), "total": _total(out)},
-            "uncategorized": uncategorized,
-            "query": {"labels": f.query.labels} if f.query.smart else None}
+    # direkt als JSON: die allgemeine Umwandlung von FastAPI braucht bei langen Listen länger als alles andere
+    return JSONResponse({"documents": out, "summary": {"count": len(out), "total": _total(out)},
+                         "uncategorized": uncategorized,
+                         "query": {"labels": f.query.labels} if f.query.smart else None})
 
 
 def _export_name(doc: dict) -> str:
@@ -688,8 +721,7 @@ def _create_doc(c: AppContext, user: CurrentUser, raw: list, visibility: str, fi
     with c.db.connect() as conn:
         row = conn.execute("SELECT * FROM documents WHERE id=?", (doc_id,)).fetchone()
         result = _serialize(conn, row, dek, user)
-        others = [d for r, _, d in _visible(c, user, conn) if r["id"] != doc_id]
-    result["duplicates"] = _dup_refs(result, others)
+        result["duplicates"] = _dup_refs(c, user, conn, result)
     return result
 
 
@@ -860,8 +892,9 @@ def get_doc(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = Depen
     with c.db.connect() as conn:
         row, dek = _load(c, user, conn, doc_id)
         doc = _serialize(conn, row, dek, user, with_text=True)
-        others = [d for r, _, d in _visible(c, user, conn) if r["id"] != doc_id]
-    doc["duplicates"] = _dup_refs(doc, others)
+        doc["duplicates"] = _dup_refs(c, user, conn, doc)
+    if row["ocr_status"] == "pending":  # z. B. nach einem Neustart des Servers
+        c.ocr.enqueue(doc_id, dek)
     return doc
 
 
