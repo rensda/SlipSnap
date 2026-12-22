@@ -2296,7 +2296,7 @@ document.addEventListener("click", (e) => {
 const fmtSize = (n) => n > 1048576 ? `${(n / 1048576).toLocaleString("de-AT", { maximumFractionDigits: 1 })} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
 const fmtDateTime = (iso) => iso ? `${fmtDate(iso)} ${iso.slice(11, 16)}` : "";
 const TARGET_HELP = {
-  onedrive: `Im <b>Azure-Portal</b> (portal.azure.com) → „App-Registrierungen“ → „Neue Registrierung“. Kontotypen: „Persönliche Microsoft-Konten“ (bzw. „Alle“). Umleitungs-URI: Plattform „Web“ mit der Adresse unten. Danach unter „Zertifikate &amp; Geheimnisse“ einen geheimen Clientschlüssel erstellen. Berechtigungen: Files.ReadWrite.AppFolder, User.Read, offline_access.`,
+  onedrive: `Im <b>Azure-Portal</b> (portal.azure.com) → „App-Registrierungen“ → „Neue Registrierung“. Unterstützte Kontotypen: „Beliebiger Entra ID-Mandant + persönliche Microsoft-Konten“, nicht „Nur persönliche Konten“. Umleitungs-URI: Plattform „Web“ mit der Adresse unten. Danach unter „Zertifikate &amp; Geheimnisse“ einen geheimen Clientschlüssel erstellen. Berechtigungen: Files.ReadWrite.AppFolder, User.Read, offline_access.`,
   gdrive: `In der <b>Google Cloud Console</b> (console.cloud.google.com) ein Projekt anlegen, „Google Drive API“ aktivieren, den OAuth-Zustimmungsbildschirm einrichten (Bereich …/auth/drive.file) und unter „Anmeldedaten“ eine OAuth-Client-ID vom Typ „Webanwendung“ mit der Weiterleitungs-URI unten erstellen.`,
 };
 

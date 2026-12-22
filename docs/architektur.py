@@ -1,5 +1,5 @@
-# Erzeugt docs/architektur.drawio und docs/architektur.svg aus derselben Beschreibung.
-# Aufruf im Repo-Ordner: python docs/architektur.py docs
+# Generates docs/architektur.drawio and docs/architektur.svg from the same description.
+# Run in the repository folder: python docs/architektur.py docs
 import html, sys, os
 out=sys.argv[1]
 cells=[]; svg=[]; n=[0]; G={}
@@ -73,7 +73,7 @@ def edge(a,b,ex,ey,nx,ny,pts=(),dashed=False):
     P=[(sx,sy),*pts,(tx,ty)]
     p='<Array as="points">'+"".join(f'<mxPoint x="{px}" y="{py}"/>' for px,py in pts)+'</Array>' if pts else ""
     cells.append(f'<mxCell id="{i}" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#555555;exitX={ex};exitY={ey};exitDx=0;exitDy=0;exitPerimeter=0;entryX={nx};entryY={ny};entryDx=0;entryDy=0;entryPerimeter=0;{"dashed=1;" if dashed else ""}" edge="1" parent="1" source="{a}" target="{b}"><mxGeometry relative="1" as="geometry">{p}</mxGeometry></mxCell>')
-    # Pfeilspitze
+    # Arrowhead
     (x1,y1),(x2,y2)=P[-2],P[-1]
     d=" ".join(f"{'M' if k==0 else 'L'}{px:.1f},{py:.1f}" for k,(px,py) in enumerate(P[:-1]))
     import math
@@ -85,52 +85,52 @@ def edge(a,b,ex,ey,nx,ny,pts=(),dashed=False):
     svg.append(f'<path d="M{x2:.1f},{y2:.1f} L{bx+px:.1f},{by+py:.1f} L{bx-px:.1f},{by-py:.1f} Z" fill="#555555"/>')
 
 W,H=1360,970
-text(20,8,1000,30,"SlipSnap – Architektur",20,True)
-text(20,38,1320,22,"Ein Docker-Container im Heimnetz. Alles läuft lokal; Internet nur für optionale Backups (OneDrive, Google Drive), den E-Mail-Import und die KI-Erkennung.",12,color="#555555")
+text(20,8,1000,30,"SlipSnap – Architecture",20,True)
+text(20,38,1320,22,"One Docker container in the home network. Everything runs locally; internet only for optional backups (OneDrive, Google Drive), email import and AI recognition.",12,color="#555555")
 
-group(20,70,240,560,"Handy / PC (Browser)","client")
-pwa=box(40,110,200,70,"PWA (Vanilla JS)","Service Worker, als App auf dem Home-Bildschirm","client")
-box(40,195,200,50,"Kamera / Datei-Upload","Fotos, PDFs, HEIC","client")
-box(40,260,200,70,"Teilen-Menü","Share Target (Android) · iOS-Kurzbefehl mit Upload-Schlüssel","client")
-box(40,345,200,70,"Passkey (WebAuthn + PRF)","Face ID / Fingerabdruck, liefert den Benutzerschlüssel","client")
-box(40,430,200,60,"Drucken / Als PDF","über das Teilen-Menü","client")
-box(40,505,200,105,"iCloud Drive","Backup am Handy herunterladen und in der Dateien-App sichern (Apple hat keine Server-Schnittstelle)","client")
+group(20,70,240,560,"Phone / PC (browser)","client")
+pwa=box(40,110,200,70,"PWA (Vanilla JS)","Service worker, installed as an app on the home screen","client")
+box(40,195,200,50,"Camera / file upload","Photos, PDFs, HEIC","client")
+box(40,260,200,70,"Share menu","Share target (Android) · iOS shortcut with upload key","client")
+box(40,345,200,70,"Passkey (WebAuthn + PRF)","Face ID / fingerprint, provides the user key","client")
+box(40,430,200,60,"Print / save as PDF","via the share menu","client")
+box(40,505,200,105,"iCloud Drive","Download the backup on the phone and save it in the Files app (Apple offers no server API)","client")
 
-group(300,70,740,880,"Unraid-Server (Heimnetz)","ext")
-cont=group(320,105,700,575,"Container SlipSnap · ghcr.io/rensda/slipsnap · Python 3.14 · läuft als 99:100 · read-only","app")
-uv=box(340,145,660,50,"Uvicorn + FastAPI · HTTPS :8443","CSP · Origin-Prüfung bei schreibenden Aufrufen · Sitzungen nur im Arbeitsspeicher · Hinweise für Admins (Zertifikat, Backup, Platz)")
-box(340,215,206,115,"Anmeldung","Passkeys, Benutzer und Admin, Wiederherstellungs­schlüssel, Upload-Schlüssel".replace("\u00ad",""))
-box(567,215,206,115,"Dokumente","Erfassen, Kategorien, Arten, Jahr/Monat, smarte Suche, Favoriten, Trends, Papierkorb, Protokoll")
-box(794,215,206,115,"Export","PDF (durchsuchbar), Drucken, ZIP mit PDFs + Übersicht.csv")
-prep=box(340,350,206,130,"Aufbereitung beim Erfassen","PDF entschärfen · Bild dekodieren, EXIF/GPS entfernen · Duplikate per SHA-256 · sofort verschlüsselt ablegen")
-ocrw=box(567,350,206,130,"OCR-Worker","Foto drehen, begradigen, zuschneiden ohne Textverlust, max. 3000 px · RapidOCR (ONNX) + Tesseract, Poppler · Händler, Datum, Betrag, Art, Kategorie · RKSV-Code (zxing-cpp) · optional KI")
-bg=box(794,350,206,130,"Hintergrunddienste","E-Mail-Import (IMAP): AGB & Co. weglassen, Rechnung im Mailtext → PDF (WeasyPrint, lädt nichts nach) · Backups nach Zeitplan, mit Nachholen und Belegprüfung · Papierkorb (30 Tage)")
-cr=box(340,500,660,136,"Verschlüsselung (AES-256-GCM · HKDF · Argon2id)",col="crypto",lines=[
- "• Master-Schlüssel (/keys) → Datenbank-Schlüssel (SQLCipher) und Familienschlüssel",
- "• Benutzerschlüssel pro Person, nur im Arbeitsspeicher: per Passkey, Passphrase, Wiederherstellungs- oder Upload-Schlüssel",
- "• Dokumentschlüssel pro Dokument: verschlüsselt Dateien, Metadaten und erkannten Text",
- "\u00a0\u00a0\u00a0– „für alle“: eingepackt mit dem Familienschlüssel",
- "\u00a0\u00a0\u00a0– „nur für mich“: eingepackt mit dem Benutzerschlüssel (auch Admins können es nicht lesen)",
- "• Backups: als Ganzes mit der Backup-Passphrase verschlüsselt (Argon2id), enthalten auch den Master-Schlüssel"])
-data=box(340,705,220,90,"/data","slipsnap.db (SQLCipher) · files/ (verschlüsselt) · backups/","vol",True)
-keys=box(575,705,125,90,"/keys","master.key (separat sichern!)","vol",True)
-certs=box(715,705,135,90,"/certs (nur lesen)","fullchain.pem, privkey.pem","vol",True)
-bk=box(865,705,155,90,"/backup (optional)","Ordner / NFS-Freigabe, in Unraid eingebunden","vol",True)
-av=box(340,845,260,80,"Container ClamAV (optional)","clamav/clamav · clamd TCP 3310","av")
+group(300,70,740,880,"Unraid server (home network)","ext")
+cont=group(320,105,700,575,"SlipSnap container · ghcr.io/rensda/slipsnap · Python 3.14 · runs as 99:100 · read-only","app")
+uv=box(340,145,660,50,"Uvicorn + FastAPI · HTTPS :8443","CSP · origin check on write requests · sessions in memory only · notices for admins (certificate, backup, disk)")
+box(340,215,206,115,"Sign-in","Passkeys, users and admin, recovery key, upload key")
+box(567,215,206,115,"Documents","Capture, categories, types, year/month, smart search, favorites, trends, trash, audit log")
+box(794,215,206,115,"Export","PDF (searchable), print, ZIP with PDFs + Übersicht.csv")
+prep=box(340,350,206,130,"Processing on capture","Disarm PDFs · decode image, strip EXIF/GPS · duplicates via SHA-256 · stored encrypted right away")
+ocrw=box(567,350,206,130,"OCR worker","Rotate, deskew and crop photo without losing text, max. 3000 px · RapidOCR (ONNX) + Tesseract, Poppler · merchant, date, amount, type, category · RKSV code (zxing-cpp) · optional AI")
+bg=box(794,350,206,130,"Background services","Email import (IMAP): skip T&Cs etc., invoice in mail body → PDF (WeasyPrint, loads nothing remote) · scheduled backups with catch-up and receipt check · trash (30 days)")
+cr=box(340,500,660,136,"Encryption (AES-256-GCM · HKDF · Argon2id)",col="crypto",lines=[
+ "• Master key (/keys) → database key (SQLCipher) and family key",
+ "• User key per person, in memory only: via passkey, passphrase, recovery key or upload key",
+ "• Document key per document: encrypts files, metadata and recognized text",
+ "\u00a0\u00a0\u00a0– “everyone”: wrapped with the family key",
+ "\u00a0\u00a0\u00a0– “only me”: wrapped with the user key (not even admins can read it)",
+ "• Backups: encrypted as a whole with the backup passphrase (Argon2id), also contain the master key"])
+data=box(340,705,220,90,"/data","slipsnap.db (SQLCipher) · files/ (encrypted) · backups/","vol",True)
+keys=box(575,705,125,90,"/keys","master.key (back up separately!)","vol",True)
+certs=box(715,705,135,90,"/certs (ro)","fullchain.pem, privkey.pem","vol",True)
+bk=box(865,705,155,90,"/backup (optional)","Folder / NFS share, mounted in Unraid","vol",True)
+av=box(340,845,260,80,"ClamAV container (optional)","clamav/clamav · clamd TCP 3310","av")
 
-group(1080,70,260,130,"Heimnetz","ext",True)
-lan=box(1100,105,220,75,"Backup-Ziele im Netz","SMB 2/3 · SFTP (Host-Schlüssel wird gemerkt)","ext")
+group(1080,70,260,130,"Home network","ext",True)
+lan=box(1100,105,220,75,"LAN backup destinations","SMB 2/3 · SFTP (host key is remembered)","ext")
 group(1080,230,260,345,"Internet (optional)","ext",True)
-imap=box(1100,265,220,60,"E-Mail-Postfächer","IMAP, ein oder mehrere Konten, neue Mails","ext")
-od=box(1100,340,220,60,"OneDrive","Microsoft Graph, OAuth (eigene App-Registrierung)","ext")
-gd=box(1100,415,220,60,"Google Drive","Drive API, OAuth (nur eigene Dateien)","ext")
-ki=box(1100,490,220,70,"KI-Anbieter","Belegbild bzw. PDF-Seiten an OVHcloud, Mistral oder eigenen Anbieter · auch bei „Text neu“ · standardmäßig aus","ext")
+imap=box(1100,265,220,60,"Mailboxes","IMAP, one or more accounts, new mail","ext")
+od=box(1100,340,220,60,"OneDrive","Microsoft Graph, OAuth (your own app registration)","ext")
+gd=box(1100,415,220,60,"Google Drive","Drive API, OAuth (only its own files)","ext")
+ki=box(1100,490,220,70,"AI provider","Image or PDF pages to OVHcloud, Mistral or own provider · also on re-read · off by default","ext")
 group(1080,595,260,280,"GitHub","gh",True)
-ga=box(1100,630,220,105,"GitHub Actions","Tests · pip-audit · Trivy · CodeQL bei jedem Push und täglich (Neubau mit Sicherheitsupdates) · Dependabot","gh")
+ga=box(1100,630,220,105,"GitHub Actions","Tests · pip-audit · Trivy · CodeQL on every push and daily (rebuild with security updates) · Dependabot","gh")
 gr=box(1100,755,220,85,"ghcr.io","Image rensda/slipsnap:latest","gh")
 
 edge(pwa,uv,1,60/70,0,0.5)
-text(248,128,90,32,"HTTPS :8443\neigene Domain",11,color="#333333",bg=True,align="center")
+text(248,128,90,32,"HTTPS :8443\nyour domain",11,color="#333333",bg=True,align="center")
 edge(bg,lan,1,10/130,0,0.5,[(1050,360),(1050,142.5)])
 edge(bg,imap,1,40/130,0,0.5,[(1060,390),(1060,295)])
 edge(bg,od,1,70/130,0,0.5,[(1070,420),(1070,370)])
@@ -138,13 +138,13 @@ edge(bg,gd,1,95/130,0,0.5)
 edge(ocrw,ki,180/206,1,0,0.5,[(747,490),(1040,490),(1040,525)])
 edge(bg,bk,1,123/130,0.5,0,[(1010,473),(1010,690),(942.5,690)])
 edge(prep,av,0,0.5,0,0.5,[(330,415),(330,885)])
-text(345,808,250,20,"Virenscan: Erfassen, E-Mail, Bestand (INSTREAM)",11,color="#333333")
+text(345,808,310,20,"Virus scan: capture, email, stored documents (INSTREAM)",11,color="#333333")
 edge(cr,data,110/660,1,0.5,0)
 edge(cr,keys,297.5/660,1,0.5,0)
 edge(ga,gr,0.5,1,0.5,0)
 edge(gr,cont,0,0.5,1,535/575,[(1060,797.5),(1060,640)],dashed=True)
-text(1100,845,220,22,"Update: Unraid holt das neue Image",11,color="#333333",align="center")
+text(1100,845,220,22,"Update: Unraid pulls the new image",11,color="#333333",align="center")
 
 xml='<mxGraphModel dx="1400" dy="980" grid="1" gridSize="10" page="1" pageWidth="1360" pageHeight="970" math="0" shadow="0"><root><mxCell id="0"/><mxCell id="1" parent="0"/>'+"".join(cells)+'</root></mxGraphModel>'
-open(os.path.join(out,"architektur.drawio"),"w").write('<mxfile host="drawio"><diagram id="slipsnap-architektur" name="Architektur">'+xml+'</diagram></mxfile>\n')
+open(os.path.join(out,"architektur.drawio"),"w").write('<mxfile host="drawio"><diagram id="slipsnap-architektur" name="Architecture">'+xml+'</diagram></mxfile>\n')
 open(os.path.join(out,"architektur.svg"),"w").write(f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}"><rect width="{W}" height="{H}" fill="#ffffff"/>'+"\n".join(svg)+'</svg>\n')

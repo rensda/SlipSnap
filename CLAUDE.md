@@ -1,3 +1,3 @@
-# Hinweise für Änderungen
+# Notes for changes
 
-* **Architekturbild aktuell halten:** Ändert sich die Architektur (neues Modul, neuer Dienst, neues Volume, neues Backup-Ziel, andere Verschlüsselung, CI), `docs/architektur.py` anpassen und `python docs/architektur.py docs` ausführen. Das erzeugt `docs/architektur.drawio` und `docs/architektur.svg` (im README eingebunden). Beide Dateien im selben PR mitliefern.
+* **Keep the architecture diagram up to date:** If the architecture changes (new module, new service, new volume, new backup destination, different encryption, CI), adjust `docs/architektur.py` and run `python docs/architektur.py docs`. This generates `docs/architektur.drawio` and `docs/architektur.svg` (embedded in the README). Include both files in the same PR.
