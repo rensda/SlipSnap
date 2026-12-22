@@ -150,3 +150,111 @@ def test_bulk_category(family):
     assert admin.client.post("/api/docs/category", json={"ids": [], "category_id": c["Wohnen"]}).status_code == 422
     # Anna darf ein „für alle“-Dokument einordnen
     assert anna.client.post("/api/docs/category", json={"ids": [b["id"]], "category_id": c["Wohnen"]}).json() == {"updated": 1}
+
+
+@pytest.fixture()
+def no_reading(monkeypatch):
+    """Die Texterkennung liefert nichts, der Händler kommt aus dem Titel: hier geht es nur um die Kategorie."""
+    from app import ocr, rksv, storage
+
+    monkeypatch.setattr(ocr, "recognize", lambda pages: "")
+    monkeypatch.setattr(rksv, "scan", lambda pages: None)
+    monkeypatch.setattr(storage, "turn_upright", lambda data: None)
+
+
+def test_category_learned_from_family(app, family, no_reading):
+    """Neue Belege eines Händlers bekommen die Kategorie, die ihm zuletzt jemand von Hand gegeben hat."""
+    admin, anna = family
+    ocr = app.state.ctx.ocr
+    cats = {x["name"]: x["id"] for x in admin.client.get("/api/categories").json()["categories"]}
+
+    def doc(merchant, who=admin, visibility="shared", **fields):
+        d = who.upload(visibility, title=merchant, **fields).json()["id"]
+        ocr.wait(120)
+        got = who.client.get(f"/api/docs/{d}").json()
+        assert not [k for k in got["meta"] if k.startswith("category_") and k != "category_id"]  # interne Merker
+        return d, (got["category"] or {}).get("name")
+
+    def put(who, d, name, **more):
+        assert who.client.patch(f"/api/docs/{d}", json={"category_id": cats[name], **more}).status_code == 200
+
+    first, name = doc("Bäckerei Muster GmbH")
+    assert name is None
+    put(admin, first, "Lebensmittel")
+    assert doc("Bäckerei Muster", anna)[1] == "Lebensmittel"
+    # bekannte Kette: eine einzige Korrektur schlägt alle automatisch gesetzten
+    bipa = [doc("BIPA")[0] for _ in range(3)]
+    put(admin, bipa[0], "Gesundheit")
+    newest, name = doc("BIPA")
+    assert name == "Gesundheit"
+    # die letzte Entscheidung zählt, auch an einem älteren Beleg und bei der Mehrfachauswahl
+    put(anna, bipa[1], "Freizeit & Essen")
+    assert doc("BIPA")[1] == "Freizeit & Essen"
+    admin.client.post("/api/docs/category", json={"ids": bipa[:2], "category_id": cats["Haushalt"]})
+    assert doc("BIPA")[1] == "Haushalt"
+    # Speichern anderer Felder macht aus der automatischen Kategorie keine Entscheidung
+    put(admin, newest, "Gesundheit", notes="Geschenk")
+    assert doc("BIPA")[1] == "Haushalt"
+    # beim Erfassen gewählt zählt ebenso
+    doc("BIPA", category_id=str(cats["Drogerie"]))
+    assert doc("BIPA")[1] == "Drogerie"
+
+
+def test_category_learning_ignores_private_and_deleted(app, family, no_reading):
+    admin, anna = family
+    ocr = app.state.ctx.ocr
+    cats = {x["name"]: x["id"] for x in admin.client.get("/api/categories").json()["categories"]}
+
+    def doc(merchant, who=admin, visibility="shared", category=None):
+        d = who.upload(visibility, title=merchant).json()["id"]
+        ocr.wait(120)
+        if category:
+            who.client.patch(f"/api/docs/{d}", json={"category_id": cats[category]})
+        return d, (who.client.get(f"/api/docs/{d}").json()["category"] or {}).get("name")
+
+    doc("Notariat Muster", visibility="private", category="Versicherung")
+    assert doc("Notariat Muster")[1] is None  # auch nicht beim Besitzer: der Beleg ist „für alle“
+    assert doc("Notariat Muster", anna)[1] is None
+    # umgekehrt darf ein privater Beleg von den gemeinsamen lernen
+    shared, _ = doc("Musikschule Muster", category="Freizeit & Essen")
+    assert doc("Musikschule Muster", anna, "private")[1] == "Freizeit & Essen"
+    admin.client.delete(f"/api/docs/{shared}")
+    assert doc("Musikschule Muster", anna)[1] is None
+
+
+def test_category_learning_with_older_documents(app, family, no_reading):
+    """Belege von vor dem Merker: zählt als Entscheidung, wenn die Kategorie nicht die der Kettenliste ist."""
+    import json
+
+    from app import crypto
+    from app.routes_docs import _aad
+
+    admin, _ = family
+    ctx = app.state.ctx
+    cats = {x["name"]: x["id"] for x in admin.client.get("/api/categories").json()["categories"]}
+    for day, category in enumerate(("Gesundheit", "Drogerie", "Drogerie"), start=1):
+        d = admin.upload("shared", title="BIPA").json()["id"]
+        ctx.ocr.wait(120)
+        with ctx.db.transaction() as conn:
+            row = conn.execute("SELECT wrapped_key FROM documents WHERE id=?", (d,)).fetchone()
+            dek = crypto.decrypt(ctx.family_key, row["wrapped_key"], _aad(d, "key"))
+            meta = crypto.encrypt(dek, json.dumps({"title": "BIPA", "merchant": "BIPA", "category_id": cats[category]}).encode(), _aad(d, "meta"))
+            conn.execute("UPDATE documents SET meta=?, created_at=? WHERE id=?", (meta, f"2026-01-0{day}T10:00:00Z", d))
+    d = admin.upload("shared", title="BIPA").json()["id"]
+    ctx.ocr.wait(120)
+    assert admin.client.get(f"/api/docs/{d}").json()["category"]["name"] == "Gesundheit"
+
+
+@pytest.mark.parametrize("merchant, category", [
+    ("HOFER KG", "Lebensmittel"), ("BILLA AG", "Lebensmittel"), ("BILLA PLUS 1234", "Lebensmittel"), ("Spar Österreich", "Lebensmittel"),
+    ("SPAR Markt", "Lebensmittel"), ("dm drogerie markt GmbH", "Drogerie"), ("Müller Drogeriemarkt", "Drogerie"), ("MÜLLER", "Drogerie"),
+    ("OMV Tankstelle", "Auto & Mobilität"), ("OBI Bau- und Heimwerkermarkt", "Haushalt"), ("IKEA Austria GmbH", "Wohnen"),
+    ("H&M Hennes & Mauritz GesmbH", "Kleidung"), ("A1 Telekom Austria AG", "Energie & Telefon"), ("Hutchison Drei Austria GmbH", "Energie & Telefon"),
+    ("SPAR Bank", None), ("Spar- und Kreditbank", None), ("Shell Versicherungsmakler", None), ("A1 Taxi", None), ("Autohaus Müller GmbH", None),
+    ("Müller GmbH", None), ("Müller Installationen", None), ("Drei Kronen Gasthof", None), ("Jet2 Reisen", None), ("Interspar Restaurant", None),
+    ("", None), (None, None), ("GmbH", None),
+])
+def test_chain_names_with_legal_form(merchant, category):
+    from app import extract
+
+    assert extract.guess_category(merchant, None) == category

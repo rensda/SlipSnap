@@ -753,13 +753,39 @@ MERCHANT_CATEGORY = {
     "Freizeit & Essen": ["LIBRO", "THALIA", "HERVIS", "INTERSPORT", "DECATHLON", "MCDONALD'S", "BURGER KING", "STARBUCKS"],
     "Auto & Mobilität": ["SHELL", "OMV", "BP", "ENI", "JET", "TURMÖL", "AVIA", "ÖBB", "ASFINAG"],
     "Gesundheit": ["APOTHEKE"],
-    "Energie & Telefon": ["A1", "MAGENTA", "DREI", "WIEN ENERGIE", "EVN", "VERBUND"],
+    "Energie & Telefon": ["A1", "MAGENTA", "DREI", "HUTCHISON DREI", "WIEN ENERGIE", "EVN", "VERBUND"],
 }
-_MERCHANT_TO_CATEGORY = {m.upper(): cat for cat, ms in MERCHANT_CATEGORY.items() for m in ms}
+# Was hinter dem Kettennamen stehen darf („HOFER KG“, „dm drogerie markt GmbH“) – „SPAR Bank“ oder „A1 Taxi“ sind andere Firmen
+_LEGAL = frozenset("gmbh gesmbh mbh ag kg kmg og ohg ug eu se sa sà rl sarl bv nv ab inc ltd llc co".split())
+_COUNTRY = frozenset("austria österreich österreichische oesterreich deutschland germany".split())
+_BRANCH = frozenset("filiale markt supermarkt discount drogerie drogeriemarkt parfümerie parfümerien baumarkt bau und heimwerkermarkt "
+                    "heimwerkermärkte möbelvertrieb möbelhaus einrichtungshaus elektronik mode hennes mauritz tankstelle station service shop store "
+                    "handels handelsgesellschaft warenhandels warenvertriebs vertrieb telekom personenverkehr".split())
+# Nachname oder Zahlwort: nur mit Branche oder Land eine Kette („Müller GmbH“ kann jeder heißen)
+_COMMON = {("müller",), ("drei",), ("jet",)}
+
+
+def _name_words(name: str | None) -> list[str]:
+    return re.findall(r"[^\W_]+", re.sub(r"\.(?:at|de|com|net|eu|ch)\b", "", (name or "").lower()).replace(".", ""))
+
+
+_CHAINS = sorted(((tuple(_name_words(m)), cat) for cat, ms in MERCHANT_CATEGORY.items() for m in ms), key=lambda c: -len(c[0]))
 TYPE_CATEGORY = {"Versicherung": "Versicherung", "Behörde": "Steuer & Behörden", "Gesundheit": "Gesundheit"}
 
 
+def merchant_core(name: str | None) -> str:
+    """Händlername zum Vergleichen, ohne Rechtsform und Land am Ende: „T-Mobile Austria GmbH“ → „t mobile“."""
+    words = _name_words(name)
+    while len(words) > 1 and words[-1] in _LEGAL | _COUNTRY:
+        words.pop()
+    return " ".join(words)
+
+
 def guess_category(merchant: str | None, doc_type: str | None) -> str | None:
-    if merchant and merchant.upper() in _MERCHANT_TO_CATEGORY:
-        return _MERCHANT_TO_CATEGORY[merchant.upper()]
+    words = _name_words(merchant)
+    for chain, category in _CHAINS:
+        rest = set(words[len(chain):])
+        if tuple(words[:len(chain)]) == chain and all(w.isdigit() or w in _LEGAL | _COUNTRY | _BRANCH for w in rest) \
+                and (chain not in _COMMON or not rest or rest & (_COUNTRY | _BRANCH)):
+            return category
     return TYPE_CATEGORY.get(doc_type or "")

@@ -89,13 +89,20 @@ def _app_origin(value: str, pages: list) -> str:
     return "pdf" if pages and pages[0][0][1] == "application/pdf" else "photo"
 
 
+def _category_chosen(meta: dict) -> None:
+    """Von Hand gewählt: neue Belege dieses Händlers übernehmen die Kategorie mit dem jüngsten Zeitpunkt."""
+    meta.pop("category_auto", None)
+    meta["category_set"] = datetime.now(timezone.utc).isoformat()
+
+
 def _serialize(conn, row, dek: bytes, user: CurrentUser, with_text: bool = False, cats: dict | None = None,
                types: dict | None = None) -> dict:
     meta = json.loads(crypto.decrypt(dek, row["meta"], _aad(row["id"], "meta")))
     meta.pop("doc_type_auto", None)
     if meta.get("items"):  # ältere Erkennung hielt „alter Preis: …“ für einen Artikel
         meta["items"] = extract.clean_items(meta["items"])
-    meta.pop("category_auto", None)
+    for marker in ("category_auto", "category_set"):
+        meta.pop(marker, None)
     if cats is None:
         cats = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, color FROM categories")}
     if types is None:
@@ -773,6 +780,8 @@ def store_document(c: AppContext, owner_id: int, visibility: str, wrap_key: byte
         raise HTTPException(400, f"Bitte 1 bis {MAX_PAGES} Dateien auswählen")
     if auto_category:
         meta["category_auto"] = True  # Kategorie wird nach der Texterkennung vorgeschlagen
+    elif meta.get("category_id"):
+        _category_chosen(meta)
     if auto_type:
         meta["doc_type_auto"] = True  # Art wird nach der Texterkennung vorgeschlagen
     meta["original_names"] = [name[:200] for _, name, _ in pages]
@@ -963,6 +972,7 @@ def set_category(body: BulkCategory, c: AppContext = Depends(ctx), user: Current
                 continue
             before = dict(meta)
             meta["category_id"] = body.category_id
+            _category_chosen(meta)
             conn.execute(
                 "UPDATE documents SET meta=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?",
                 (crypto.encrypt(dek, json.dumps(meta).encode(), _aad(doc_id, "meta")), doc_id),
@@ -1019,8 +1029,8 @@ def update_doc(doc_id: str, body: UpdateDoc, c: AppContext = Depends(ctx), user:
                 meta.update(_clean_meta(meta | changes))
                 if "doc_type" in changes:
                     meta.pop("doc_type_auto", None)
-                if "category_id" in changes:
-                    meta.pop("category_auto", None)
+                if "category_id" in changes and not (meta["category_id"] and meta["category_id"] == before.get("category_id")):
+                    _category_chosen(meta)
             wrapped = row["wrapped_key"]
             ocr_text = row["ocr_text"]
             gen = row["file_gen"]
