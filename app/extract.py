@@ -250,6 +250,19 @@ OTHER_DATE = re.compile(r"fällig|zahlbar|liefer|geb(urt|oren|\.)|gültig|bestel
 PLACE_DATE = re.compile(r"(^|\s{2})[a-zäöüß][a-zäöüß./ -]{2,30},\s*(am\s*)?\d{1,2}\.\s?(\d|[a-zä])")  # „Wien, am 14. April 2026“
 
 
+# Ketten, deren Name auch ein gewöhnliches Wort ist („Preis netto“, „Drei Kronen“): (ganze Zeile, sicheres Merkmal im Text)
+SHOP_WORDS = {
+    "NETTO": (re.compile(r"\W*N ?E ?T ?T ?O(?:\W+(?:MARKEN|CITY|FILIALE|ONLINE).*)?\W*"), r"netto\s*marken|netto-online"),
+    "DREI": (re.compile(r"\W*(?:HUTCHISON )?DREI(?:\W+(?:AUSTRIA|ÖSTERREICH|SHOP|STORE|HUTCHISON).*)?\W*"), r"drei\.at|hutchison"),
+}
+
+
+def just_a_word(name: str, text: str) -> bool:
+    """„Netto“ allein in einer Zeile ist nicht die Kette, wenn das Wort im Text noch einmal steht (Preisspalte)."""
+    return name in SHOP_WORDS and not re.search(SHOP_WORDS[name][1], text, re.I) \
+        and len(re.findall(rf"\b{name}", text, re.I)) > 1
+
+
 def known_merchant(lines: list[str]) -> str | None:
     """Bekannte Kette in den Zeilen finden – auch wenn die Texterkennung beim Logo
     Zeichen anhängt ("EUROSPARIQ"), Ziffern statt Buchstaben liest ("EUR0SPAR")
@@ -260,6 +273,8 @@ def known_merchant(lines: list[str]) -> str | None:
         fixed = re.sub(r"(?<=[A-ZÄÖÜ])0|0(?=[A-ZÄÖÜ])", "O", up)
         compact = re.sub(r"[\s.]", "", fixed)
         for name in KNOWN_MERCHANTS:
+            if name in SHOP_WORDS and not SHOP_WORDS[name][0].fullmatch(fixed):
+                continue
             n = re.escape(name.upper())
             # kürzere Namen (BILLA, OBI, dm …) nur als ganzes Wort, lange dürfen bis zu 2 Zeichen Rest haben
             tail = r"(?![A-ZÄÖÜ])" if len(name) < 7 else r"(?![A-ZÄÖÜ]{3})"
@@ -295,7 +310,11 @@ def domain_merchant(text: str) -> str | None:
     best, n = max(counts.items(), key=lambda kv: kv[1])
     if n < 2:
         return None
-    return " ".join(LEGAL.get(w, w.upper() if len(w) <= 3 else w.capitalize()) for w in best.split("-") if w)
+    return _domain_name(best)
+
+
+def _domain_name(domain: str) -> str:
+    return " ".join(LEGAL.get(w, w.upper() if len(w) <= 3 else w.capitalize()) for w in domain.split("-") if w)
 
 
 # Mindestens ein Wort aus drei Buchstaben – Reste wie „oo ar“ aus Schatten oder Knicken sind kein Name
@@ -360,8 +379,43 @@ def _slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", name)
 
 
+# Rechnung als Mailtext: mail_pdf setzt „Von/Datum/Betreff“ darüber; aus Outlook weitergeleitet folgt ein zweiter Kopf
+MAIL_FROM = re.compile(r"\s*Von:?\s+(.*?)\s*<?([^<>\s@]+)@([\w-]+(?:\.[\w-]+)+)>?\s*")
+MAIL_HEAD = re.compile(r"\s*(?:Von|Datum|Gesendet|An|Betreff)\b")
+MAIL_ROLE = re.compile(r"(?:^|[\s_-]+)(?:support|kunden(?:service|dienst)|rechnung(?:en)?|tickets|team|billing|no-?reply|newsletter)$|"
+                       r"\.(?:at|de|com|eu|ch)$", re.I)
+FREEMAIL = {"gmail", "googlemail", "gmx", "yahoo", "outlook", "hotmail", "icloud", "live", "aon", "chello", "web", "me"}
+
+
+def _mail_merchant(lines: list[str], people: tuple[str, ...]) -> str | None:
+    """Absender der Mail – hat sie jemand aus der Familie weitergeleitet, zählt nur der Inhalt darunter."""
+    head = [l for l in lines[:14] if MAIL_HEAD.match(l)]
+    body = "\n".join([l for l in lines[:14] if not MAIL_HEAD.match(l)] + lines[14:])
+    label = re.search(r"^[ \t]*Händler[ \t]*:?[ \t]+(\S.{2,59}?)[ \t]*$", body, re.I | re.M)  # Zahlungsdienst nennt den Händler
+    if label and WORD.search(label[1]) and not _is_person(label[1], people) and not re.search(r"^(?:nr|id|nummer)\b|\s{3}", label[1], re.I):
+        return label[1]
+    private = None
+    for sender in filter(None, map(MAIL_FROM.fullmatch, head)):
+        name, user, domain = sender[1].strip(" \"'"), sender[2], sender[3].lower().split(".")[:-1]
+        name = "" if "@" in name else name
+        if _is_person(name or user, people):
+            continue
+        shop = known_merchant([name])
+        for _ in range(2):
+            name = MAIL_ROLE.sub("", name)
+        if domain[-1] in FREEMAIL:
+            private = private or (name if WORD.search(name) else None)
+            continue
+        if len(domain) > 1 and domain[-1] in ("co", "or", "gv", "ac"):
+            domain.pop()
+        return shop or (name if WORD.search(name) else _domain_name(domain[-1]))[:60]
+    return find_merchant(body, people) or private
+
+
 def find_merchant(text: str, people: tuple[str, ...] = ()) -> str | None:
-    all_lines = [l for l in text.splitlines() if l.strip()]
+    all_lines = [l for l in text.splitlines() if l.strip() and not just_a_word(l.strip().upper(), text)]
+    if all_lines and MAIL_FROM.fullmatch(all_lines[0]):
+        return _mail_merchant(all_lines, people)
     head = all_lines[:8]  # Händler steht oben
     found = known_merchant(head[:4])
     if found:

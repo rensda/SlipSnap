@@ -278,7 +278,7 @@ def _inverted_logo(img: Image.Image, tmp: Path, text: str, also_plain: bool = Fa
     Fehlt oben eine bekannte Kette, wird der obere Teil invertiert noch einmal gelesen
     (bei PDFs mit eingebettetem Text auch normal, weil das Logo dort nur ein Bild ist).
     Übernommen wird nur ein bekannter Händlername, sonst nichts."""
-    from .extract import known_merchant
+    from .extract import just_a_word, known_merchant
 
     head = [l for l in text.splitlines() if l.strip()][:4]
     if known_merchant(head):
@@ -293,7 +293,7 @@ def _inverted_logo(img: Image.Image, tmp: Path, text: str, also_plain: bool = Fa
         except (subprocess.SubprocessError, OSError):
             continue
         name = known_merchant([l for l in found.splitlines() if l.strip()])
-        if name:
+        if name and not just_a_word(name, f"{name}\n{text}"):
             return name
     return None
 
