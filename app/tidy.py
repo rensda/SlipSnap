@@ -103,19 +103,20 @@ def _flatten(img: Image.Image, corners: np.ndarray, mask: np.ndarray | None, tex
     grid = np.dstack(np.meshgrid(np.arange(size[0]) + 0.5, np.arange(size[1]) + 0.5)).astype(np.float32)
     at = cv2.perspectiveTransform(grid, np.linalg.inv(small)) / np.float32(img.size)   # Lage im Foto, 0 bis 1
     in_photo = ((at >= 0) & (at <= 1)).all(2)
-    on_paper = np.ones_like(in_photo) if mask is None else cv2.remap(
+    paper_at = np.ones(in_photo.shape, np.float32) if mask is None else cv2.remap(
         mask.astype(np.float32), (at * np.float32(mask.shape[::-1]) - 0.5).astype(np.float32), None, cv2.INTER_LINEAR,
-        borderMode=cv2.BORDER_REPLICATE) > 0.5
+        borderMode=cv2.BORDER_REPLICATE)
     boxes = cv2.perspectiveTransform(texts.reshape(-1, 1, 2), small).reshape(-1, 4, 2)
-    _fill_edges(out, on_paper, in_photo, boxes, rim=RIM if mask is not None else 0)
+    _fill_edges(out, paper_at, in_photo, boxes, rim=RIM if mask is not None else 0)
     return Image.fromarray(out)
 
 
-def _fill_edges(out: np.ndarray, on_paper: np.ndarray, in_photo: np.ndarray, boxes: np.ndarray, rim: int) -> None:
+def _fill_edges(out: np.ndarray, paper_at: np.ndarray, in_photo: np.ndarray, boxes: np.ndarray, rim: int) -> None:
     """Geknicktes oder eingerissenes Papier füllt kein Rechteck. Was am Rand vom Tisch übrig ist (oder außerhalb des
     Fotos liegt), bekommt die Farbe des Papiers daneben."""
-    h, w = on_paper.shape
-    text = np.zeros((h, w), np.uint8)
+    h, w = paper_at.shape
+    on_paper = paper_at > 0.5
+    text = (paper_at > 1.5).astype(np.uint8)         # farbige Teile des Belegs bleiben wie die Schrift unberührt
     for b in boxes:
         line = min(np.hypot(*(b[1] - b[0])), np.hypot(*(b[3] - b[0])))
         cv2.fillConvexPoly(text, np.round(b).astype(np.int32), 1)

@@ -1,10 +1,11 @@
 """Papier im Foto finden, geführt von den erkannten Textstellen.
 
 1. Papierfarbe an den Textboxen messen, die Fläche per GrabCut vom Untergrund trennen.
-2. Bild in Leserichtung drehen. Farbige Kopf- und Fußzeilen und Seitenleisten gehören zum Papier (_Sides.blocks).
-3. Je Seite eine Gerade robust an den Umriss der Fläche legen. Sie muss auf einer Farb-/Helligkeitskante oder am
-   Bildrand liegen. Ist die Fläche ausgelaufen (weißes Papier auf weißem Tisch), gilt stattdessen die innerste
-   durchgehende Kante außerhalb der Schrift, die keine gedruckte Linie ist (_printed).
+2. Bild in Leserichtung drehen, je Seite eine Gerade robust an den Umriss der Fläche legen. Sie muss auf einer
+   Farb-/Helligkeitskante oder am Bildrand liegen. Ist die Fläche ausgelaufen (weißes Papier auf weißem Tisch), gilt
+   stattdessen die innerste durchgehende Kante außerhalb der Schrift, die keine gedruckte Linie ist (_printed).
+3. Laufen die Seitenkanten darüber hinaus weiter, geht auch der Beleg weiter: farbige Kopf- und Fußzeile, schwarzer
+   Balken, Zahlschein (_Sides.extend). Die Farbe spielt dabei keine Rolle.
 4. Bleibt eine Seite unbelegt, ist das Viereck nicht mit Papier gefüllt oder läge eine Zeile außerhalb: None.
 """
 from __future__ import annotations
@@ -14,6 +15,7 @@ import numpy as np
 
 SIZE = 480                          # Rechengröße (längste Seite); alle Pixelmaße unten gelten dafür
 TOP, RIGHT, BOTTOM, LEFT = range(4)
+ENDS = (0, 1), (1, 2), (3, 2), (0, 3)   # Ecken je Seite (oben links, oben rechts, unten rechts, unten links)
 # Eine Seite ist die Gerade p = a + b*s: s läuft entlang der Seite (x oder y), p quer dazu und wächst nach außen.
 OUT = (-1, 1, 1, -1)
 _LINEAR, _NEAREST = cv2.INTER_LINEAR, cv2.INTER_NEAREST
@@ -156,7 +158,7 @@ def _segment(img, raw, t):
         dim = (hue < np.clip(.3 * np.median(hue[rest]), .05, .15)) & (light < -.15) & (light > -1.3) & ~wedge
         if 0 < (dim & rest).sum() < .3 * rest.sum():
             masks.insert(0, m | cv2.morphologyEx(dim.astype(np.uint8), cv2.MORPH_OPEN, np.ones((9, 9), np.uint8)))
-    dist = np.sqrt((light / .05) ** 2 + (dev[..., 1] / .03) ** 2 + (dev[..., 2] / .03) ** 2)
+    dist = _strength(dev)
     return [x for m in masks if (x := _written(m, t[good], seed)) is not None], np.dstack([f, dist]), good
 
 
@@ -170,6 +172,11 @@ def _written(m, t, seed):
     count = np.bincount([cc[_fill(m.shape, [b]) > 0].max(initial=0) for b in t], minlength=n)
     keep = np.flatnonzero((area > 0) & ((area == area.max()) | (area > .1 * area.sum()) & (count >= 3)))
     return np.isin(cc, keep).astype(np.uint8) if len(keep) else None
+
+
+def _strength(q):
+    """Farbunterschied, 1 = gerade noch sichtbar (5 % Helligkeit oder 3 % Farbton)."""
+    return np.sqrt((q[..., 0] / .05) ** 2 + (q[..., 1] / .03) ** 2 + (q[..., 2] / .03) ** 2)
 
 
 class _Sides:
@@ -190,8 +197,6 @@ class _Sides:
         a, weight = _angles(self.t)
         self.line = (np.abs(a) < 8) & (weight > 2 * np.min(_sizes(self.t), 0))
         self.g = g = cv2.warpAffine(f, r, size, flags=_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-        for _ in range(2):                           # zweimal: Seitenleiste neben Papier samt Fußzeile
-            self.mask |= self.blocks(self.mask)
         far = cv2.distanceTransform(1 - self.mask, cv2.DIST_L2, 5)
         off = np.array([max(self.at(far, BOTTOM, x, y) for x, y in b) for b in self.t])
         self.good, self.level = good, np.abs(a) < 8
@@ -201,75 +206,24 @@ class _Sides:
             over = np.maximum(lo - self.t.min(1), self.t.max(1) - hi)[:, 0]          # Überstand zur Seite
             gap = np.maximum(lo - self.t.max(1), self.t.min(1) - hi)[:, 1]           # Abstand nach oben/unten
             self.text |= self.level & (over < .02 * max(h, w)) & (gap < .08 * max(h, w))
-        # Kantenstärke quer zur Seite: Mittel innen gegen Mittel außen (5 px breit, 9 px entlang). `rim` zählt nur
-        # Kanten mit Papierfarbe innen und Fremdem außen, 5 px Toleranz für krumme Ränder.
+        # Kantenstärke quer zur Seite: Mittel innen gegen Mittel außen, `edge` dicht an der Kante (5 px breit, 9 px
+        # entlang), `step` 4 bis 12 px daneben (eine dunkle Rille im Holz ist eine Kante, aber keine Stufe). `any` und
+        # `rim` sind Kanten von 0 bis 1 mit 5 px Toleranz für krumme Ränder, `rim` nur mit Papierfarbe innen und
+        # Fremdem außen.
         self.dist = g[..., 3]
-        self.edge, self.any, self.rim = [], [], [None] * 4
+        self.edge, self.step, self.any, self.rim = [], [], [], [None] * 4
+        flat = cv2.blur(g, (9, 9))
         for ax in (0, 1):
             m = cv2.blur(g, (9, 5) if ax == 0 else (5, 9))
             q = np.roll(m, -4, ax) - np.roll(m, 4, ax)
-            z = np.sqrt((q[..., 0] / .05) ** 2 + (q[..., 1] / .03) ** 2 + (q[..., 2] / .03) ** 2)
+            z = _strength(q)
             e, wide = np.clip(z - .5, 0, 1), np.ones((5, 1) if ax == 0 else (1, 5), np.uint8)
-            self.edge.append(np.minimum(z, 8))
+            self.edge.append(np.minimum(z, 40))
+            self.step.append(_strength(np.roll(flat, -8, ax) - np.roll(flat, 8, ax)))
             self.any.append(cv2.dilate(e, wide))
             for i in (ax, ax + 2):
                 paper = (OUT[i] * q[..., 3] > -.5) & (np.roll(m[..., 3], OUT[i] * 4, ax) < 4)
                 self.rim[i] = cv2.dilate(e * paper, wide)
-
-    def blocks(self, mask):
-        """Einfarbige Balken, genau so breit wie das Papier und direkt daran (Kopf- und Fußzeile, Seitenleiste), gehören
-        zum Beleg. Ein einfarbiger Tisch reicht dagegen um das Papier herum oder bis zum Bildrand."""
-        big, found = max(mask.shape), np.zeros_like(mask)
-        for i in range(4):
-            def turn(a, i=i):                        # Seite nach oben: Zeile 0 liegt am weitesten außen
-                a = a if i % 2 == 0 else a.swapaxes(0, 1)
-                return a if OUT[i] < 0 else a[::-1]
-            m, v, c = turn(mask), turn(self.valid), turn(self.g)[..., :3]
-            s = np.flatnonzero(m.any(0))
-            top = m.argmax(0)
-            s = s[(s > np.quantile(s, .15)) & (s < np.quantile(s, .85))]
-            p = top[s] - np.arange(8, 14, 2)[:, None]
-            s = np.broadcast_to(s, p.shape)
-            ok = p >= 0
-            ok[ok] = v[p[ok], s[ok]] > 0
-            if ok.mean() < .9:
-                continue
-            tone = np.median(c[p[ok], s[ok]], 0)
-            same = (np.abs(c - tone) < [.2, .08, .08]).all(2) & (v > 0) & (m == 0)
-            if same[p[ok], s[ok]].mean() < .6:
-                continue
-            _, cc = cv2.connectedComponents(cv2.morphologyEx(same.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8)))
-            b = cc == np.bincount(cc[p[ok], s[ok]]).argmax()
-            y1 = int(np.median(top[s[0]]))
-            near = m[y1 + 6:y1 + 6 + max(8, big // 20)]
-            near, rows = near[near.any(1)], np.flatnonzero(b.any(1))
-            if not len(near):
-                continue
-            def ends(a):
-                return a.argmax(1), a.shape[1] - 1 - a[:, ::-1].argmax(1)
-            (x0, x1), (left, right) = map(np.median, ends(near)), ends(b[rows])
-            slack = 2 + min(.025 * big, .05 * (x1 - x0))
-            rows = rows[(np.abs(left - x0) < slack) & (np.abs(right - x1) < slack)]
-            if not len(rows) or len(rows) < .7 * (y1 - rows[0]) or b.sum() > 1.15 * (x1 - x0) * (y1 - rows[0]):
-                continue
-            # Balken samt Logo, Siegel oder QR-Code darin
-            b = np.zeros_like(m)
-            b[rows[0]:y1 + 1, int(min(x0, np.median(left))):int(max(x1, np.median(right))) + 1] = 1
-            b &= (v > 0).astype(np.uint8)
-            x, y = self.t.mean(1).T.astype(int)
-            text = self.line & (self.lay(b, i)[np.clip(y, 0, mask.shape[0] - 1), np.clip(x, 0, mask.shape[1] - 1)] > 0)
-            deep = y1 - rows[0]
-            inside = deep > 8 and v[rows[0] + 3:y1 - 3, [max(0, int(x0) - 6), min(v.shape[1] - 1, int(x1) + 6)]].mean() > .5
-            if (text.any() or inside) and deep < (.7 if text.any() else .35) * np.ptp(np.flatnonzero(m.any(1))):
-                found |= self.lay(b, i)
-        k = np.ones((9, 9), np.uint8)
-        return found if not found.any() else cv2.morphologyEx(mask | found, cv2.MORPH_CLOSE, k)
-
-    @staticmethod
-    def lay(b, i):
-        """Von „Seite oben“ zurück in die Leserichtung."""
-        b = b if OUT[i] < 0 else b[::-1]
-        return b if i % 2 == 0 else b.swapaxes(0, 1)
 
     def at(self, a, i, s, p):
         """Bildwerte an Seitenkoordinaten; außerhalb 0."""
@@ -287,8 +241,7 @@ class _Sides:
         return np.array(q)
 
     def span(self, L, i):
-        a, b = ((0, 1), (1, 2), (3, 2), (0, 3))[i]
-        return self.corners(L)[[a, b], i % 2]
+        return self.corners(L)[list(ENDS[i]), i % 2]
 
     def support(self, L, i):
         """Anteil der sichtbaren Seite, der auf einer Kante liegt; None, wenn sie (fast) ganz außerhalb des Fotos liegt."""
@@ -297,10 +250,55 @@ class _Sides:
         v = self.at(self.valid, i, s, p) > 0
         return float(self.at(self.any[i % 2], i, s, p)[v].mean()) if v.mean() > .25 else None
 
-    def cover(self, L):
+    def area(self, L):
+        return cv2.fillPoly(np.zeros_like(self.mask), [np.round(self.corners(L)).astype(np.int32)], 1) & self.valid
+
+    def cover(self, L, mask):
         """Papieranteil im sichtbaren Viereck."""
-        z = cv2.fillPoly(np.zeros_like(self.mask), [np.round(self.corners(L)).astype(np.int32)], 1) & self.valid
-        return float(self.mask[z > 0].mean()) if z.any() else 0.
+        z = self.area(L)
+        return float(mask[z > 0].mean()) if z.any() else 0.
+
+    def firm(self, i, s, p):
+        """Wo liegt bei (s, p) eine klare Kante entlang Seite i, deutlich stärker als die Maserung weiter außen?"""
+        ok = True
+        for a, factor in ((self.edge[i % 2], 2), (self.step[i % 2], 1.5)):
+            here = np.max([self.at(a, i, s, p + d) for d in range(-3, 4)], 0)
+            grain = np.median([self.at(a, i, s, p + d) for d in range(14, 32, 2)], 0)
+            ok = ok & (here > np.maximum(1.5, factor * grain))
+        return ok
+
+    def clear(self, L, i):
+        """Liegt die ganze Seite auf einer klaren Kante?"""
+        s = np.linspace(*self.span(L, i), 80)[4:-4]
+        p = L[i][0] + L[i][1] * s
+        v = self.at(self.valid, i, s, p) > 0
+        return v.mean() > .6 and self.firm(i, s, p)[v].mean() > .85
+
+    def extend(self, L, i):
+        """Farbige Kopf- oder Fußzeile, Zahlschein, Seitenleiste: Laufen beide Nachbarseiten über Seite i hinaus als
+        klare Kanten weiter, reicht der Beleg bis zu der Kante quer dazu, an der sie enden. Sonst None."""
+        corners, k = self.corners(L), np.arange(1, max(self.mask.shape))      # k = Abstand von Seite i nach außen
+        on, ends = (k >= 6) & (k < (.7 if i % 2 == 0 else .35) * np.ptp(corners[:, 1 - i % 2])), []
+        for j, c in zip((LEFT, RIGHT) if i % 2 == 0 else (TOP, BOTTOM), ENDS[i]):
+            s = corners[c][1 - i % 2] + OUT[i] * k
+            p = L[j][0] + L[j][1] * s
+            v = self.at(self.valid, j, s, p) > 0
+            n = np.cumsum(v)
+            on &= (n > .6 * k) & (np.cumsum(self.firm(j, s, p) & v) > .85 * n)
+            ends.append(p * OUT[j])
+        t, turn = np.linspace(.04, .96, 60), np.linspace(-.06, .06, 13)[:, None]
+        for n in np.flatnonzero(on)[::-1]:
+            s = ends[0][n] * (1 - t) + ends[1][n] * t
+            old = L[i][0] + L[i][1] * s
+            p = old + k[n] + turn * (s - s.mean())
+            if self.firm(i, s, p).mean(1).max() > .8:
+                # Die Kante spricht schon daneben an, und außen am Papier liegt oft noch ein Schatten: stärkste Stelle
+                near = np.arange(-14, 4)
+                e = np.array([self.at(self.edge[i % 2], i, s, p + d).mean(1) for d in near])
+                d, b = np.unravel_index(e.argmax(), e.shape)
+                a, b = p[b].mean() + near[d] + 1, L[i][1] + turn[b, 0]
+                return (float(a - b * s.mean()), float(b)) if a > old.mean() + 4 else None
+        return None
 
 
 def _fit(s, p, tol):
@@ -397,7 +395,7 @@ def _from_edges(S, t):
         # Der Filter spricht schon vor der Kante an: auf den Gipfel der Kantenstärke nachziehen
         a = a[hit[0], 0, 0] + np.arange(-2, 11)
         b = b[e[hit[0]].argmax()] + np.linspace(-.04, .04, 17)
-        e = S.at(S.edge[i % 2], i, s, a[:, None, None] + b[None, :, None] * d).mean(2)
+        e = np.minimum(S.at(S.edge[i % 2], i, s, a[:, None, None] + b[None, :, None] * d), 8).mean(2)
         j, k = np.unravel_index(e.argmax(), e.shape)
         L[i] = float(a[j] + 1 - b[k] * s.mean()), float(b[k])
     return L
@@ -433,8 +431,8 @@ def _choose(S):
 
 
 def _quad(S):
-    """Je Seite die Gerade der Maske, solange eine Kante sie belegt, sonst die innerste Kante; dazu die Zeilen, die
-    außerhalb liegen. (None, None), wenn eine Seite unbelegt bleibt."""
+    """Je Seite die Gerade der Maske, solange eine Kante sie belegt, sonst die innerste Kante: (Ecken, None), oder None
+    und die Zeilen, die außerhalb lägen (auch None, wenn schon eine Seite unbelegt bleibt)."""
     text = S.t[S.text]
 
     def grow(L):                                     # die Schrift muss hinein
@@ -444,41 +442,61 @@ def _quad(S):
             out.append((a + max(0., float((p - a - b * s).max()) + 1), b))
         return out
 
-    def leaky(i):
+    def leaky(E, i):
         """Weiter innen liegt eine Kante und dazwischen ist nicht durchgehend Papier: Maske ist hier ausgelaufen."""
         s = np.linspace(*S.span([e or m for e, m in zip(E, M)], i), 50)[3:-3]
         p0, p1 = E[i][0] + E[i][1] * s, M[i][0] + M[i][1] * s
         band = [S.at(S.mask, i, s, p0 + (p1 - p0) * f).mean() for f in np.linspace(.1, .9, 9)]
         return (p1 - p0).mean() > .03 * max(S.mask.shape) and np.mean(band) < .8
 
-    M, E, tries = _from_mask(S), _from_edges(S, text), []
+    M, tries = _from_mask(S), []
+    edges = [_from_edges(S, text)]
+    if (S.good & S.line).any():                      # ohne die Schrift auf farbigem Grund: Dort endet das weiße Papier
+        edges.insert(0, _from_edges(S, S.t[S.good & S.line]))
     if M:
-        M = grow(M)
         sup = [S.support(M, i) for i in range(4)]
-        weak = [E[i] and (x is None or x < .7 or x < .95 and leaky(i)) for i, x in enumerate(sup)]
-        tries = [[E[i] if weak[i] else M[i] for i in range(4)], [e or m for e, m in zip(E, M)]]
-    elif all(E):
-        tries = [E]
+        for E in edges:
+            weak = [E[i] and (x is None or x < .7 or x < .95 and leaky(E, i)) for i, x in enumerate(sup)]
+            tries.append([E[i] if weak[i] else M[i] for i in range(4)])
+        tries += [[e or m for e, m in zip(E, M)] for E in edges]
+    else:
+        tries = [E for E in edges if all(E)]
     size = np.prod(_sizes(S.t), 0)
     large = size > .3 * np.median(size[S.line]) if S.line.any() else np.ones(len(size), bool)
     # Einzelne Wörter (kurze Boxen) zählen nur über oder unter der übrigen Schrift, sonst sind es oft Fehlboxen
     beside = (S.t[..., 0].max(1) < text[..., 0].min()) | (S.t[..., 0].min(1) > text[..., 0].max())
     must = S.good & S.line | large & (S.line | S.level & ~beside)
-    for L in map(grow, tries):
+    missed = None
+    for L in tries:
+        L, parts = list(L), np.zeros_like(S.mask)
+        for i in (TOP, BOTTOM, LEFT, RIGHT):
+            # Leisten an der Seite sind selten, eine Maserung längs der Zeilen nicht: nur, wenn dort Schrift steht
+            s, p = text[..., i % 2], text[..., 1 - i % 2] * OUT[i]
+            if i % 2 and (p <= L[i][0] + L[i][1] * s).all():
+                continue
+            if new := S.extend(L, i):
+                old, L[i] = S.area(L), new
+                parts |= S.area(L) & (1 - old)
+        L = grow(L)
         bad = sum(x is not None and x < .6 for x in (S.support(L, i) for i in range(4)))
-        if S.cover(L) < (.93 if bad else .82) or bad > 1:    # eine Seite darf verdeckt sein (Stift, Finger)
+        # Eine Seite darf verdeckt sein (Stift, Finger). Liegen alle vier klar auf einer Kante, darf innen viel Farbe sein.
+        least = .93 if bad else .5 if all(S.clear(L, i) for i in range(4)) else .82
+        if bad > 1 or S.cover(L, S.mask | parts) < least:
             continue
         q = S.corners(_level(S, L))
         out = must & [cv2.pointPolygonTest(np.float32(q), tuple(map(float, b.mean(0))), False) < 0 for b in S.t]
-        return q, out if out.any() else None
-    return None, None
+        if not out.any():
+            S.parts = parts
+            return q, None
+        missed = out if missed is None else missed
+    return None, missed
 
 
 def _own(S, q):
     """Flächen im Viereck in fremder Farbe, die sich außerhalb nicht fortsetzen: Logo oder Stempel am Rand, kein Tisch."""
     page = cv2.fillPoly(np.zeros_like(S.mask), [np.round(q).astype(np.int32)], 1)
     out, own = (page == 0) & (S.valid > 0), np.zeros_like(S.mask)
-    n, cc, st, _ = cv2.connectedComponentsWithStats(page & S.valid & (1 - S.mask), connectivity=4)
+    n, cc, st, _ = cv2.connectedComponentsWithStats(page & S.valid & (1 - (S.mask | S.parts)), connectivity=4)
     for j in range(1, n):
         if min(st[j, 2:]) < 6:                       # schmale Splitter sind immer Tisch oder Schatten
             continue
@@ -495,7 +513,8 @@ def find_page(rgb: np.ndarray, texts: np.ndarray) -> tuple[np.ndarray, np.ndarra
     """(Ecken, Papiermaske) oder None, wenn das Papier nicht sicher erkennbar ist.
 
     Ecken: oben links, oben rechts, unten rechts, unten links in Leserichtung. Läuft das Papier schräg aus dem Foto,
-    liegen Ecken außerhalb des Bildes: Nur so bleibt die Schrift gerade. Die Maske (0/1) ist auf SIZE verkleinert."""
+    liegen Ecken außerhalb des Bildes: Nur so bleibt die Schrift gerade. Die Maske ist auf SIZE verkleinert: 0 Tisch,
+    1 Papier, 2 farbiger Teil des Belegs."""
     cv2.setRNGSeed(1)
     H, W = rgb.shape[:2]
     z = min(1., SIZE / max(H, W))
@@ -509,13 +528,8 @@ def find_page(rgb: np.ndarray, texts: np.ndarray) -> tuple[np.ndarray, np.ndarra
         S = _Sides(f, mask, t, good)
         q = _choose(S)
         if q is not None:
-            page = cv2.fillPoly(np.zeros_like(S.mask), [np.round(q).astype(np.int32)], 1) & S.valid
-            if (wider := S.blocks(page)).any():
-                S.mask = wider
-                more = _choose(S)
-                q = q if more is None else more
             back = cv2.invertAffineTransform(S.R)
-            mask = mask | cv2.warpAffine(S.mask | _own(S, q), back, size, flags=_NEAREST)
+            mask = np.maximum(mask, 2 * cv2.warpAffine(S.parts | _own(S, q), back, size, flags=_NEAREST))
             return (cv2.transform(q[None], back)[0] + .5) / z - .5, mask
     return None
 

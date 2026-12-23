@@ -186,6 +186,24 @@ def invoice(*parts: str) -> tuple[Image.Image, list, list]:
     write(d, light, (250, 250, 250))
     if "seal" in parts:  # Siegel ohne Text im Fußbalken
         d.ellipse([780, 1160, 860, 1240], fill=(240, 200, 40))
+    if "logo" in parts:  # Kopfbalken, in dem nur ein Bild steht
+        d.rectangle([0, 0, 900, 120], fill=(0, 110, 60))
+        d.ellipse([30, 15, 120, 105], fill=(250, 210, 0))
+        keep.append((0, 0, 900, 120))
+    if "fade" in parts:  # Farbverlauf
+        for x in range(900):
+            d.line([x, 0, x, 150], fill=(5 + x // 10, 50 + x // 7, 140 + x // 10))
+        light = [(70, 40, 480, 66), (70, 90, 330, 106)]
+        write(d, light, (250, 250, 250))
+        keep.append((0, 0, 900, 150))
+    if "slip" in parts:  # Zahlschein mit weißen Feldern
+        d.rectangle([0, 860, 900, 1272], fill=(252, 236, 170))
+        body = [b for b in body if b[3] < 850]
+        for y in range(900, 1240, 50):
+            d.rectangle([40, y, 600, y + 30], fill=(255, 253, 250))
+            light.append((50, y + 8, 60 + (y * 7) % 300 + 200, y + 22))
+        write(d, light)
+        keep.append((0, 860, 900, 1272))
     if "frame" in parts:
         d.rectangle([40, 210, 860, 1030], outline=(30, 30, 30), width=3)
         d.rectangle([70, 1080, 230, 1240], fill=(20, 20, 20))  # QR-Code außerhalb des Rahmens
@@ -194,18 +212,46 @@ def invoice(*parts: str) -> tuple[Image.Image, list, list]:
 
 
 @pytest.mark.parametrize("stored", [False, True])
-@pytest.mark.parametrize("parts", [["head"], ["head", "foot"], ["foot", "seal"], ["side"], ["frame"]], ids="-".join)
+@pytest.mark.parametrize("parts", [["head"], ["head", "foot"], ["foot", "seal"], ["logo"], ["fade"], ["slip"], ["side"],
+                                   ["frame"]], ids="-".join)
 def test_coloured_parts_and_frames_belong_to_the_receipt(parts, stored):
     """Kopfzeile, Fußzeile, Seitenleiste und alles außerhalb eines gedruckten Rahmens bleiben erhalten."""
     sheet, lines, keep = invoice(*parts)
     img, texts, _ = photo(plain_table((1400, 1800), (120, 95, 70)), sheet, angle=4, lines=lines)
     out = tidy.tidy(img, detect=lambda im: texts, stored=stored)
     assert abs(out.width / 900 - 1) < 0.03 and abs(out.height / 1272 - 1) < 0.03
-    same = np.asarray(out.resize(sheet.size)).astype(int) - np.asarray(sheet)
+    # weichgezeichnet vergleichen: Ein, zwei Punkte Versatz an den feinen Strichen sind kein Verlust
+    got, want = (cv2.GaussianBlur(np.asarray(i, np.float32), (0, 0), 4) for i in (out.resize(sheet.size), sheet))
     for x0, y0, x1, y1 in keep:
-        assert (np.abs(same[y0 + 12:y1 - 12, x0 + 12:x1 - 12]).max(2) < 60).mean() > 0.9
+        assert (np.abs(got - want)[y0 + 12:y1 - 12, x0 + 12:x1 - 12].max(2) < 50).mean() > 0.95
     full = sheet.resize((1350, 1908))  # dasselbe Blatt formatfüllend
     assert tidy.tidy(full, detect=lambda im: boxes_on(im, lines, sheet.size), stored=stored) is full
+
+
+@pytest.mark.parametrize("table", [(120, 95, 70), (30, 30, 32), (200, 201, 203)])
+@pytest.mark.parametrize("parts", [["head", "foot"], ["logo"]], ids="-".join)
+def test_coloured_header_on_any_table(table, parts):
+    """Auch auf hellgrauem Tisch, der dem Papier ähnlicher ist als der Kopfbalken."""
+    sheet, lines, _ = invoice(*parts)
+    img, texts, _ = photo(plain_table((1400, 1800), table), sheet, angle=-5, tilt=0.05, lines=lines)
+    out = tidy.tidy(img, detect=lambda im: texts)
+    assert abs(out.width / 920 - 1) < 0.04 and abs(out.height / 1272 - 1) < 0.03
+
+
+def test_black_bar_across_the_receipt():
+    """Unter dem schwarzen Balken steht nur noch eine Zeile: Der Bon geht dort trotzdem weiter."""
+    sheet = paper()
+    d = ImageDraw.Draw(sheet)
+    d.rectangle([0, 600, *PAPER], fill=(245, 245, 240))
+    d.rectangle([0, 620, 500, 690], fill=(20, 20, 20))
+    lines = [line for line in LINES if line[3] < 600] + [(120, 645, 380, 665), (60, 820, 430, 832)]
+    write(d, lines[-2:-1], (250, 250, 250))
+    write(d, lines[-1:])
+    for angle in (0, 4, -10):
+        img, texts, _ = photo(wooden_table(), sheet, angle=angle, tilt=0.05, lines=lines)
+        out = tidy.tidy(img, detect=lambda im: texts)
+        assert abs(out.width / 512 - 1) < 0.04 and abs(out.height / 900 - 1) < 0.03
+        assert table_share(out) < 0.01
 
 
 def test_code_at_the_margin_of_a_long_receipt_stays():
