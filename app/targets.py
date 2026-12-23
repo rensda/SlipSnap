@@ -127,12 +127,14 @@ class Target:
 
     def prune(self, keep: int, hold=()) -> int:
         raw = self._list_raw()
-        for f in raw:  # halbe Übertragungen abgebrochener Läufe
-            if f["name"].startswith(PREFIX) and f["name"].endswith(SUFFIX + ".part"):
-                self.delete(f["id"])
-        names = outdated((f["name"] for f in raw if _is_backup(f["name"])), keep, hold)
+        # halbe Übertragungen abgebrochener Läufe
+        parts = [f for f in raw if f["name"].startswith(PREFIX) and f["name"].endswith(SUFFIX + ".part")]
+        names = set(outdated((f["name"] for f in raw if _is_backup(f["name"])), keep, hold))
         old = [f for f in raw if f["name"] in names]
-        for f in old:
+        end = time.monotonic() + LIST_TIME
+        for f in parts + old:
+            if time.monotonic() > end:
+                break  # den Rest löscht der nächste Lauf
             self.delete(f["id"])
         return len(old)
 
@@ -324,7 +326,7 @@ class SftpTarget(Target):
                                      if a.filename.startswith(PREFIX)], LIST_TIME)
 
     def _put_bytes(self, name: str, data: bytes) -> None:
-        self._with(lambda s: s.putfo(io.BytesIO(data), posixpath.join(self._dir(), name), confirm=True))
+        self._with(lambda s: s.putfo(io.BytesIO(data), posixpath.join(self._dir(), name), confirm=True), LIST_TIME)
 
     def upload(self, path: Path) -> None:
         def go(s):
@@ -358,7 +360,7 @@ class SftpTarget(Target):
                 s.remove(posixpath.join(self._dir(), name))
             except FileNotFoundError:
                 pass
-        self._with(go)
+        self._with(go, LIST_TIME)
 
 
 # ---------------------------------------------------------------- SMB

@@ -14,7 +14,7 @@ from . import (routes_admin, routes_ai, routes_audit, routes_auth, routes_backup
 from .backup import cleanup as cleanup_backups
 from .config import Settings, load_settings
 from .context import AppContext
-from .limits import BODY
+from .limits import BODY, OWN_BODY
 
 STATIC = Path(__file__).parent / "static"
 UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
@@ -77,7 +77,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         return FileResponse(STATIC / "sw.js", media_type="text/javascript",
                             headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
 
-    @app.post("/share", include_in_schema=False)
+    @app.post("/share", include_in_schema=False, max_body_size=OWN_BODY)  # liest den Inhalt nicht
     def share_fallback():
         # Normalerweise fängt der Service Worker das ab; ohne ihn einfach zum Erfassen
         return RedirectResponse("/#/erfassen", status_code=303)

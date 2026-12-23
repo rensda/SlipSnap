@@ -1699,9 +1699,8 @@ function typeOptions(types, current) {
 // Über das Teilen-Menü (Android) empfangene Dateien vom Service Worker abholen. Auch eine fremde Webseite
 // kann an /share senden, ohne dass sich das unterscheiden lässt: erst nach „Übernehmen“ werden es Seiten.
 async function loadShared() {
-  if (!window.caches) return;
   try {
-    if (await caches.has("slipsnap-share")) {
+    if (window.caches && await caches.has("slipsnap-share")) {
       const cache = await caches.open("slipsnap-share");
       const files = [];
       for (const req of await cache.keys()) {

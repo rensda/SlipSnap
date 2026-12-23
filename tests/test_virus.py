@@ -3,6 +3,7 @@ import io
 import socket
 import struct
 import threading
+import zlib
 
 import pytest
 from PIL import Image
@@ -356,7 +357,7 @@ PLAIN = {1: "<</Type/Catalog/Pages 2 0 R>>", 2: "<</Type/Pages/Kids[3 0 R]/Count
 PAGE_JS = f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/AA<</O {JS}>>>>"
 
 
-def raw_pdf(*objects, table=None, trailer="/Root 1 0 R", tail=b"", free=0):
+def raw_pdf(*objects, table=None, trailer="/Root 1 0 R"):
     """PDF aus (Nummer, Text oder Bytes) in Dateireihenfolge; table ändert Adressen im Verzeichnis (None = frei)."""
     out, offsets = b"%PDF-1.7\n", {}
     for number, text in objects:
@@ -366,21 +367,23 @@ def raw_pdf(*objects, table=None, trailer="/Root 1 0 R", tail=b"", free=0):
     size = max(n for n, _ in objects) + 1
     start = len(out)
     out += b"xref\n0 %d\n0000000000 65535 f \n" % size
-    out += b"".join(b"%010d 00000 n \n" % offsets[n] if n in offsets else b"0000000000 %05d f \n" % free for n in range(1, size))
-    return out + tail + b"trailer\n<</Size %d%s>>\nstartxref\n%d\n%%%%EOF\n" % (size, trailer.encode(), start)
+    out += b"".join(b"%010d 00000 n \n" % offsets[n] if n in offsets else b"0000000000 00000 f \n" for n in range(1, size))
+    return out + b"trailer\n<</Size %d%s>>\nstartxref\n%d\n%%%%EOF\n" % (size, trailer.encode(), start)
 
 
-def packed(*objects, first=True):
-    """Objektstrom mit (Nummer, Text)."""
-    import zlib
-
+def packed(*objects, entries="/Filter/FlateDecode", first="/First", shift=0):
+    """Objektstrom mit (Nummer, Text); shift verschiebt die Adresse des letzten Objekts."""
     head, body = "", ""
-    for number, text in objects:
-        head += f"{number} {len(body)} "
+    for i, (number, text) in enumerate(objects):
+        head += f"{number} {len(body) + (shift if i == len(objects) - 1 else 0)} "
         body += text + " "
     data = zlib.compress((head + body).encode())
-    return b"<</Type/ObjStm/N %d/First %d/Filter/FlateDecode/Length %d>>stream\n" % (
-        len(objects), len(head), len(data)) + data + b"\nendstream"
+    return b"<</Type/ObjStm/N %d%s %d%s/Length %d>>stream\n" % (
+        len(objects), first.encode(), len(head), entries.encode(), len(data)) + data + b"\nendstream"
+
+
+def stream(data):
+    return b"<</Length %d>>stream\n" % len(data) + data + b"\nendstream"
 
 
 def changed(**more):
@@ -403,6 +406,18 @@ HIDDEN = {
     "Aktion verteilt": raw_pdf(*changed(o3="<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Annots[]/Annots[<</Subtype/Link/A "
                                             "<</S 4 0 R/F(alert)>>>>]>>"), (4, "/Launch")),
     "nicht lesbar": raw_pdf(*changed(), (4, f"<</T ( obj 5 )/AA<</O {JS}>>>>")),
+    "Liste statt Schlüssel": raw_pdf(*changed(o1=f"<</Type/Catalog/Pages 2 0 R[/OpenAction {JS}]>>")),
+    "unbekanntes Wort": raw_pdf(*changed(o3=f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Annots[<</Subtype/Link/A {JS}>> foo]>>")),
+    "Kommentar über zwei Objekte": raw_pdf(*changed(), (4, f"<</T 1 % obj <<>> endobj 6 0 obj ( \n/AA<</O {JS}>> %)\n>>")),
+    "Hexfolge mit Klammer": raw_pdf(*changed(), (4, f"<</T <41 obj [1] ( > /AA<</O {JS}>>/U(x)>>")),
+    "stream im Verzeichnis": raw_pdf(*changed(), (4, f"<</T 5 stream /AA<</O {JS}>> endstream endobj>>")),
+    "in einem Datenstrom": raw_pdf(*changed(), (4, stream(b"5 0obj " + PAGE_JS.encode() + b" endobj"))),
+    "gepackt, /First mit Null-Byte": raw_pdf(*changed(), (4, packed((3, PAGE_JS), first="/First\0"))),
+    "gepackt, Adresse in einem Text": raw_pdf(*changed(), (4, packed((5, "<<>>"), (3, f"(  {PAGE_JS})"), shift=3))),
+    "gepackt, doppelter Filter": raw_pdf(*changed(), (4, packed((3, PAGE_JS), entries="/Filter[]/Filter/FlateDecode"))),
+    "gepackt, unbekanntes Wort": raw_pdf(*changed(), (4, packed((3, PAGE_JS), entries="/X[foo]/Filter/FlateDecode"))),
+    "gepackt, Filter als Verweis": raw_pdf(*changed(), (6, "[]"), (4, packed((3, PAGE_JS), entries="/Filter 6 0 R")), (6, "/FlateDecode"),
+                                           table=lambda o: {6: o[2]}),
 }
 
 
@@ -410,17 +425,36 @@ HIDDEN = {
 def test_content_only_other_viewers_see_is_removed(pdf):
     """pypdf und die PDF-Betrachter lösen ein mehrdeutiges Objektverzeichnis verschieden auf."""
     clean, found = pdfsafe.sanitize(pdf)
-    assert {"JavaScript", "Aktive Aktion", "Programmstart"} & set(found)
+    assert {"JavaScript", "Programmstart", "Doppelte Einträge"} & set(found)
     assert pdfsafe.inspect(clean) == set() and b"alert" not in clean
     assert len(PdfReader(io.BytesIO(clean)).pages) == 1
 
 
+def test_null_byte_in_a_name_is_refused():
+    """In PDF ein Leerzeichen; pypdf hält es für einen Teil des Namens und schriebe den Eintrag wieder hinein."""
+    pdf = raw_pdf(*changed(o1="<</Type/Catalog/Pages 2 0 R/OpenAction\0" + JS.replace("(", "\0(", 1) + ">>"))
+    assert "JavaScript" in pdfsafe.inspect(pdf)
+    with pytest.raises(pdfsafe.Unreadable):
+        pdfsafe.sanitize(pdf)
+
+
 def test_damaged_but_harmless_pdf_stays():
-    page = PLAIN[3]
-    image = b"<</Length 60>>stream\n" + b"\0/JS \0/AA<\0/Launch\0".ljust(60) + b"\nendstream"  # Bilddaten, zufällig wie Namen
-    for pdf in (raw_pdf(*changed(), (3, page), table=lambda o: {3: o[2] + 3}),
-                raw_pdf(*changed(), (4, image)),
-                raw_pdf(*changed(), (4, packed((5, "<</BM/Screen>>"))), (6, "<</Title(/JS)/First 5 0 R>>"), table=lambda o: {4: None})):
+    pdf = raw_pdf(*changed(), (3, PLAIN[3]), table=lambda o: {3: o[2] + 3})
+    clean, found = pdfsafe.sanitize(pdf)
+    assert clean is pdf and found == []
+
+
+LINK = "<</Subtype/Link/A<</S/URI/URI(https://example.com/JavaScript/\\(x\\)/AA/JS (/Launch ))>>/Contents(% /JS )/Border<2f4a53>>>"
+
+
+@pytest.mark.parametrize("objects", [
+    [(4, LINK)], [(4, packed((5, LINK), (6, "<</BM/Screen>>")))], [(4, "<</Title(Livestream /JS)/First 5 0 R>>"), (5, "<<>>")],
+    [(4, "% /JS\n<<>>")],
+    [(4, stream(b"\0/JS \0/AA<\0/Launch\0( >".ljust(60))), (5, LINK)],
+], ids=["Webadresse", "Webadresse gepackt", "Lesezeichen", "Kommentar", "Bilddaten"])
+def test_names_in_texts_and_images_are_no_active_content(objects):
+    pdf = raw_pdf(*changed(), *objects)
+    for pdf in (pdf, pdf.rstrip()):  # auch ohne Zeilenumbruch am Dateiende
         clean, found = pdfsafe.sanitize(pdf)
         assert clean is pdf and found == []
 

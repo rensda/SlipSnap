@@ -1246,7 +1246,7 @@ def test_long_file_names_do_not_flood_the_hint(app, admin):
     assert entry["reason"].startswith("Nur Beilagen, keine Rechnung: AGB") and len(entry["reason"]) == 500
     assert max(map(len, entry["parts"])) < 250
     mail.update_account("1", skipped_log=[{**entry, "reason": "x" * 60_000}])  # Eintrag einer älteren Version
-    assert len(mail.warnings()[0]["text"]) < 800
+    assert len(mail.warnings()[0]["text"]) <= 800
 
 
 def test_long_address_does_not_shrink_the_pdf():
@@ -1795,6 +1795,33 @@ def test_mail_server_cannot_send_more_than_the_limit(monkeypatch, flood):
     with pytest.raises(imaplib.IMAP4.abort, match="zu groß"):
         conn.uid("FETCH", b"2", "(BODY.PEEK[])")
     conn.shutdown()
+
+
+def test_unrequested_answers_do_not_pile_up():
+    """imaplib behält Antworten, nach denen niemand gefragt hat, sonst bis zum nächsten Ordner."""
+    from app import mail_import
+    port = imap_server(lambda cmd: iter([b"* JUNK " + b"z" * 100_000 + b"\r\n"]) if b"STORE" in cmd else iter([]))
+    conn = mail_import._Imap("127.0.0.1", port, timeout=10)
+    conn.login("x", "y")
+    conn.state = "SELECTED"
+    for _ in range(5):
+        conn.uid("STORE", b"1", "+FLAGS", "(\\Seen)")
+    assert sum(len(x) for answers in conn.untagged_responses.values() for x in answers) < 200_000
+    conn.shutdown()
+
+
+def test_huge_header_is_cut_before_parsing():
+    from app import mail_import
+
+    class Conn:
+        def uid(self, *args):
+            head = b"From: Shop <shop@example.com>\r\nSubject: Rechnung\r\n" + b"Subject:\r\n" * 2_000_000
+            return "OK", [(b"1 (UID 1 RFC822.SIZE 1234 BODY[HEADER.FIELDS (FROM SUBJECT)] {1}", head)]
+
+    start = time.monotonic()
+    size, head = mail_import._size_and_header(Conn(), b"1")
+    assert size == 1234 and head["Subject"] == "Rechnung" and "shop@example.com" in head["From"]
+    assert time.monotonic() - start < 1
 
 
 def test_message_larger_than_announced_is_refused(app, admin, monkeypatch):

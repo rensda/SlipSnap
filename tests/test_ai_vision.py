@@ -532,9 +532,46 @@ def test_reply_is_limited_in_size_and_time(monkeypatch):
 
     with pytest.raises(ai_vision.AiError, match="Unerwartete Antwort"):
         _ask_with(httpx.Response(200, content=endless()))
-    monkeypatch.setattr(ai_vision, "MAX_REPLY_TIME", -1)
+
+    def slow():
+        for _ in range(100):
+            time.sleep(0.05)
+            yield b" "
+
+    monkeypatch.setattr(ai_vision, "MAX_REPLY_TIME", 0.3)
     with pytest.raises(ai_vision.AiError, match="Zeitüberschreitung"):
-        _ask_with(httpx.Response(200, content=iter([b" ", b"{}"])))
+        _ask_with(httpx.Response(200, content=slow()))
+
+
+def test_dripping_response_headers_end_and_the_next_provider_is_asked(monkeypatch):
+    import socket
+    srv = socket.create_server(("127.0.0.1", 0))
+
+    def drip():
+        with srv, srv.accept()[0] as conn:
+            try:
+                conn.sendall(b"HTTP/1.1 200 OK\r\nX-Lang: ")
+                while True:
+                    conn.sendall(b"a")
+                    time.sleep(0.05)
+            except OSError:
+                pass  # der Client hat aufgelegt
+
+    threading.Thread(target=drip, daemon=True).start()
+    monkeypatch.setattr(ai_vision, "MAX_REPLY_TIME", 0.5)
+    cfg = config()
+    cfg["providers"][0]["base_url"] = f"http://127.0.0.1:{srv.getsockname()[1]}/v1"
+    asked = []
+    real = ai_vision._ask
+
+    def ask(http, p, model, images, prompt):
+        asked.append(p["id"])
+        return real(http, p, model, images, prompt) if len(asked) == 1 else "{}"
+
+    monkeypatch.setattr(ai_vision, "_ask", ask)
+    start = time.monotonic()
+    ai_vision.recognize([jpeg_bytes()], cfg)
+    assert time.monotonic() - start < 5 and len(asked) > 1
 
 
 def test_compressed_reply_is_refused_without_unpacking():

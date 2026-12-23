@@ -37,7 +37,7 @@ def test_only_uploads_count_themselves(app):
 
     own = {r.path for r in walk(app.routes) if getattr(r, "max_body_size", None) == OWN_BODY}
     assert {p.removeprefix("/api/docs") for p in own if p.startswith("/api/docs")} == {"", "/{doc_id}/rksv"}
-    assert {p for p in own if not p.startswith("/api/docs")} == {"/api/inbox", "/api/backup/restore"}
+    assert {p for p in own if not p.startswith("/api/docs")} == {"/api/inbox", "/api/backup/restore", "/share"}
     assert app.max_body_size == BODY
 
 
@@ -45,3 +45,8 @@ def test_upload_above_the_json_limit_still_works(admin):
     big = jpeg_bytes(unique=True) + b"\0" * (2 * BODY)
     r = admin.client.post("/api/docs", data={"visibility": "private"}, files=[("files", ("bon.jpg", big, "image/jpeg"))])
     assert r.status_code == 200, r.text
+
+
+def test_shared_file_without_service_worker_opens_the_capture_view(app):
+    r = new_client(app).post("/share", files=[("files", ("bon.jpg", b"x" * (2 * BODY), "image/jpeg"))], follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/#/erfassen"

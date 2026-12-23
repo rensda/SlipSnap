@@ -445,6 +445,7 @@ def test_csv_formula_injection_is_neutralised():
     assert csv_cell("a\n@SUM(A1)\t=A1") == "a\n'@SUM(A1)\t'=A1"
     assert csv_cell("Shop|\"=1+41") == "Shop|\"'=1+41"
     assert csv_cell("a,-2+3+cmd|' /C calc'!A0") == "a,'-2+3+cmd|' /C calc'!A0"
+    assert csv_cell("a,-{1;2}+cmd|' /C calc'!A0") == "a,'-{1;2}+cmd|' /C calc'!A0"
     for harmless in ("Milch, -20%", "Tel, +43 1 2345", "- Brot\n- Milch, Eier", "1,5 = 2", "Fischer & Co, Wien"):
         assert csv_cell(harmless).lstrip("'") == harmless
     start = time.monotonic()

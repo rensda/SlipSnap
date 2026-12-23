@@ -455,7 +455,7 @@ def _doc_pdf(c: AppContext, conn, row, dek, doc) -> bytes:
 
 _NUMBER = re.compile(r"^-?\d+([.,]\d+)?$")
 # + und - nur, wenn etwas folgt, das mehr kann als rechnen: „Milch, -20%“ bleibt, wie es ist
-_FORMULA = re.compile(r'[,;|\t\r\n][ "]*+(?=[=@]|[+-][^,;\t\r\n]*[(|!])')
+_FORMULA = re.compile(r'[,;|\t\r\n][ "]*+(?=[=@]|[+-][^,;\t\r\n]*[(|!{\'"])')
 
 
 def csv_cell(value) -> str:

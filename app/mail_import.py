@@ -45,6 +45,7 @@ MAX_MESSAGE = 50 * 1024 * 1024  # größere Nachrichten werden nicht abgeholt (S
 MAX_LINES = 1_000_000
 MAX_ANSWER = MAX_MESSAGE + 10 * 1024 * 1024  # Antwort des Mailservers auf einen Befehl
 MAX_MULTIPART = 100
+MAX_HEAD = 64 * 1024  # Byte; Absender und Betreff
 MAX_PARTS = 1000
 SKIP_LOG = 20  # so viele nicht übernommene Nachrichten werden zur Kontrolle angezeigt
 MAX_HEADER = 2000  # Zeichen je Kopfzeile; decode_header braucht quadratisch Zeit und hält dabei alle Threads an
@@ -294,6 +295,7 @@ class _Bounded:
 
     def send(self, data):
         self._left = MAX_ANSWER
+        self.untagged_responses.clear()  # Unverlangtes sammelt imaplib sonst bis zum nächsten Ordner
         super().send(data)
 
     def read(self, size):
@@ -881,7 +883,7 @@ def _size_and_header(conn, uid) -> tuple[int | None, Message | None]:
             m = _SIZE.search(meta)
             size = int(m.group(1)) if m else None
         if isinstance(item, tuple) and head is None and isinstance(item[1], bytes):
-            head = BytesHeaderParser().parsebytes(item[1])
+            head = BytesHeaderParser(policy=_Policy()).parsebytes(item[1][:MAX_HEAD])
     return size, head
 
 

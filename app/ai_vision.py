@@ -352,21 +352,37 @@ def _ocr_document(images: list[bytes]) -> dict:
 
 
 def _fetch(http: httpx.Client, method: str, url: str, **kwargs) -> httpx.Response:
-    """Anfrage mit begrenzter Antwort (Größe und Dauer): Es gibt nur einen Thread für die Texterkennung."""
-    until = time.monotonic() + MAX_REPLY_TIME
-    # Unkomprimiert: wenige KB könnten sich beim Entpacken zu vielen GB aufblähen, bevor sich etwas zählen lässt
-    with http.stream(method, url, **{**kwargs, "headers": {**kwargs["headers"], "Accept-Encoding": "identity"}}) as r:
-        if r.headers.get("content-encoding", "identity").lower() != "identity":
-            raise AiError("Unerwartete Antwort")
-        data = bytearray()
-        for chunk in r.iter_bytes():
-            data += chunk
-            if len(data) > MAX_REPLY:
+    """Anfrage mit begrenzter Antwort (Größe und Dauer): Es gibt nur einen Thread für die Texterkennung.
+    Nach Ablauf der Zeit ist ``http`` geschlossen."""
+    late = threading.Event()
+
+    def stop() -> None:
+        late.set()
+        http.close()  # beendet auch das Lesen der Kopfzeilen
+
+    timer = threading.Timer(MAX_REPLY_TIME, stop)
+    timer.daemon = True
+    timer.start()
+    try:
+        # Unkomprimiert: wenige KB könnten sich beim Entpacken zu vielen GB aufblähen, bevor sich etwas zählen lässt
+        with http.stream(method, url, **{**kwargs, "headers": {**kwargs["headers"], "Accept-Encoding": "identity"}}) as r:
+            if r.headers.get("content-encoding", "identity").lower() != "identity":
                 raise AiError("Unerwartete Antwort")
-            if time.monotonic() > until:
-                raise AiError("Zeitüberschreitung")
-        keep = {k: v for k, v in r.headers.items() if k in ("content-type", "retry-after")}
-        return httpx.Response(r.status_code, headers=keep, content=bytes(data))
+            data = bytearray()
+            for chunk in r.iter_bytes():
+                data += chunk
+                if len(data) > MAX_REPLY:
+                    raise AiError("Unerwartete Antwort")
+                if late.is_set():
+                    raise AiError("Zeitüberschreitung")
+            keep = {k: v for k, v in r.headers.items() if k in ("content-type", "retry-after")}
+            return httpx.Response(r.status_code, headers=keep, content=bytes(data))
+    except Exception as exc:  # noqa: BLE001 – beim Trennen je nach Zeitpunkt sehr verschiedene
+        if late.is_set():
+            raise AiError("Zeitüberschreitung") from exc
+        raise
+    finally:
+        timer.cancel()
 
 
 def _post(http: httpx.Client, p: dict, model: str, path: str, body: dict) -> httpx.Response:
@@ -525,29 +541,29 @@ def recognize(images: list[bytes], settings: dict, transport: httpx.BaseTranspor
     if not prepared:
         return None
     prompt = _prompt(doc_types)
-    with httpx.Client(timeout=TIMEOUT, transport=transport) as http:
-        for p in cfg["providers"]:
-            if not usable(p):
+    for p in cfg["providers"]:
+        if not usable(p):
+            continue
+        for model in p["models"]:
+            if _cooling(p["id"], model):
                 continue
-            for model in p["models"]:
-                if _cooling(p["id"], model):
-                    continue
-                if not allowed():
-                    return None
-                try:
+            if not allowed():
+                return None
+            try:
+                with httpx.Client(timeout=TIMEOUT, transport=transport) as http:  # _fetch kann ihn schließen
                     raw = _json_object(_ask(http, p, model, prepared, prompt))
-                except AiError as exc:
-                    log.warning("KI-Erkennung: %s / %s: %s", p["id"], model, exc)
-                    _note(p["id"], model, str(exc))
-                    continue
-                if raw is None:
-                    log.warning("KI-Erkennung: %s / %s: Antwort ist kein JSON", p["id"], model)
-                    _note(p["id"], model, "Antwort ist kein JSON")
-                    continue
-                _note(p["id"], model, None)
-                result = validate(raw, doc_types)
-                result.update(provider=preset(p["id"])["name"], model=model)
-                return result
+            except AiError as exc:
+                log.warning("KI-Erkennung: %s / %s: %s", p["id"], model, exc)
+                _note(p["id"], model, str(exc))
+                continue
+            if raw is None:
+                log.warning("KI-Erkennung: %s / %s: Antwort ist kein JSON", p["id"], model)
+                _note(p["id"], model, "Antwort ist kein JSON")
+                continue
+            _note(p["id"], model, None)
+            result = validate(raw, doc_types)
+            result.update(provider=preset(p["id"])["name"], model=model)
+            return result
     return None
 
 
@@ -574,28 +590,28 @@ def test(settings: dict, transport: httpx.BaseTransport | None = None) -> list[d
     img = prepare_image(test_image())
     prompt = _prompt(None)
     out = []
-    with httpx.Client(timeout=httpx.Timeout(45.0, connect=10.0), transport=transport) as http:
-        for p in cfg["providers"]:
-            if not p.get("enabled"):
-                continue
-            name = preset(p["id"])["name"]
-            if not usable(p):
-                out.append({"provider": name, "model": "", "ok": False,
-                            "error": "API-Schlüssel fehlt" if p.get("base_url") and p.get("models")
-                            else "Adresse oder Modell fehlt", "ms": 0})
-                continue
-            for model in p["models"]:
-                t0 = time.monotonic()
-                try:
+    for p in cfg["providers"]:
+        if not p.get("enabled"):
+            continue
+        name = preset(p["id"])["name"]
+        if not usable(p):
+            out.append({"provider": name, "model": "", "ok": False,
+                        "error": "API-Schlüssel fehlt" if p.get("base_url") and p.get("models")
+                        else "Adresse oder Modell fehlt", "ms": 0})
+            continue
+        for model in p["models"]:
+            t0 = time.monotonic()
+            try:
+                with httpx.Client(timeout=httpx.Timeout(45.0, connect=10.0), transport=transport) as http:
                     raw = _json_object(_ask(http, p, model, [img], prompt))
-                    if raw is None:
-                        raise AiError("Antwort ist kein JSON")
-                    res = validate(raw)
-                    entry = {"ok": True, "error": None, "amount": res["amount"],
-                             "read_ok": res["amount"] == "12.34"}
-                except AiError as exc:
-                    entry = {"ok": False, "error": str(exc)}
-                out.append({"provider": name, "model": model, "ms": int((time.monotonic() - t0) * 1000), **entry})
+                if raw is None:
+                    raise AiError("Antwort ist kein JSON")
+                res = validate(raw)
+                entry = {"ok": True, "error": None, "amount": res["amount"],
+                         "read_ok": res["amount"] == "12.34"}
+            except AiError as exc:
+                entry = {"ok": False, "error": str(exc)}
+            out.append({"provider": name, "model": model, "ms": int((time.monotonic() - t0) * 1000), **entry})
     return out
 
 

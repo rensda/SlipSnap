@@ -531,6 +531,8 @@ def sftp_server():
         def _process(self, t, number, msg):
             if t == sftp.CMD_OPENDIR:
                 return self._response(number, sftp.CMD_HANDLE, b"h")
+            if t == sftp.CMD_CLOSE:
+                return self._send_status(number, sftp.SFTP_OK)
             if t != sftp.CMD_READDIR:
                 return super()._process(t, number, msg)
             count, names = self.answer
@@ -580,3 +582,56 @@ def test_hostile_sftp_listing_does_not_stop_the_other_backups(app, admin, tmp_pa
     with pytest.raises(CloudError):
         prov.prune(3)
     assert time.monotonic() - start < 15
+
+
+def test_dripping_delete_does_not_stop_the_other_backups(app, admin, monkeypatch, sftp_server):
+    import time
+
+    from paramiko import sftp
+
+    server, port = sftp_server
+    server.answer = (6, [f"SlipSnap-Backup-2026-12-0{n}-020000.slipsnap".encode() for n in range(1, 7)])
+    asked = []
+
+    def process(self, t, number, msg):
+        if t == sftp.CMD_REMOVE:  # kündigt 1 MB an und schickt jede Zehntelsekunde ein Byte
+            asked.append(1)
+            self.sock.send(b"\0\x10\0\0")
+            for _ in range(200):
+                self.sock.send(b"x")
+                time.sleep(0.1)
+        if t == sftp.CMD_READDIR:
+            if process.listed:
+                return self._send_status(number, sftp.SFTP_EOF)
+            process.listed = True
+        return original(self, t, number, msg)
+
+    process.listed = False
+    original = server._process
+    monkeypatch.setattr(server, "_process", process)
+    monkeypatch.setattr(targets, "LIST_TIME", 2)
+    prov = app.state.ctx.backup.provider("sftp")
+    prov.store.set(prov.key, {"host": "127.0.0.1", "port": str(port), "username": "u", "password": "p", "path": "/b"})
+    start = time.monotonic()
+    with pytest.raises(CloudError):
+        prov.prune(3)
+    assert asked == [1] and time.monotonic() - start < 10
+
+
+def test_pruning_ends_after_a_while(app, monkeypatch):
+    class Many(targets.Target):
+        deleted = 0
+
+        def _list_raw(self):
+            return [{"id": n, "name": n} for n in (f"SlipSnap-Backup-2026-12-{d:02}-020000.slipsnap" for d in range(1, 21))]
+
+        def delete(self, file_id):
+            self.deleted += 1
+
+    prov = object.__new__(Many)
+    monkeypatch.setattr(targets, "LIST_TIME", -1)
+    prov.prune(3)
+    assert prov.deleted == 0
+    monkeypatch.setattr(targets, "LIST_TIME", 60)
+    prov.prune(3)
+    assert prov.deleted == 17
