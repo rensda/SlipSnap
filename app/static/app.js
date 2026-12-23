@@ -1414,19 +1414,19 @@ async function viewDoc(id) {
   // neu laden, wenn jemand anderer inzwischen eine Kategorie angelegt hat
   await loadCategories(!!d.category && !(state.categories || []).some((c) => c.id === d.category.id));
   if (location.hash !== `#/dokument/${id}`) return; // inzwischen weiternavigiert
-  const sugg = suggestionChips(d);
+  const sugg = suggestionChips(d), photo = d.pages.some((p) => p.mime !== "application/pdf");
   render(`<div class="navbar doc-nav"><div class="row"><a class="navbtn" href="#/">${icon("back")} ${tr("Dokumente")}</a>
       <div class="title-inline ellipsis">${esc(docTitle(d))}</div><button class="navbtn right" id="save">${tr("Sichern")}</button></div></div>
     <main class="doc-main"><div class="doc-split"><div class="doc-preview">${pagesHtml(d)}</div>
     <div class="doc-side">${d.duplicates && d.duplicates.length ? `<div class="section-title">${tr("Gleiche Datei gespeichert")}</div><div class="group">${d.duplicates.map((x) => `
       <a class="cell indent" href="#/dokument/${esc(x.id)}"><span class="badge-ico bg-orange">${icon("doc")}</span><div class="grow"><div class="ellipsis">${esc(docTitle({ meta: x }))}</div><div class="sub">${esc(fmtDate(x.date))}</div></div>${icon("chev", "chev")}</a>`).join("")}</div>
       <div class="section-foot">${tr("Die Datei ist byte-gleich zweimal gespeichert (gleicher Hash). Lösche eines der beiden. Neue Kopien legt SlipSnap nicht mehr an.")}</div>` : ""}
-    <div class="doc-actions">
+    <div class="doc-actions${photo ? " six" : ""}">
       <a href="${esc(pdfUrl(id, "download=true"))}" data-file>${icon("share")}<span>${tr("Teilen")}</span></a>
       <a href="${esc(pdfUrl(id))}" data-file="print">${icon("printer")}<span>${tr("Drucken")}</span></a>
       <a href="${esc(pdfUrl(id, "download=true"))}" data-file="save">${icon("download")}<span>${tr("Als PDF")}</span></a>
       <button id="reocr"></button>
-      ${d.pages.some((p) => p.mime !== "application/pdf") ? `<button id="crop">${icon("crop")}<span>${tr("Zuschneiden")}</span></button>` : ""}
+      ${photo ? `<button id="crop">${icon("crop")}<span>${tr("Zuschneiden")}</span></button>` : ""}
       ${d.is_owner || state.user.is_admin ? `<button id="del" class="danger">${icon("trash")}<span>${tr("Löschen")}</span></button>` : ""}
     </div>
     <div class="doc-state warn" id="ocrState" role="status"></div>
