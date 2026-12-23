@@ -183,6 +183,12 @@ pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
+The user interface is also tested in real browsers. GitHub Actions does this in Safari (Mac and iPhone simulator), Firefox, Edge and Chrome on every change. To run it locally, name the browsers you have:
+
+```sh
+SLIPSNAP_BROWSERS=firefox,chrome python -m pytest -q tests/test_browsers.py
+```
+
 Start locally (self-signed certificate, passkeys work with `localhost`):
 
 ```sh

@@ -126,7 +126,7 @@ od=box(1100,340,220,60,"OneDrive","Microsoft Graph, OAuth (your own app registra
 gd=box(1100,415,220,60,"Google Drive","Drive API, OAuth (only its own files)","ext")
 ki=box(1100,490,220,70,"AI provider","Image or PDF pages to OVHcloud, Mistral or own provider · also on re-read · off by default","ext")
 group(1080,595,260,280,"GitHub","gh",True)
-ga=box(1100,630,220,105,"GitHub Actions","Tests · pip-audit · Trivy · CodeQL on every push and daily (rebuild with security updates) · Dependabot","gh")
+ga=box(1100,630,220,105,"GitHub Actions","Tests, also in Safari, Firefox, Edge and Chrome · pip-audit · Trivy · CodeQL · daily rebuild with security updates · Dependabot","gh")
 gr=box(1100,755,220,85,"ghcr.io","Image rensda/slipsnap:latest","gh")
 
 edge(pwa,uv,1,60/70,0,0.5)

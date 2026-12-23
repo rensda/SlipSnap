@@ -1,0 +1,38 @@
+name: Browser
+
+# Die Oberfläche in Safari (Mac und iPhone), Firefox, Edge und Chrome bedienen (tests/test_browsers.py)
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    name: ${{ matrix.browser }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { browser: safari, os: macos-26 }
+          - { browser: iphone, os: macos-26 }
+          - { browser: firefox, os: ubuntu-latest }
+          - { browser: edge, os: ubuntu-latest }
+          - { browser: chrome, os: ubuntu-latest }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - run: pip install -r requirements-dev.txt
+      - if: runner.os == 'macOS'
+        run: sudo safaridriver --enable
+      - run: python -m pytest -q -rA tests/test_browsers.py
+        env:
+          SLIPSNAP_BROWSERS: ${{ matrix.browser }}
+          SE_AVOID_STATS: "true"
