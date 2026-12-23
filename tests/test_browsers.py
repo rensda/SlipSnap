@@ -23,6 +23,7 @@ if not BROWSERS:
 import httpx  # noqa: E402
 import uvicorn  # noqa: E402
 from selenium import webdriver  # noqa: E402
+from selenium.webdriver.common.action_chains import ActionChains  # noqa: E402
 from selenium.webdriver.common.by import By  # noqa: E402
 from selenium.webdriver.support.ui import WebDriverWait  # noqa: E402
 from urllib3.exceptions import ReadTimeoutError  # noqa: E402
@@ -170,7 +171,9 @@ class Page:
 
     def click(self, css):
         self.wait(f"const b = document.querySelector({json.dumps(css)}); return b && !b.disabled")
-        self.d.find_element(By.CSS_SELECTOR, css).click()
+        button = self.d.find_element(By.CSS_SELECTOR, css)
+        self.js("arguments[0].scrollIntoView({ block: 'center' })", button)  # sonst liegt er womöglich unter der Kopfzeile
+        button.click()
 
     def free(self, css):
         """Der Knopf dreht sich nicht mehr"""
@@ -271,7 +274,7 @@ def test_recovery_key_signs_in_whatever_the_passkey_does(page, mode):
         page.free("#newpk")
     if mode != "ok":
         page.click("#later")
-    page.title("Dokumente")
+    page.wait("return document.querySelector('#hedit')")  # die Startseite
     assert page.passkeys() == (3 if mode == "ok" else 2)
 
 
@@ -284,7 +287,7 @@ def test_going_back_after_the_recovery_key_shows_the_documents(page):
     page.click("#go")
     page.wait("return !!document.querySelector('#newpk')")
     page.js("history.back()")
-    page.title("Dokumente")
+    page.wait("return document.querySelector('#hedit')")  # die Startseite
 
 
 def test_prf_only_after_a_second_answer(page):
@@ -329,7 +332,7 @@ window.open = (url) => { window.opened = url; return null; };
 
 def test_zip_can_be_downloaded_where_sharing_is_refused(page):
     page.add_doc()
-    page.open("#/", login=True)
+    page.open("#/dokumente", login=True)
     page.js(SHARE)
     page.click("a[href*='export.zip']")
     page.wait("return !!document.querySelector('#fdl')")
@@ -363,8 +366,125 @@ def test_recovery_key_is_shown_until_confirmed(page):
     page.wait("return window.confirmed && !document.querySelector('.sheet')")
 
 
+# ---------------------------------------------------------------- Startseite
+ORDER = "return [...document.querySelectorAll('#home-grid .w-cell')].map((c) => c.dataset.id)"
+
+
+def test_start_page_is_assembled_from_widgets(page):
+    """Entfernen, hinzufügen, Größe ändern, mit den Knöpfen verschieben: sofort sichtbar und nach dem Neuladen noch so"""
+    def saved():
+        page.wait("return Promise.resolve(saveWidgets.queue).then(() => true)")
+        return [(w["id"], w["size"]) for w in page.api.get("/api/home").json()["widgets"]]
+
+    page.add_doc()
+    page.open("#/", login=True)
+    page.click("#hedit")
+    before = page.js(ORDER)
+    page.click(f".w-cell[data-id='{before[1]}'] [data-do=off]")
+    page.wait(f"return !document.querySelector('.w-cell[data-id={before[1]}]')")
+    assert [w for w, _ in saved()] == before[:1] + before[2:]
+    page.click("#hadd")
+    page.click(".w-shop article[data-id=bon] .w-add")
+    page.wait("return document.querySelector('.w-cell[data-id=bon]') && !document.querySelector('.w-shop article[data-id=bon]')")
+    page.click(".sheet [data-close]")
+    page.click(".w-cell[data-id=bon] [data-do=up]")
+    order = page.js(ORDER)
+    assert order.index("bon") == len(order) - 2
+    page.click(".w-cell[data-id=todo] [data-do=size]")
+    page.wait("return document.querySelector('.w-cell[data-id=todo]').dataset.size === 's'")
+    assert ("todo", "s") in saved()
+    page.click("#hdone")
+    page.wait("return document.querySelector('#hedit')")
+    page.open("#/", login=True)
+    page.wait("return document.querySelector('.w-cell')")
+    assert page.js(ORDER) == order == [w for w, _ in saved()]
+    page.click("#hedit")
+    page.click("#hreset")
+    page.click("#really")
+    page.wait(f"return document.querySelectorAll('#home-grid .w-cell').length === {len(before)}")
+    page.wait("return Promise.resolve(saveWidgets.queue).then(() => true)")
+    assert page.api.get("/api/home").json()["widgets"] is None and page.js(ORDER) == before
+
+
+def test_widgets_can_be_dragged(page):
+    page.add_doc()
+    page.open("#/", login=True)
+    page.click("#hedit")
+    before = page.js(ORDER)
+    grip = page.d.find_element(By.CSS_SELECTOR, f".w-cell[data-id='{before[1]}'] .w-grip")
+    target = page.d.find_element(By.CSS_SELECTOR, f".w-cell[data-id='{before[0]}'] .w-bar b")
+    mouse = ActionChains(page.d, duration=100)
+    mouse.click_and_hold(grip).move_to_element(target).move_by_offset(0, -20).pause(0.5).release().perform()
+    page.wait("return !document.querySelector('.dragging')")
+    assert page.js(ORDER)[:2] == [before[1], before[0]]
+    page.wait("return Promise.resolve(saveWidgets.queue).then(() => true)")
+    assert [w["id"] for w in page.api.get("/api/home").json()["widgets"]] == page.js(ORDER)
+
+
+def test_unsaved_widget_change_is_taken_back(page):
+    page.add_doc()
+    page.open("#/", login=True)
+    page.click("#hedit")
+    before = page.js(ORDER)
+    page.js("window.fetch = async () => { throw new TypeError('offline'); }")
+    page.click(f".w-cell[data-id='{before[0]}'] [data-do=off]")
+    page.wait("return document.querySelector('#toast').classList.contains('show')")
+    assert page.js(ORDER) == before
+
+
+def test_start_page_leads_to_the_documents(page):
+    """Suche, Monatswechsel und der Weg aus einem Beleg zurück auf die Startseite"""
+    doc = page.add_doc()
+    page.api.patch(f"/api/docs/{doc}", json={"doc_date": "2024-02-29", "merchant": "Greißlerei Muster", "amount": "12.50"})
+    page.open("#/", login=True)
+    now = page.wait("const h = document.querySelector('#home h1'); return document.querySelector('.w-cell') && h.textContent")
+    page.click("#hprev")
+    page.wait(f"return document.querySelector('#home h1').textContent !== '{now}' && !document.querySelector('#hnext').disabled")
+    page.js("showMonth('2024-02')")
+    page.wait("return document.querySelector('#home h1').textContent.includes('Februar')")
+    page.wait("return document.querySelector('#hprev').disabled && document.querySelector('#home-grid a[href*=\"#/dokument/\"]')")
+    page.click(f"#home-grid a[href='#/dokument/{doc}']")
+    page.click(".doc-nav a[href='#/']")
+    page.wait("return document.querySelector('#home h1') && document.querySelector('#home h1').textContent.includes('Februar')")
+    page.wait("return document.querySelector('#home-grid [name=q]')")
+    page.js("const f = document.querySelector('[data-search]'); f.elements.q.value = 'Greißlerei'; f.querySelector('[type=submit]') ? f.querySelector('[type=submit]').click() : f.requestSubmit()")
+    page.wait(f"return location.hash === '#/dokumente' && document.querySelector('#list .swipe[data-id=\"{doc}\"]')")
+
+
+def test_fresh_numbers_do_not_disturb(page):
+    """Neue Daten kommen, während jemand tippt, mit der Tastatur blättert oder umbaut"""
+    page.add_doc()
+    page.open("#/", login=True)
+    page.wait("return document.querySelector('.w-cell')")
+    page.d.find_element(By.CSS_SELECTOR, "#home-grid [name=q]").send_keys("Muster")
+    page.wait("return loadHome().then(() => true)")
+    assert page.js("return document.activeElement.name === 'q' && document.activeElement.value") == "Muster"
+    page.js("document.activeElement.blur()")
+    time.sleep(0.5)
+    assert page.js("return document.querySelector('#home-grid [name=q]').value") == "Muster"
+    page.js("document.querySelector('#hedit').focus()")
+    page.wait("return loadHome().then(() => true)")
+    assert page.js("return document.activeElement.id") == "hedit"
+    # Während die Antwort unterwegs ist, wird ein Widget entfernt: Es darf nicht zurückkommen
+    page.click("#hedit")
+    page.js("const f = window.fetch; window.fetch = async (u, o) => { const r = await f(u, o); if (/home$/.test(u)) await new Promise((ok) => setTimeout(ok, 600)); return r; };"
+            "window.late = loadHome()")
+    time.sleep(0.1)
+    page.js("document.querySelector('.w-cell[data-id=jahr] [data-do=off]').click()")
+    page.wait("return window.late.then(() => true)")
+    page.click("#hdone")
+    page.wait("return Promise.resolve(saveWidgets.queue).then(() => loadHome()).then(() => true)")
+    assert "jahr" not in page.js(ORDER)
+    # „Alle Dokumente“ zeigt wirklich alle, auch wenn die Liste vorher gefiltert war
+    page.js("openDocList('q=gibtesnicht')")
+    page.wait("return document.querySelector('#list')")
+    page.js("location.hash = '#/'")
+    page.click(".w-cell[data-id=zuletzt] a[href='#/dokumente']")
+    page.wait("return document.querySelector('#list .swipe')")
+
+
 # ---------------------------------------------------------------- Alle Ansichten
-VIEWS = ["", "erfassen", "uebersicht", "trends", "kategorien", "arten", "papierkorb", "protokoll", "einstellungen", "benutzer",
+VIEWS = ["", "dokumente", "erfassen", "uebersicht", "trends", "kategorien", "arten", "papierkorb", "protokoll", "einstellungen", "benutzer",
          "passkeys", "teilen", "email-import", "ki-erkennung", "virenscan", "backup"]
 
 

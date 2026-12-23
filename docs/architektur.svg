@@ -39,11 +39,12 @@
 <text x="443.0" y="276.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Passkeys, users and admin,</text>
 <text x="443.0" y="290.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">recovery key, upload key</text>
 <rect x="567" y="215" width="206" height="115" rx="8" fill="#d5e8d4" stroke="#82b366"/>
-<text x="670.0" y="248.4" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Documents</text>
-<text x="670.0" y="262.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Capture, categories, types,</text>
-<text x="670.0" y="276.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">year/month, smart search,</text>
-<text x="670.0" y="290.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">favorites, trends, trash, audit</text>
-<text x="670.0" y="303.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">log</text>
+<text x="670.0" y="241.6" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Documents</text>
+<text x="670.0" y="255.7" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Start page with widgets per user,</text>
+<text x="670.0" y="269.4" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">capture, categories, types,</text>
+<text x="670.0" y="283.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">year/month, smart search,</text>
+<text x="670.0" y="296.9" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">favorites, trends, trash, audit</text>
+<text x="670.0" y="310.7" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">log</text>
 <rect x="794" y="215" width="206" height="115" rx="8" fill="#d5e8d4" stroke="#82b366"/>
 <text x="897.0" y="262.2" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Export</text>
 <text x="897.0" y="276.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">PDF (searchable), print, ZIP with</text>
