@@ -274,8 +274,8 @@ def test_merchant_ignores_ocr_noise():
     from app.extract import find_merchant
 
     assert find_merchant("oo ar |\nx") is None
-    assert find_merchant("| JakoB K6 ©\nSpiele + Bücher") == "JakoB KG"
-    assert find_merchant("JakoB Kb 5\nSpiele") == "JakoB KG"
+    assert find_merchant("| TandlB K6 ©\nMusterwaren") == "TandlB KG"
+    assert find_merchant("TandlB Kb 5\nMuster") == "TandlB KG"
 
 
 def test_invoice_recipient_is_not_merchant():

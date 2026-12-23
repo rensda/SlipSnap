@@ -401,12 +401,16 @@ select.plain { background: none; border: 0; color: var(--accent); font: inherit;
 
 /* Dokument kompakt */
 .doc-actions { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; margin: 12px 16px 4px; }
-.doc-actions:has(#crop) { grid-auto-flow: row; grid-template-columns: repeat(3, 1fr); } /* sechs Knöpfe: zwei Reihen */
+.doc-actions.six { grid-auto-flow: row; grid-template-columns: repeat(3, 1fr); } /* sechs Knöpfe: zwei Reihen */
 .doc-actions a, .doc-actions button { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 4px 8px; border: 0; border-radius: 12px;
   background: var(--card); color: var(--accent); font-size: 12px; font-weight: 500; cursor: pointer; }
 .doc-actions svg { width: 22px; height: 22px; }
 .doc-actions .danger { color: var(--red); }
 .doc-actions .off { opacity: .4; pointer-events: none; }
+.doc-actions .working { pointer-events: none; }
+.doc-actions .working .spinner { width: 22px; height: 22px; }
+.doc-state { margin: 10px 16px 0; text-align: center; font-size: 14px; }
+.doc-state:empty { display: none; }
 .doc-side .group { margin-top: 12px; }
 #vis button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
 #vis button svg { width: 14px; height: 14px; }
