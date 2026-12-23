@@ -258,17 +258,54 @@ function prfFirst(cred) {
 function deviceName() {
   const ua = navigator.userAgent;
   if (/iPhone/.test(ua)) return "iPhone";
-  if (/iPad|Macintosh.*Mobile/.test(ua)) return "iPad";
+  if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return "iPad"; // Safari am iPad gibt sich als Mac aus
   if (/Android/.test(ua)) return "Android";
   if (/Mac/.test(ua)) return "Mac";
   if (/Windows/.test(ua)) return "Windows";
   return "Passkey";
 }
 
+const cancelled = () => Object.assign(new Error(tr("Abgebrochen")), { name: "AbortError" });
+
+/** Passkey-Abfrage des Browsers (method: „create“ oder „get“). Nie nur auf den Browser warten: Safari zeigt manchmal kein
+ *  Fenster und antwortet nie (WebKit-Fehler 273712), beachtet dabei „timeout“ nicht und meldet auch einen Abbruch nicht zurück.
+ *  Deshalb gelten hier eine eigene Zeitgrenze und ein eigener Knopf „Abbrechen“. view: Ansicht, in der getippt wurde. */
+async function askBrowser(method, publicKey, view) {
+  // Nur eine Abfrage gleichzeitig; eine abgebrochene kurz ausklingen lassen, sonst stört sie in Safari die nächste
+  if (askBrowser.stop) askBrowser.stop();
+  await Promise.race([askBrowser.last, new Promise((r) => setTimeout(r, 1000))]);
+  if (location.hash !== view) throw cancelled();
+  const ctl = new AbortController();
+  let stop, close;
+  const ended = new Promise((_, reject) => { stop = (err = cancelled()) => { reject(err); ctl.abort(); }; });
+  const hint = setTimeout(() => { close = passkeyHint(stop); }, askBrowser.hint);
+  const limit = setTimeout(() => stop(new Error(tr("Der Browser hat nicht geantwortet. Bitte ganz beenden, neu öffnen und nochmals versuchen."))), askBrowser.limit);
+  askBrowser.stop = stop;
+  try {
+    const answer = navigator.credentials[method]({ publicKey, signal: ctl.signal });
+    askBrowser.last = answer.catch(() => {});
+    return await Promise.race([answer, ended]);
+  } finally {
+    clearTimeout(hint); clearTimeout(limit);
+    if (close) close();
+    if (askBrowser.stop === stop) askBrowser.stop = null;
+  }
+}
+askBrowser.hint = 10000;
+askBrowser.limit = 125000; // etwas mehr als „timeout“ vom Server
+
+function passkeyHint(stop) {
+  return openSheet(`${sheetNav(tr("Passkey"))}<main>
+    <p class="section-foot">${tr("Bestätige den Passkey im Fenster deines Browsers oder Geräts.")}</p>
+    <p class="section-foot">${tr("Kein Fenster zu sehen? Dann hängt der Browser. Tippe auf „Abbrechen“, beende den Browser ganz (am Mac mit ⌘Q) und öffne SlipSnap neu.")}</p></main>`,
+  (el) => el.addEventListener("click", (e) => { if (e.target === el || e.target.closest("[data-close]")) stop(); }));
+}
+
 /** Passkey anlegen. begin: Funktion, die /…/begin aufruft. Liefert das Ergebnis von /register/finish. */
 async function registerPasskey(begin) {
   if (!window.PublicKeyCredential) throw new Error(tr("Dieser Browser unterstützt keine Passkeys. Bitte die Seite über HTTPS öffnen."));
-  const { options, prf_salt } = await begin();
+  const view = location.hash;
+  const { options, prf_salt, has_passphrase } = await begin();
   const salt = b64u.decode(prf_salt);
   const pk = {
     ...options,
@@ -277,40 +314,39 @@ async function registerPasskey(begin) {
     excludeCredentials: (options.excludeCredentials || []).map((c) => ({ ...c, id: b64u.decode(c.id) })),
     extensions: { prf: { eval: { first: salt } } },
   };
-  const cred = await navigator.credentials.create({ publicKey: pk });
+  const cred = await askBrowser("create", pk, view).catch((e) => {
+    // Safari nennt hier keinen Text, andere Browser einen englischen
+    throw e.name === "InvalidStateError" ? new Error(tr("Auf diesem Gerät gibt es schon einen Passkey für SlipSnap. Melde dich einfach damit an.")) : e;
+  });
   let { output, enabled } = prfFirst(cred);
   if (!output && enabled) {
     // Manche Geräte liefern das PRF-Ergebnis erst bei der ersten Anmeldung
     try {
-      const a = await navigator.credentials.get({ publicKey: {
+      const a = await askBrowser("get", {
         challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: options.rp.id, userVerification: "required",
         allowCredentials: [{ type: "public-key", id: cred.rawId }], extensions: { prf: { eval: { first: salt } } },
-      } });
+      }, view);
       output = prfFirst(a).output;
     } catch (e) { /* weiter mit Passphrase */ }
   }
   const body = { credential: credToJSON(cred), prf_output: output, device_name: deviceName() };
-  if (!output) {
-    const status = await api("/api/status");
-    const needs = !status.user || !(await api("/api/passkeys", { allow401: true }).catch(() => ({ has_passphrase: false }))).has_passphrase;
-    if (needs) {
-      const pass = await askPassphrase();
-      if (!pass) throw new Error(tr("Abgebrochen"));
-      body.passphrase = pass;
-    }
+  if (!output && !has_passphrase) {
+    body.passphrase = await askPassphrase();
+    if (!body.passphrase) throw cancelled();
   }
-  return api("/api/register/finish", { method: "POST", json: body });
+  return api("/api/register/finish", { method: "POST", json: body, wait: 30000 });
 }
 
 async function loginPasskey() {
   if (!window.PublicKeyCredential) throw new Error(tr("Dieser Browser unterstützt keine Passkeys. Bitte die Seite über HTTPS öffnen."));
-  const { options, prf_salt } = await api("/api/login/begin", { method: "POST" });
-  const cred = await navigator.credentials.get({ publicKey: {
+  const view = location.hash;
+  const { options, prf_salt } = await api("/api/login/begin", { method: "POST", wait: 15000 });
+  const cred = await askBrowser("get", {
     ...options, challenge: b64u.decode(options.challenge),
     allowCredentials: (options.allowCredentials || []).map((c) => ({ ...c, id: b64u.decode(c.id) })),
     extensions: { prf: { eval: { first: b64u.decode(prf_salt) } } },
-  } });
-  const res = await api("/api/login/finish", { method: "POST", json: { credential: credToJSON(cred), prf_output: prfFirst(cred).output } });
+  }, view);
+  const res = await api("/api/login/finish", { method: "POST", json: { credential: credToJSON(cred), prf_output: prfFirst(cred).output }, allow401: true, wait: 30000 });
   if (res.ok) return true;
   return unlockSheet(res.has_passphrase);
 }
@@ -323,14 +359,23 @@ function openSheet(html, onMount) {
   bd.innerHTML = `<div class="sheet" role="dialog" aria-modal="true"><div class="grabber"></div>${html}</div>`;
   root.appendChild(bd);
   const close = () => bd.remove();
-  bd.addEventListener("click", (e) => { if (e.target === bd) close(); });
+  bd.addEventListener("click", (e) => { if (e.target === bd && !bd.dataset.keep) close(); });
   $$("[data-close]", bd).forEach((b) => b.addEventListener("click", close));
   if (onMount) onMount(bd, close);
   return close;
 }
 
 // Ansicht gewechselt: Ein offenes Blatt gehört zur vorigen (sonst löscht „Löschen“ in der Liste noch den vorigen Beleg)
-function closeSheets() { $$("#sheet-root .backdrop:not([data-keep])").forEach((b) => b.remove()); }
+function closeSheets() {
+  if (askBrowser.stop) askBrowser.stop();
+  $$("#sheet-root .backdrop:not([data-keep])").forEach((b) => b.remove());
+}
+
+/** Ruft fn auf, sobald das Blatt weg ist, egal wodurch (Abbrechen, Klick daneben, Ansicht gewechselt) */
+function onSheetGone(el, fn) {
+  const o = new MutationObserver(() => { if (!el.isConnected) { o.disconnect(); fn(); } });
+  o.observe($("#sheet-root"), { childList: true });
+}
 
 function sheetNav(title, left = tr("Abbrechen"), right = "") {
   return `<div class="navbar"><div class="row"><button class="navbtn" data-close>${esc(left)}</button>
@@ -339,7 +384,6 @@ function sheetNav(title, left = tr("Abbrechen"), right = "") {
 
 function askPassphrase() {
   return new Promise((resolve) => {
-    let done = false;
     openSheet(`${sheetNav(tr("Passphrase festlegen"))}<main>
       <p class="section-foot">${tr("Dieses Gerät kann den Passkey nicht zur Verschlüsselung nutzen. Lege eine Passphrase (mind. 10 Zeichen) fest. Du brauchst sie bei der Anmeldung auf diesem Gerät.")}</p>
       <div class="section-title">${tr("Passphrase")}</div>
@@ -351,9 +395,9 @@ function askPassphrase() {
         const a = $("#pp1", el).value, b = $("#pp2", el).value;
         if (a.length < 10) return toast(tr("Mindestens 10 Zeichen"));
         if (a !== b) return toast(tr("Die Eingaben stimmen nicht überein"));
-        done = true; close(); resolve(a);
+        resolve(a); close();
       };
-      new MutationObserver(() => { if (!el.isConnected && !done) resolve(null); }).observe($("#sheet-root"), { childList: true });
+      onSheetGone(el, () => resolve(null)); // nach dem Festlegen ohne Wirkung
     });
   });
 }
@@ -373,8 +417,9 @@ function unlockSheet(hasPassphrase) {
       if (rc) rc.onclick = () => { useRecovery = true; input.type = "text"; input.value = ""; $(".section-title", el).textContent = tr("Wiederherstellungsschlüssel"); rc.remove(); };
       $("#ulok", el).onclick = (e) => busy(e.currentTarget, async () => {
         await api("/api/unlock", { method: "POST", json: useRecovery ? { recovery_code: input.value } : { passphrase: input.value }, allow401: true });
-        close(); resolve(true);
+        resolve(true); close();
       });
+      onSheetGone(el, () => resolve(false)); // nach dem Entsperren ohne Wirkung
     });
   });
 }
@@ -385,19 +430,16 @@ function showRecoveryCode(code) {
       <p class="section-foot">${tr("Bewahre diesen Schlüssel sicher auf, z.&nbsp;B. ausgedruckt oder im Passwort-Manager. Ohne ihn sind deine privaten Dokumente verloren, wenn du alle Passkeys verlierst. Niemand – auch kein Admin – kann sie sonst wiederherstellen.")}</p>
       <div class="section-title">${tr("Dein Schlüssel")}</div>
       <div class="group"><div class="code">${esc(code)}</div></div>
-      <div class="stack-gap"><p></p><button class="btn secondary" id="rccopy">${icon("share")} ${tr("Kopieren / Teilen")}</button>
+      <div class="stack-gap"><p></p><button class="btn secondary" id="rccopy">${tr("Kopieren")}</button>
+      ${navigator.share ? `<button class="btn secondary" id="rcshare">${icon("share")} ${tr("Teilen")}</button>` : ""}
       <button class="btn" id="rcok" disabled>${tr("Ich habe ihn gesichert")}</button></div></main>`, (el, close) => {
-      $("#rccopy", el).onclick = async () => {
-        try {
-          if (navigator.share) await navigator.share({ title: tr("SlipSnap Wiederherstellungsschlüssel"), text: code });
-          else { await navigator.clipboard.writeText(code); toast(tr("Kopiert")); }
-        } catch (e) { /* abgebrochen */ }
-        $("#rcok", el).disabled = false;
-      };
+      const saved = () => { $("#rcok", el).disabled = false; };
+      $("#rccopy", el).onclick = () => navigator.clipboard.writeText(code).then(() => { toast(tr("Kopiert")); saved(); }, () => toast(tr("Kopieren nicht möglich")));
+      const sh = $("#rcshare", el);
+      if (sh) sh.onclick = () => navigator.share({ title: tr("SlipSnap Wiederherstellungsschlüssel"), text: code }).then(saved, () => { /* abgebrochen */ });
       setTimeout(() => { const b = $("#rcok", el); if (b) b.disabled = false; }, 4000);
       $("#rcok", el).onclick = () => { close(); resolve(); };
-      el.dataset.keep = "1"; // wird nur einmal angezeigt: bleibt auch bei „Zurück“ offen
-      el.onclick = null;
+      el.dataset.keep = "1"; // wird nur einmal angezeigt: bleibt auch bei „Zurück“ oder einem Klick daneben offen
     });
   });
 }
@@ -595,7 +637,7 @@ function viewSetup() {
   $("#dn").oninput = () => { if (!$("#un").dataset.touched) $("#un").value = $("#dn").value.toLowerCase().replace(/[^a-z0-9._-]/g, ""); };
   $("#un").oninput = () => ($("#un").dataset.touched = "1");
   $("#go").onclick = (e) => busy(e.currentTarget, async () => {
-    const res = await registerPasskey(() => api("/api/setup/begin", { method: "POST", json: { username: $("#un").value.trim(), display_name: $("#dn").value.trim() } }));
+    const res = await registerPasskey(() => api("/api/setup/begin", { method: "POST", json: { username: $("#un").value.trim(), display_name: $("#dn").value.trim() }, wait: 15000 }));
     await showRecoveryCode(res.recovery_code);
     await refreshStatus(); location.hash = "#/"; route();
   });
@@ -609,7 +651,7 @@ async function viewInvite(token) {
   render(`${hero(tr("Hallo {0}! Du wurdest zu SlipSnap eingeladen. Erstelle jetzt deinen Passkey für <b>{1}</b>.", esc(info.display_name), esc(info.username)))}
     <div class="auth-actions"><button class="btn" id="go">${icon("key")} ${tr("Passkey erstellen")}</button></div>`);
   $("#go").onclick = (e) => busy(e.currentTarget, async () => {
-    const res = await registerPasskey(() => api("/api/invite/begin", { method: "POST", json: { token } }));
+    const res = await registerPasskey(() => api("/api/invite/begin", { method: "POST", json: { token }, wait: 15000 }));
     await showRecoveryCode(res.recovery_code);
     await refreshStatus(); signedIn();
   });
@@ -624,13 +666,27 @@ function viewRecover() {
       <div class="cell"><label for="rc">${tr("Schlüssel")}</label><input id="rc" autocapitalize="characters" autocomplete="off" placeholder="XXXX-XXXX-…"></div>
     </div><div class="stack-gap"><p></p><button class="btn" id="go">${tr("Weiter")}</button></div></main>`);
   $("#go").onclick = (e) => busy(e.currentTarget, async () => {
-    await api("/api/recover", { method: "POST", json: { username: $("#un").value.trim(), recovery_code: $("#rc").value }, allow401: true });
-    toast(tr("Angemeldet"));
-    try { await registerPasskey(() => api("/api/passkeys/begin", { method: "POST" })); toast(tr("Neuer Passkey gespeichert")); }
-    catch (err) { toast(tr("Passkey nicht erstellt: {0}", err.message)); }
-    await refreshStatus(); signedIn(); // erst jetzt: sonst sähe der neue Benutzer bei „Zurück“ die offenen Belege des vorigen
+    await api("/api/recover", { method: "POST", json: { username: $("#un").value.trim(), recovery_code: $("#rc").value }, allow401: true, wait: 30000 });
+    viewNewPasskey();
   });
 }
+
+/** Mit dem Wiederherstellungsschlüssel angemeldet: Passkey für dieses Gerät anbieten. Als eigener Schritt, weil die Anmeldung
+ *  schon gilt, auch wenn kein Passkey zustande kommt, und weil Browser die Abfrage nur direkt nach einem Tipp sicher zeigen. */
+function viewNewPasskey() {
+  render(`${hero(tr("Du bist angemeldet. Mit einem Passkey brauchst du den Wiederherstellungsschlüssel auf diesem Gerät nicht mehr."))}
+    <div class="auth-actions"><button class="btn" id="newpk">${icon("key")} ${tr("Passkey erstellen")}</button>
+    <button class="linkbtn" id="later">${tr("Später")}</button></div>`);
+  // erst zum Schluss: sonst sähe der neue Benutzer bei „Zurück“ die offenen Belege des vorigen
+  const back = () => done().catch((e) => toast(e.message)); // „Zurück“ statt „Später“
+  const done = async () => { removeEventListener("hashchange", back); await refreshStatus(); signedIn(); };
+  addEventListener("hashchange", back);
+  $("#newpk").onclick = (e) => busy(e.currentTarget, async () => {
+    await registerPasskey(addPasskey); toast(tr("Neuer Passkey gespeichert")); await done();
+  });
+  $("#later").onclick = (e) => busy(e.currentTarget, done);
+}
+const addPasskey = () => api("/api/passkeys/begin", { method: "POST", wait: 15000 });
 
 // ---------------------------------------------------------------- Dokumentliste
 function docTitle(d) { return d.meta.title || (d.meta.doc_type ? trName(d.meta.doc_type) : tr("Dokument")); }
@@ -2307,8 +2363,9 @@ async function viewPasskeys() {
     <div class="section-foot">${tr("Füge für jedes Gerät (z.&nbsp;B. iPad) einen eigenen Passkey hinzu. Passkeys im iCloud-Schlüsselbund oder Google Passwortmanager werden automatisch auf deine anderen Geräte übertragen.")}</div>
     <div class="stack-gap"><p></p><button class="btn" id="add">${icon("plus")} ${tr("Passkey hinzufügen")}</button></div></main>`);
   $("#add").onclick = (e) => busy(e.currentTarget, async () => {
-    await registerPasskey(() => api("/api/passkeys/begin", { method: "POST" }));
-    toast(tr("Passkey hinzugefügt")); viewPasskeys();
+    await registerPasskey(addPasskey);
+    toast(tr("Passkey hinzugefügt"));
+    if (location.hash === "#/passkeys") viewPasskeys();
   });
   $$("[data-del]").forEach((b) => (b.onclick = () => busy(b, async () => { const r = await api(`/api/passkeys/${b.dataset.del}`, { method: "DELETE" }); tokenRevoked(r); viewPasskeys(); })));
 }
@@ -2429,10 +2486,12 @@ async function fetchFile(url) {
   return new File([blob], fileNameFrom(res, url.split("/").pop().split("?")[0]), { type: blob.type || "application/octet-stream" });
 }
 
+const touch = () => matchMedia("(pointer: coarse)").matches;
+
 function saveFile(file) {
   // Desktop: direkt herunterladen. Handy/Tablet: Blatt mit „In Dateien sichern“ und „Herunterladen“,
   // weil iOS/Android einen Download nur nach einem eigenen Tippen zuverlässig erlauben.
-  if (matchMedia("(pointer: coarse)").matches) return offerFile(file, false, true);
+  if (touch()) return offerFile(file, false, true);
   const url = URL.createObjectURL(file);
   const a = document.createElement("a");
   a.href = url; a.download = file.name; a.classList.add("hidden");
@@ -2441,25 +2500,29 @@ function saveFile(file) {
   toast(tr("{0} gespeichert", file.name));
 }
 
+/** Fertige Datei anbieten. „Herunterladen“ steht immer da: canShare sagt in Chrome und Edge auch bei ZIP und Backup ja,
+ *  das Teilen selbst lehnen sie dann ab. Am Mac und unter Windows ist es dort deshalb der Hauptknopf. */
 function offerFile(file, print, save = false) {
   const canShare = !!(navigator.canShare && navigator.canShare({ files: [file] }));
-  const url = URL.createObjectURL(file);
+  const url = URL.createObjectURL(file), pdf = file.type === "application/pdf";
   const size = file.size > 1048576 ? `${fmtNum(file.size / 1048576, 1)} MB` : `${Math.max(1, Math.round(file.size / 1024))} KB`;
+  const share = canShare ? `<button class="btn" id="fshare">${icon(save ? "download" : "share")} ${save ? tr("In Dateien sichern") : print ? tr("Teilen / Sichern / Drucken") : tr("Teilen / Sichern")}</button>` : "";
+  const open = print && !canShare ? `<button class="btn" id="fopen">${icon("printer")} ${tr("Öffnen und drucken")}</button>` : "";
+  const load = `<a class="btn" id="fdl" href="${url}" download="${esc(file.name)}">${icon("download")} ${tr("Herunterladen")}</a>`;
+  const buttons = (touch() || pdf ? [share, open, load] : [load, share]).filter(Boolean);
   const close = openSheet(`${sheetNav(tr("Datei bereit"), tr("Fertig"))}<main>
-    <div class="section-title"></div><div class="group"><div class="cell"><span class="badge-ico bg-gray">${icon(file.type === "application/pdf" ? "pdf" : "archive")}</span>
+    <div class="section-title"></div><div class="group"><div class="cell"><span class="badge-ico bg-gray">${icon(pdf ? "pdf" : "archive")}</span>
       <div class="grow"><div class="ellipsis">${esc(file.name)}</div><div class="sub">${esc(size)}</div></div></div></div>
-    <div class="section-foot">${canShare ? (save ? tr("„In Dateien sichern“ öffnet das Teilen-Menü – dort „In Dateien sichern“ wählen.") : print ? tr("Im Teilen-Menü: „In Dateien sichern“, „Drucken“ oder an eine App senden.") : tr("Im Teilen-Menü: „In Dateien sichern“ oder an eine App senden.")) : ""}</div>
-    <div class="stack-gap"><p></p>
-      ${canShare ? `<button class="btn" id="fshare">${icon(save ? "download" : "share")} ${save ? tr("In Dateien sichern") : print ? tr("Teilen / Sichern / Drucken") : tr("Teilen / Sichern")}</button>` : ""}
-      ${!canShare && print ? `<button class="btn" id="fopen">${icon("printer")} ${tr("Öffnen und drucken")}</button>` : ""}
-      ${!canShare || save ? `<a class="btn ${print || (save && canShare) ? "secondary" : ""}" id="fdl" href="${url}" download="${esc(file.name)}">${icon("download")} ${tr("Herunterladen")}</a>` : ""}
-    </div></main>`, (el) => {
+    <div class="section-foot">${canShare && touch() ? (save ? tr("„In Dateien sichern“ öffnet das Teilen-Menü – dort „In Dateien sichern“ wählen.") : print ? tr("Im Teilen-Menü: „In Dateien sichern“, „Drucken“ oder an eine App senden.") : tr("Im Teilen-Menü: „In Dateien sichern“ oder an eine App senden.")) : ""}</div>
+    <div class="stack-gap"><p></p>${buttons.map((b, i) => (i ? b.replace('class="btn"', 'class="btn secondary"') : b)).join("")}</div></main>`, (el) => {
     const sh = $("#fshare", el);
-    if (sh) sh.onclick = async () => { try { await navigator.share({ files: [file], title: file.name }); } catch (e) { if (e.name !== "AbortError") toast(e.message); } };
+    if (sh) sh.onclick = async () => {
+      try { await navigator.share({ files: [file], title: file.name }); }
+      catch (e) { if (e.name !== "AbortError") toast(tr("Teilen ist mit dieser Datei hier nicht möglich. Bitte „Herunterladen“ verwenden.")); }
+    };
     const op = $("#fopen", el);
     if (op) op.onclick = () => window.open(url, "_blank", "noopener");
-    new MutationObserver((_, obs) => { if (!el.isConnected) { obs.disconnect(); setTimeout(() => URL.revokeObjectURL(url), 60000); } })
-      .observe($("#sheet-root"), { childList: true });
+    onSheetGone(el, () => setTimeout(() => URL.revokeObjectURL(url), 60000));
   });
   return close;
 }
@@ -2468,6 +2531,8 @@ document.addEventListener("click", (e) => {
   const a = e.target.closest("a[data-file]");
   if (!a) return;
   e.preventDefault();
+  // Mit der Maus: gleich in einem neuen Tab, dort druckt der Browser. Das Teilen-Menü am Mac und unter Windows kann das nicht
+  if (a.dataset.file === "print" && !touch()) return window.open(a.href, "_blank", "noopener");
   if (a.dataset.busy) return;
   a.dataset.busy = "1";
   a.classList.add("loading");

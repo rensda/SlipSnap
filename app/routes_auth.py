@@ -150,10 +150,11 @@ def passkey_add_begin(c: AppContext = Depends(ctx), user: CurrentUser = Depends(
     with c.db.connect() as conn:
         row = conn.execute("SELECT * FROM users WHERE id=?", (user.id,)).fetchone()
         existing = [r["id"] for r in conn.execute("SELECT id FROM credentials WHERE user_id=?", (user.id,))]
+        has_passphrase = keys.has_wrap(conn, user.id, "passphrase")  # sonst fragt die App nach einer, falls PRF fehlt
     return _registration_options(
         c, user.session, username=row["username"], display_name=row["display_name"],
         handle=row["webauthn_handle"], exclude=existing, mode="add", user_id=user.id,
-    )
+    ) | {"has_passphrase": has_passphrase}
 
 
 class RegisterFinish(BaseModel):
