@@ -1,0 +1,283 @@
+"""Die Oberfläche in echten Browsern: WebKit (Engine von Safari), Firefox, Edge und Chrome.
+
+Läuft nur, wenn SLIPSNAP_BROWSERS gesetzt ist (z. B. „webkit,firefox“), siehe .github/workflows/browser.yml.
+Passkeys kann kein Browser ohne Gerät: navigator.credentials wird durch einen Schlüssel im Browser ersetzt, dessen
+Antworten der echte Server prüft. So lässt sich auch nachstellen, was Safari macht: gar nicht antworten."""
+from __future__ import annotations
+
+import os
+import socket
+import subprocess
+import threading
+import time
+
+import pytest
+
+BROWSERS = [b for b in os.environ.get("SLIPSNAP_BROWSERS", "").split(",") if b]
+if not BROWSERS:
+    pytest.skip("SLIPSNAP_BROWSERS ist nicht gesetzt", allow_module_level=True)
+
+import httpx  # noqa: E402
+import uvicorn  # noqa: E402
+from selenium import webdriver  # noqa: E402
+from selenium.webdriver.common.by import By  # noqa: E402
+from selenium.webdriver.support.ui import WebDriverWait  # noqa: E402
+
+from app.config import Settings  # noqa: E402
+from app.main import create_app  # noqa: E402
+from conftest import jpeg_bytes  # noqa: E402
+from softauthn import SoftAuthenticator  # noqa: E402
+
+# Ersatz für navigator.credentials. window.pk.mode: ok | hang (Safari: antwortet nie, auch nicht auf abort)
+# | dup (Passkey gibt es schon; Safari nennt dabei keinen Text) | late (PRF erst bei der ersten Anmeldung)
+FAKE = """
+const enc = new TextEncoder(), cat = (...a) => { const l = a.map((x) => new Uint8Array(x)); const o = new Uint8Array(l.reduce((n, x) => n + x.length, 0)); let i = 0; for (const x of l) { o.set(x, i); i += x.length; } return o; };
+const sha = async (x) => new Uint8Array(await crypto.subtle.digest("SHA-256", x)), hex = (s) => Uint8Array.from(s.match(/../g), (h) => parseInt(h, 16));
+const b64 = (x) => btoa(String.fromCharCode(...new Uint8Array(x))).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/, "");
+const pk = window.pk = { mode: "ok", calls: [], keys: window.pk ? window.pk.keys : [] };
+const client = (type, o) => enc.encode(JSON.stringify({ type, challenge: b64(o.challenge), origin: location.origin, crossOrigin: false }));
+const prf = async (k, o) => (await sha(cat(k.id, o.extensions.prf.eval.first))).buffer;
+const int = (x) => { let i = 0; while (i < 31 && !x[i]) i++; x = x.slice(i); if (x[0] & 128) x = cat([0], x); return cat([2, x.length], x); };
+async function answer(kind, { publicKey: o, signal }) {
+  pk.calls.push(kind);
+  if (pk.mode === "hang" || (pk.mode === "late-hang" && kind === "get")) return new Promise(() => {});
+  if (pk.mode === "dup") throw new DOMException("", "InvalidStateError");
+  if (kind === "create") {
+    const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign"]);
+    const pub = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)), id = crypto.getRandomValues(new Uint8Array(16));
+    const key = { id, key: pair.privateKey, user: o.user.id }; pk.keys.push(key);
+    const auth = cat(await sha(enc.encode(o.rp.id)), [0x45, 0, 0, 0, 0], new Uint8Array(16), [0, 16], id,
+      hex("a5010203262001215820"), pub.slice(1, 33), hex("225820"), pub.slice(33));
+    const att = cat(hex("a363666d74646e6f6e656761747453746d74a0686175746844617461"), [0x58, auth.length], auth);
+    const out = pk.mode.startsWith("late") ? { enabled: true } : { enabled: true, results: { first: await prf(key, o) } };
+    return { id: b64(id), rawId: id.buffer, type: "public-key", getClientExtensionResults: () => ({ prf: out }),
+      response: { clientDataJSON: client("webauthn.create", o).buffer, attestationObject: att.buffer, getTransports: () => ["internal"] } };
+  }
+  const key = pk.keys[pk.keys.length - 1], auth = cat(await sha(enc.encode(o.rpId)), [5, 0, 0, 0, 0]), cd = client("webauthn.get", o);
+  const s = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key.key, cat(auth, await sha(cd))));
+  const r = int(s.slice(0, 32)), t = int(s.slice(32));
+  const first = pk.mode === "noprf" ? {} : { prf: { results: { first: await prf(key, o) } } };
+  return { id: b64(key.id), rawId: key.id.buffer, type: "public-key", getClientExtensionResults: () => first,
+    response: { clientDataJSON: cd.buffer, authenticatorData: auth.buffer, signature: cat([0x30, r.length + t.length], r, t).buffer, userHandle: key.user } };
+}
+window.PublicKeyCredential = window.PublicKeyCredential || function () {};
+Object.defineProperty(navigator, "credentials", { configurable: true, value: { create: (o) => answer("create", o), get: (o) => answer("get", o) } });
+if (typeof askBrowser === "function") askBrowser.hint = 300;
+document.styleSheets[0].insertRule("*, *::before { animation: none !important; transition: none !important }"); // sonst geht ein Klick daneben
+window.errors = window.errors || [];
+window.addEventListener("error", (e) => window.errors.push(e.message)); window.addEventListener("unhandledrejection", (e) => window.errors.push(String(e.reason)));
+"""
+
+
+def start(name: str):
+    if name == "webkit":  # WebKitGTK: Paket webkit2gtk-driver, braucht einen Bildschirm (xvfb-run)
+        from selenium.webdriver.webkitgtk.options import Options
+        from selenium.webdriver.webkitgtk.service import Service
+        o = Options()
+        o.binary_location = os.environ.get("WEBKIT_BROWSER", "/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/MiniBrowser")
+        o.add_argument("--automation")
+        o.set_capability("browserName", "MiniBrowser")
+        o.set_capability("acceptInsecureCerts", True)
+        return webdriver.WebKitGTK(options=o, service=Service(os.environ.get("WEBKIT_DRIVER", "/usr/bin/WebKitWebDriver")))
+    kind = {"firefox": "Firefox", "edge": "Edge", "chrome": "Chrome"}[name]
+    module = getattr(webdriver, name)
+    o = getattr(webdriver, f"{kind}Options")()
+    o.accept_insecure_certs = True
+    if os.environ.get(f"{name.upper()}_BROWSER"):
+        o.binary_location = os.environ[f"{name.upper()}_BROWSER"]
+    for arg in ("-headless",) if name == "firefox" else ("--headless=new", "--no-sandbox"):
+        o.add_argument(arg)
+    path = os.environ.get(f"{name.upper()}_DRIVER")
+    return getattr(webdriver, kind)(options=o, service=module.service.Service(path) if path else None)
+
+
+@pytest.fixture(scope="module", params=BROWSERS)
+def driver(request):
+    d = start(request.param)
+    d.set_window_size(1100, 800)
+    yield d
+    d.quit()
+
+
+@pytest.fixture(scope="module")
+def tls(tmp_path_factory):
+    d = tmp_path_factory.mktemp("tls")
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost", "-addext",
+                    "subjectAltName=DNS:localhost", "-keyout", d / "key.pem", "-out", d / "cert.pem"], check=True, capture_output=True)
+    return d
+
+
+class Page:
+    """Die App in einem Browser, angemeldet als erster Benutzer (Admin) mit zwei Passkeys."""
+
+    def __init__(self, driver, origin):
+        self.d, self.origin = driver, origin
+        self.api = httpx.Client(base_url=origin, headers={"Origin": origin}, verify=False, trust_env=False, timeout=30)
+        self.auth = SoftAuthenticator("localhost", origin)
+        self.code = self.register("/api/setup/begin", username="anna", display_name="Anna")["recovery_code"]
+        self.register("/api/passkeys/begin")
+
+    def register(self, path, **json):
+        r = self.api.post(path, json=json or None).json()
+        cred, cid = self.auth.create(r["options"])
+        r = self.api.post("/api/register/finish", json={"credential": cred, "prf_output": self.auth.prf_output(cid, r["prf_salt"])})
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    def passkeys(self):
+        return len(self.api.get("/api/passkeys").json()["passkeys"])
+
+    def open(self, path="#/", login=False):
+        self.d.get(self.origin + "/static/styles.css")
+        self.d.delete_all_cookies()
+        self.d.execute_script("localStorage.clear(); localStorage.setItem('slipsnap.lang', 'de')")
+        if login:
+            self.d.add_cookie({"name": "slipsnap_sid", "value": self.api.cookies["slipsnap_sid"], "path": "/", "secure": True})
+        self.d.get(f"{self.origin}/{path}")
+        self.wait("const a = document.querySelector('#app'); return !!a && !!a.innerHTML")
+        self.d.execute_script(FAKE)
+
+    def js(self, code, *args):
+        return self.d.execute_script(code, *args)
+
+    def mode(self, mode):
+        self.js("pk.mode = arguments[0]; pk.calls = []", mode)
+
+    def wait(self, code, seconds=6):
+        return WebDriverWait(self.d, seconds, 0.05).until(lambda d: d.execute_script(code), code)
+
+    def click(self, css):
+        self.wait(f"const b = document.querySelector('{css}'); return b && !b.disabled")
+        self.d.find_element(By.CSS_SELECTOR, css).click()
+
+    def free(self, css):
+        """Der Knopf dreht sich nicht mehr"""
+        return self.wait(f"const b = document.querySelector('{css}'); return b && !b.disabled && !b.querySelector('.spinner')")
+
+    def title(self, text):
+        return self.wait(f"const t = document.querySelector('#app .title-inline, #app h1'); return t && t.textContent.includes('{text}')")
+
+
+@pytest.fixture
+def page(driver, tls, tmp_path):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    origin = f"https://localhost:{port}"
+    app = create_app(Settings(data_dir=tmp_path / "data", master_key_file=tmp_path / "keys" / "master.key", rp_id="localhost",
+                              rp_name="SlipSnap", origin=origin, version="test", max_upload_mb=5, session_days=1), start_scheduler=False)
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning",
+                                           ssl_certfile=str(tls / "cert.pem"), ssl_keyfile=str(tls / "key.pem"), timeout_graceful_shutdown=1))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    while not server.started:
+        assert thread.is_alive()
+        time.sleep(0.02)
+    yield Page(driver, origin)
+    driver.get("about:blank")
+    server.should_exit = True
+    thread.join(20)
+    app.state.ctx.ocr.wait(60)
+
+
+# ---------------------------------------------------------------- Passkeys
+
+def test_add_passkey(page):
+    page.open("#/passkeys", login=True)
+    page.click("#add")
+    page.wait("return document.querySelectorAll('[data-del]').length === 3")
+    assert page.passkeys() == 3
+
+
+def test_add_passkey_when_the_browser_never_answers(page):
+    """Safari zeigt manchmal kein Fenster und antwortet nie: abbrechen können, und der nächste Versuch klappt"""
+    page.open("#/passkeys", login=True)
+    page.mode("hang")
+    page.click("#add")
+    page.wait("return document.querySelector('.sheet') && document.querySelector('.sheet').textContent.includes('Kein Fenster')")
+    page.click(".sheet [data-close]")
+    page.free("#add")
+    assert page.js("return !document.querySelector('.sheet')")
+    page.mode("ok")
+    page.click("#add")
+    page.wait("return document.querySelectorAll('[data-del]').length === 3")
+
+
+def test_passkey_request_ends_by_itself(page):
+    page.open("#/passkeys", login=True)
+    page.js("askBrowser.limit = 600")
+    page.mode("hang")
+    page.click("#add")
+    page.free("#add")
+    assert "nicht geantwortet" in page.js("return document.querySelector('#toast').textContent")
+    assert page.js("return !document.querySelector('.sheet')")
+
+
+def test_leaving_the_page_ends_the_passkey_request(page):
+    page.open(login=False)
+    page.mode("hang")
+    page.click("#login")
+    page.wait("return pk.calls.length === 1")
+    page.js("location.hash = '#/wiederherstellen'")
+    page.title("Wiederherstellen")
+    page.js("location.hash = '#/'")
+    page.mode("ok")
+    page.free("#login")
+    assert page.js("return !document.querySelector('.sheet')")
+
+
+def test_existing_passkey_is_explained(page):
+    page.open("#/passkeys", login=True)
+    page.mode("dup")
+    page.click("#add")
+    page.wait("return document.querySelector('#toast').textContent.includes('schon einen Passkey')")
+    page.free("#add")
+
+
+@pytest.mark.parametrize("mode", ["ok", "hang", "later"])
+def test_recovery_key_signs_in_whatever_the_passkey_does(page, mode):
+    page.open("#/wiederherstellen")
+    page.mode("hang" if mode == "hang" else "ok")
+    page.js("document.querySelector('#un').value = 'anna'; document.querySelector('#rc').value = arguments[0]", page.code)
+    page.click("#go")
+    page.wait("return !!document.querySelector('#newpk')")  # angemeldet, der Passkey kommt mit einem eigenen Tipp
+    assert page.js("return pk.calls.length") == 0
+    if mode != "later":
+        page.click("#newpk")
+    if mode == "hang":
+        page.click(".sheet [data-close]")
+        page.free("#newpk")
+    if mode != "ok":
+        page.click("#later")
+    page.title("Dokumente")
+    assert page.passkeys() == (3 if mode == "ok" else 2)
+
+
+def test_prf_only_after_a_second_answer(page):
+    """Manche Geräte liefern den Schlüssel erst beim Anmelden. Bleibt das aus, geht es mit der Passphrase weiter."""
+    page.open("#/passkeys", login=True)
+    page.mode("late")
+    page.click("#add")
+    page.wait("return document.querySelectorAll('[data-del]').length === 3")
+    page.js("askBrowser.limit = 600")
+    page.mode("late-hang")
+    page.click("#add")
+    page.wait("return !!document.querySelector('#pp1')")
+    page.js("document.querySelector('#pp1').value = document.querySelector('#pp2').value = 'lange passphrase'")
+    page.click("#ppok")
+    page.wait("return document.querySelectorAll('[data-del]').length === 4")
+
+
+def test_sign_in_and_cancelled_unlock(page):
+    page.open("#/passkeys", login=True)
+    page.click("#add")
+    page.wait("return document.querySelectorAll('[data-del]').length === 3")
+    page.d.delete_all_cookies()
+    page.js("sessionLost()")
+    page.mode("noprf")  # Passkey stimmt, liefert aber keinen Schlüssel: „Entsperren“ fragt danach
+    page.click("#login")
+    page.click(".sheet [data-close]")
+    page.free("#login")
+    page.mode("ok")
+    page.click("#login")
+    page.title("Passkeys")  # dort, wo man abgemeldet wurde
