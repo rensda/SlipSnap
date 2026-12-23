@@ -25,6 +25,7 @@ import uvicorn  # noqa: E402
 from selenium import webdriver  # noqa: E402
 from selenium.webdriver.common.by import By  # noqa: E402
 from selenium.webdriver.support.ui import WebDriverWait  # noqa: E402
+from urllib3.exceptions import ReadTimeoutError  # noqa: E402
 
 from app.config import Settings  # noqa: E402
 from app.main import create_app  # noqa: E402
@@ -100,8 +101,15 @@ def start(name: str):
 
 @pytest.fixture(scope="module", params=BROWSERS)
 def driver(request):
-    d = start(request.param)
-    d.set_window_size(1100, 800)
+    for last in (False, True):
+        d = start(request.param)
+        try:
+            d.set_window_size(1100, 800)
+            break
+        except ReadTimeoutError:  # Edge hing auf GitHub schon beim Start, bevor SlipSnap offen war
+            d.service.stop()
+            if last:
+                raise
     print(request.param, d.capabilities.get("browserVersion"), d.execute_script("return navigator.userAgent"))
     yield d
     d.quit()
