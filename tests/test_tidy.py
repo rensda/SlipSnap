@@ -121,6 +121,19 @@ def test_receipt_cut_off_by_the_photo():
     assert lines_left(out) >= len(seen)
 
 
+def test_table_in_a_dent_of_the_paper_is_filled():
+    """In einer Delle im oberen Rand ist der Tisch zu sehen, dort heller als ringsum: trotzdem kein Teil des Belegs."""
+    sheet = paper()
+    table = plain_table(color=(170, 125, 80))
+    top = table.shape[0] // 2 - PAPER[1] // 2
+    table[:top - 10] = (60, 44, 30)
+    img, texts, _ = photo(table)
+    ImageDraw.Draw(img).polygon([(500, top - 1), (740, top - 1), (700, top + 26), (540, top + 26)], fill=(170, 125, 80))
+    out = tidy.tidy(img, detect=lambda im: texts)
+    assert abs(out.height / sheet.height - 1) < 0.03
+    assert table_share(out) < 0.001
+
+
 def boxes_on(img: Image.Image, lines=LINES, size=PAPER) -> np.ndarray:
     """Textzeilen eines Bildes, das genau den Beleg zeigt."""
     lines = np.float32([[[x0, y0], [x1, y0], [x1, y1], [x0, y1]] for x0, y0, x1, y1 in lines])

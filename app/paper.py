@@ -480,12 +480,13 @@ def _own(S, q):
     out, own = (page == 0) & (S.valid > 0), np.zeros_like(S.mask)
     n, cc, st, _ = cv2.connectedComponentsWithStats(page & S.valid & (1 - S.mask), connectivity=4)
     for j in range(1, n):
-        if st[j, 4] < 30:
+        if min(st[j, 2:]) < 6:                       # schmale Splitter sind immer Tisch oder Schatten
             continue
         m = cc == j
         rim = (cv2.dilate(m.astype(np.uint8), np.ones((21, 21), np.uint8)) > 0) & out
         rim = rim if rim.sum() > 20 else out
-        if not rim.any() or (np.abs(np.median(S.g[m], 0) - np.median(S.g[rim], 0))[:3] > [.7, .15, .15]).any():
+        same = (np.abs(S.g[rim] - np.median(S.g[m], 0))[:, :3] < [.35, .08, .08]).all(1)
+        if not rim.any() or same.mean() < .03:
             own[m] = 1
     return own
 
