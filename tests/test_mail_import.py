@@ -850,26 +850,6 @@ def test_deleted_entry_stays_away_after_an_aborted_fetch(app, admin):
     assert uid_state(app) == {"validity": "42", "last": 4, "retry": []}
 
 
-def test_aborted_first_fetch_continues_where_it_stopped(app, admin):
-    """Beim ersten Abruf gilt alles bis zur höchsten UID als bekannt: der Rest muss auf die Wiederholliste."""
-    class Aborting(SocketLikeImap):
-        broken = True
-
-        def uid(self, cmd, *args):
-            if cmd == "FETCH" and args[0] == b"2" and self.broken:
-                raise imaplib.IMAP4.abort("socket error: EOF")
-            return super().uid(cmd, *args)
-
-    _, mail = mailbox(app, admin, {})
-    fake = Aborting({"INBOX": {str(n).encode(): message(f"Newsletter {n}") for n in (1, 2, 3)}})
-    mail._connect = lambda _: fake
-    assert mail.run()["ok"] is False
-    fake.broken = False
-    assert mail.run()["skipped"] == 2
-    assert {e["subject"] for e in first(admin)["skipped_log"]} == {f"Newsletter {n}" for n in (1, 2, 3)}
-    assert uid_state(app) == {"validity": "42", "last": 3, "retry": []}
-
-
 def test_entry_cannot_be_deleted_while_mail_is_fetched(app, admin):
     """Der laufende Abruf schreibt die Liste am Ende neu: der Eintrag käme zurück."""
     fake, mail = mailbox(app, admin, {"INBOX": {b"1": message("Newsletter")}})

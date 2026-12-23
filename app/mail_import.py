@@ -568,7 +568,8 @@ class MailImporter:
             validity = _uidvalidity(conn)
             st = state.get(folder)
             again: list[int] = []
-            if not st or st.get("validity") != validity or "last" not in st:
+            known = bool(st) and st.get("validity") == validity and "last" in st
+            if not known:
                 typ, data = conn.uid("SEARCH", None, "UNSEEN")
                 todo = _uids(data) if typ == "OK" else []
                 typ, data = conn.uid("SEARCH", None, "ALL")
@@ -596,13 +597,11 @@ class MailImporter:
             retry = []
 
             def save(done):
-                """Nach jeder Nachricht, damit sie auch erledigt ist, wenn die Verbindung bei einer späteren abbricht.
-                Was noch nicht dran kam: neuere über „last“, ältere über die Wiederholliste."""
+                """Was noch nicht dran kam: neuere über „last“, ältere über die Wiederholliste."""
                 last = max([start_last] + run_now[:done])
                 state[folder] = {"validity": validity, "last": last,
                                  "retry": [u for u in todo[done:] if u <= last] + retry}
 
-            save(0)
             for done, uid in enumerate(run_now, 1):
                 begin(uid, validity, folder)
                 outcome = self._one(conn, str(uid).encode(), folder, owner, result, note_skip,
@@ -610,7 +609,9 @@ class MailImporter:
                                     body_pdf=cfg.get("body_pdf", True))
                 if outcome == "retry":
                     retry.append(uid)
-                save(done)
+                if known:  # damit sie auch erledigt ist, wenn die Verbindung bei einer späteren abbricht
+                    save(done)
+            save(len(run_now))
             if budget <= 0:
                 break
         if missing:
