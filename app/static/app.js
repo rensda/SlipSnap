@@ -1425,10 +1425,11 @@ async function viewDoc(id) {
       <a href="${esc(pdfUrl(id, "download=true"))}" data-file>${icon("share")}<span>${tr("Teilen")}</span></a>
       <a href="${esc(pdfUrl(id))}" data-file="print">${icon("printer")}<span>${tr("Drucken")}</span></a>
       <a href="${esc(pdfUrl(id, "download=true"))}" data-file="save">${icon("download")}<span>${tr("Als PDF")}</span></a>
-      <button id="reocr"${d.ocr_status === "pending" ? ' class="off"' : ""}>${icon("search")}<span>${tr("Text neu")}</span></button>
-      ${d.pages.some((p) => p.mime !== "application/pdf") ? `<button id="crop"${d.ocr_status === "pending" ? ' class="off"' : ""}>${icon("crop")}<span>${tr("Zuschneiden")}</span></button>` : ""}
+      <button id="reocr"></button>
+      ${d.pages.some((p) => p.mime !== "application/pdf") ? `<button id="crop">${icon("crop")}<span>${tr("Zuschneiden")}</span></button>` : ""}
       ${d.is_owner || state.user.is_admin ? `<button id="del" class="danger">${icon("trash")}<span>${tr("Löschen")}</span></button>` : ""}
     </div>
+    <div class="doc-state warn" id="ocrState" role="status"></div>
     <div class="group">
       <div class="cell"><label for="t">${tr("Titel")}</label><input id="t" value="${esc(d.meta.title)}" placeholder="${esc(trName(d.meta.doc_type))}"></div>${sugg.title || ""}
       <div class="cell"><label for="mer">${tr("Händler")}</label><input id="mer" value="${esc(d.meta.merchant ?? d.meta.title ?? "")}" placeholder="${tr("z. B. BILLA")}"></div>${sugg.merchant || ""}
@@ -1489,7 +1490,21 @@ async function viewDoc(id) {
     // zurück zur Liste, der gesicherte Beleg wird dort kurz hervorgehoben (außer man ist schon woanders)
     if (location.hash === `#/dokument/${id}`) { state.flash = id; location.hash = "#/"; } else if ($("#list")) loadDocs();
   });
-  $("#reocr").onclick = (e) => busy(e.currentTarget, async () => { await api(`${url}/ocr`, { method: "POST" }); await refresh(true); });
+  // Stand der Texterkennung zeigt der Knopf selbst, darunter steht nur ein Fehler
+  const ocrState = () => {
+    const on = d.ocr_status === "pending", b = $("#reocr");
+    if (!b.disabled) b.innerHTML = on ? `<span class="spinner"></span><span>${tr("Läuft…")}</span>` : `${icon("search")}<span>${tr("Text neu")}</span>`;
+    b.classList.toggle("working", on);
+    if (on) b.setAttribute("aria-label", tr("Text wird erkannt…")); else b.removeAttribute("aria-label");
+    if ($("#crop")) $("#crop").classList.toggle("off", on);
+    $("#ocrState").textContent = d.ocr_status === "failed" ? tr("Texterkennung fehlgeschlagen") : "";
+  };
+  ocrState();
+  let reading = false; // hier angestoßen: am Ende kurz melden
+  $("#reocr").onclick = async (e) => {
+    await busy(e.currentTarget, async () => { await api(`${url}/ocr`, { method: "POST" }); reading = true; await refresh(true); });
+    if (view.isConnected) ocrState();
+  };
   // „Zuschneiden“ (nur bei Fotos). Danach holt derselbe Knopf das alte Foto zurück, solange die Ansicht offen ist
   const crop = $("#crop");
   let cropped = [];
@@ -1551,7 +1566,7 @@ async function viewDoc(id) {
     steady(() => {
       $(".doc-nav .title-inline").textContent = docTitle(d);
       $("#t").placeholder = trName(d.meta.doc_type);
-      for (const b of [$("#reocr"), $("#crop")]) if (b) b.classList.toggle("off", d.ocr_status === "pending");
+      ocrState();
       needOption($("#ty"), d.meta.doc_type, trName(d.meta.doc_type));
       for (const c of [d.meta.currency, (d.meta.extracted || {}).currency]) needOption($("#cu"), c, c);
       if (d.category) needOption($("#ca"), d.category.id, trName(d.category.name));
@@ -1575,6 +1590,10 @@ async function viewDoc(id) {
     });
     wireSuggestions(); wireQr();
     if (newPages) loadPages(true);
+    if (reading && d.ocr_status !== "pending") {
+      reading = false;
+      if (d.ocr_status !== "failed") hud(tr("Text erkannt"));
+    }
   };
   const refresh = async (always = false) => {
     const n = await api(url);
@@ -1631,14 +1650,15 @@ async function viewDoc(id) {
 
 // Was die Erkennung gefunden hat (wird nach der Texterkennung an Ort und Stelle erneuert)
 function foundHtml(d) {
+  const pending = d.ocr_status === "pending"; // das zeigt schon der Knopf „Text neu“
   return `${itemsHtml(d.meta)}
-    ${rksvHtml(d.meta.rksv, d.ocr_status === "pending")}
-    <div class="group">
-      ${d.ocr_status === "pending" ? `<div class="cell sub"><span class="spinner dark"></span> ${tr("Text wird erkannt…")}</div>`
+    ${rksvHtml(d.meta.rksv, pending)}
+    ${pending && !d.meta.ai ? "" : `<div class="group">
+      ${pending ? ""
         : d.ocr_status === "failed" ? `<div class="cell sub warn">${tr("Texterkennung fehlgeschlagen")}</div>`
         : d.text && d.text.trim() ? `<details class="cell stack"><summary>${tr("Erkannter Text")} <span class="sub">· ${tr("{0} Zeilen", esc(d.text.trim().split("\n").length))}</span></summary><pre class="ocr">${esc(d.text.trim())}</pre></details>`
         : `<div class="cell sub">${tr("Kein Text gefunden")}</div>`}
-      ${d.meta.ai ? `<div class="cell sub">${tr("KI: {0} · {1}", esc(trMsg(d.meta.ai.provider)), esc(d.meta.ai.model))}</div>` : ""}</div>`;
+      ${d.meta.ai ? `<div class="cell sub">${tr("KI: {0} · {1}", esc(trMsg(d.meta.ai.provider)), esc(d.meta.ai.model))}</div>` : ""}</div>`}`;
 }
 
 // Vorschau: eine Karte je Datei. Bei mehreren Dateien (z. B. Mail-Anhänge) trägt jede Karte
