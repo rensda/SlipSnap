@@ -413,7 +413,7 @@ async function loadCategories(force = false) {
   return state.categories;
 }
 async function loadTypes() {
-  if (!state.types) state.types = (await api("/api/docs/types")).types;
+  if (!state.types) ({ types: state.types, deposits: state.deposits } = await api("/api/docs/types"));
   return state.types;
 }
 function categoryOptions(selected, firstLabel = tr("Keine"), firstValue = "") {
@@ -1363,7 +1363,7 @@ const DOC_FIELDS = {
   title: ["#t", (d) => d.meta.title],
   merchant: ["#mer", (d) => d.meta.merchant ?? d.meta.title],
   doc_date: ["#dt", (d) => d.meta.doc_date, (v) => v || null],
-  amount: ["#am", (d) => amountIn(d.meta.amount), (v) => amountOut(v.trim()) || null],
+  amount: ["#am", (d) => amountIn(d.meta.plain_amount ?? d.meta.amount), (v) => amountOut(v.trim()) || null],
   currency: ["#cu", (d) => d.meta.currency || "EUR"],
   uncounted: ["#cnt", (d) => !d.meta.uncounted, (v) => !v],
   doc_type: ["#ty", (d) => d.meta.doc_type],
@@ -1373,11 +1373,12 @@ const DOC_FIELDS = {
   tags: ["#tg", (d) => (d.meta.tags || []).join(", "), (v) => v.split(",").map((t) => t.trim()).filter(Boolean)],
   notes: ["#n", (d) => d.meta.notes],
 };
-const readField = (el) => (el.type === "checkbox" ? el.checked : el.matches(".segmented") ? $(".on", el).dataset.v : el.value);
+// plain: Betrag ohne das Minus, das ein Pfandbon immer bekommt (siehe showAmount)
+const readField = (el) => (el.type === "checkbox" ? el.checked : el.matches(".segmented") ? $(".on", el).dataset.v : el.plain ?? el.value);
 function setField(el, v) {
   if (el.type === "checkbox") el.checked = v;
   else if (el.matches(".segmented")) $$("button", el).forEach((b) => b.classList.toggle("on", b.dataset.v === v));
-  else el.value = v ?? "";
+  else { el.value = v ?? ""; if ("plain" in el) el.plain = el.value; }
 }
 // Eintrag ergänzen, den es beim Öffnen des Dokuments noch nicht gab
 function needOption(sel, value, label) {
@@ -1459,6 +1460,19 @@ async function viewDoc(id) {
     a.dispatchEvent(new Event("input", { bubbles: true }));
     if (!v) a.focus();
   };
+  // Pfandbon: Geld zurück, der Betrag zählt immer als Minus. Dafür sorgt der Server, hier ist es schon vor dem Sichern zu
+  // sehen. Gesichert wird der Betrag ohne dieses Minus, damit er mit einer anderen Art wieder stimmt.
+  const am = $("#am");
+  const isDeposit = () => ($("#ty").value === d.meta.doc_type ? "plain_amount" in d.meta : state.deposits.includes($("#ty").value));
+  const bare = (v) => v.replace(/^\s*[-−]\s*/, "");
+  const showAmount = (force) => { // force: Der Wert kommt nicht vom Tippen, dann auch im aktiven Feld zeigen
+    $("#neg").disabled = isDeposit();
+    if (force === true || document.activeElement !== am) am.value = isDeposit() && /[1-9]/.test(am.plain) ? `-${bare(am.plain)}` : am.plain;
+  };
+  setField(Object.assign(am, { plain: "" }), DOC_FIELDS.amount[1](d));
+  am.addEventListener("input", () => { am.plain = isDeposit() ? bare(am.value) : am.value; });
+  am.addEventListener("blur", showAmount);
+  $("#ty").addEventListener("change", showAmount);
   const view = $(".doc-main");
   const fields = Object.entries(DOC_FIELDS).map(([k, [sel, from, to]]) => ({ k, el: $(sel), from, to: to || ((v) => v) })).filter((f) => f.el);
   const saved = Object.fromEntries(fields.map((f) => [f.k, readField(f.el)])); // Stand am Server, wie ihn das Feld zeigt
@@ -1476,6 +1490,7 @@ async function viewDoc(id) {
     toast(tr("Nicht gesicherte Eingaben sind wieder da"));
   }
   state.draft = null;
+  showAmount();
   $("#save").onclick = (e) => busy(e.currentTarget, async () => {
     document.activeElement.blur(); // Safari lässt das Feld aktiv: erst nachfüllen, was update() dafür aufgeschoben hat
     if (d.ocr_status === "pending" && mine().amount) {
@@ -1529,8 +1544,9 @@ async function viewDoc(id) {
     if (field === "title") $("#t").value = value;
     if (field === "merchant") $("#mer").value = value;
     if (field === "doc_date") $("#dt").value = value;
-    if (field === "amount") { $("#am").value = amountIn(value); $("#cu").value = d.meta.extracted.currency || "EUR"; }
+    if (field === "amount") { setField(am, amountIn(value)); $("#cu").value = d.meta.extracted.currency || "EUR"; }
     if (field === "doc_type") $("#ty").value = value;
+    showAmount(field === "amount");
     b.closest(".sugg-row").remove();
     haptic();
     toast(tr("Übernommen – zum Speichern auf „Sichern“ tippen"));
@@ -1561,7 +1577,7 @@ async function viewDoc(id) {
   const images = (x) => x.pages.map((p) => `${x.updated_at || ""}-${p.size}`); // Bild-Adressen: neu nach Drehen und Zuschneiden
   const newImages = (n) => String(images(n)) !== String(images(d));
   const update = (n) => {
-    const newPages = newImages(n);
+    const newPages = newImages(n), old = d;
     d = n;
     steady(() => {
       $(".doc-nav .title-inline").textContent = docTitle(d);
@@ -1578,7 +1594,12 @@ async function viewDoc(id) {
             saved.currency = v;
             // Betrag danach doch noch geändert: neu entscheiden
             $("#am").addEventListener("blur", () => { if (!converted() && readField(f.el) === was) saved.currency = was; fill(); }, { once: true });
-          } else if (readField(f.el) === saved[f.k]) { setField(f.el, v); saved[f.k] = readField(f.el); }
+          } else if (readField(f.el) === saved[f.k]) {
+            setField(f.el, v);
+            saved[f.k] = readField(f.el);
+            return showAmount(f.k === "amount");
+          } else if (f.k !== "currency" && String(v) !== String(f.from(old))) saved[f.k] = null; // selbst gewählt: immer mitsichern
+          showAmount();
         };
         // gerade angetippt: nichts unter dem Finger ändern, erst beim Verlassen des Feldes (Währung: auch des Betrags)
         const act = [f.el, f.k === "currency" && $("#am")].find((el) => el === document.activeElement);
@@ -1690,10 +1711,10 @@ function suggestionChips(d) {
   [
     ["merchant", ex.merchant, d.meta.merchant ?? d.meta.title, ex.merchant],
     ["doc_date", ex.date, d.meta.doc_date, fmtDate(ex.date)],
-    ["amount", ex.amount, d.meta.amount, fmtAmount(ex.amount, ex.currency)],
+    ["amount", ex.amount, d.meta.amount, fmtAmount(ex.amount, ex.currency), ex.plain_amount],
     ["doc_type", ex.doc_type, d.meta.doc_type, trName(ex.doc_type)],
-  ].filter(([f, v, cur]) => v && (v !== cur || (f === "amount" && (ex.currency || "EUR") !== (d.meta.currency || "EUR")))).forEach(([f, v, , shown]) => {
-    out[f] = `<div class="sugg-row"><button class="chip sugg" data-apply="${f}" data-value="${esc(v)}">${icon("check")}<span>${tr("Erkannt: <b>{0}</b>", esc(shown))}</span></button></div>`;
+  ].filter(([f, v, cur]) => v && (v !== cur || (f === "amount" && (ex.currency || "EUR") !== (d.meta.currency || "EUR")))).forEach(([f, v, , shown, plain]) => {
+    out[f] = `<div class="sugg-row"><button class="chip sugg" data-apply="${f}" data-value="${esc(plain ?? v)}">${icon("check")}<span>${tr("Erkannt: <b>{0}</b>", esc(shown))}</span></button></div>`;
   });
   return out;
 }

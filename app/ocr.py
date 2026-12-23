@@ -111,7 +111,7 @@ def _complete(text: str, other: str) -> str:
     """Felder, die nur die andere Lesart erkannt hat, aus ihr ergänzen: deren Zeile wird
     angehängt (Händler vorangestellt). Bei schwierigen Fotos liest oft jede Lesart einen
     anderen Teil richtig („Bon 10-12-2026“ hier, „Gesamt 84,20“ dort)."""
-    from .extract import bounded, extract, find_amount, find_date, find_merchant
+    from .extract import DEPOSIT, bounded, extract, find_amount, find_date, find_merchant
 
     have, alt = extract(text), extract(other)
     lines = [l for l in other.splitlines() if l.strip()]
@@ -123,10 +123,13 @@ def _complete(text: str, other: str) -> str:
     if not have["amount"] and alt["amount"]:
         for i in range(len(lines)):
             pair = bounded("\n".join(lines[i:i + 2]))
-            if (a := find_amount(pair)) is not None and f"{a:.2f}" == alt["amount"]:
+            if (a := find_amount(pair)) is not None and f"{a:.2f}" == alt["amount"].lstrip("-"):
                 tail += lines[i:i + 2]
                 break
-    return "\n".join(head + [text.rstrip()] + tail) if head or tail else text
+    full = "\n".join(head + [text.rstrip()] + tail) if head or tail else text
+    if alt["doc_type"] != DEPOSIT and full != text and extract(full)["doc_type"] == DEPOSIT:
+        return other  # Die andere Lesart sieht den Einkauf, von dem hier nur die Zeile mit dem Pfandbon ankäme
+    return full
 
 
 RAPID_MAX_SIDE = 2000  # größere Bilder verkleinert RapidOCR selbst auf diese Länge

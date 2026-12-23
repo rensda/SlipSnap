@@ -19,6 +19,7 @@ const EN = {
   "Energie & Telefon": "Energy & phone",
   "Sonstiges": "Other",
   "Kassenbon": "Receipt",
+  "Pfandbon": "Deposit return slip",
   "Rechnung": "Invoice",
   "Vertrag": "Contract",
   "Behörde": "Official letter",

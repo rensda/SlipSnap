@@ -14,7 +14,7 @@ from decimal import Decimal, InvalidOperation
 
 from PIL import Image, ImageOps
 
-from .extract import MAX_AMOUNT
+from .extract import DEPOSIT, MAX_AMOUNT
 
 log = logging.getLogger("slipsnap.rksv")
 
@@ -56,8 +56,10 @@ def parse(text: str) -> dict | None:
 def prefer(found: dict, receipt: dict | None) -> dict:
     """Erkannte Felder mit den exakten Werten aus dem QR-Code überschreiben."""
     if receipt:
+        # Den Code druckt nur eine Kassa, nie der Leergutautomat: Es ist ein Einkauf, der Pfandbon steht nur darauf
+        bought = found.get("doc_type") == DEPOSIT and not receipt["amount"].startswith("-")
         found.update(date=receipt["date"], amount=receipt["amount"], currency="EUR",
-                     doc_type=found.get("doc_type") or "Kassenbon")
+                     doc_type="Kassenbon" if bought else found.get("doc_type") or "Kassenbon")
     return found
 
 
