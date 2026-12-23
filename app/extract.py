@@ -413,7 +413,8 @@ def read_slip(text: str) -> dict | None:
     nameless = any(i["name"] == NAMELESS for i in counted)
     # Der Gesamtbetrag kann neben irgendetwas gerutscht sein. Fehlt bei einem Posten der Name, darf das nur die Handelskette sein
     if counted and named <= {total := _listed(counted)} == {max(printed, default=None)} and all(
-            _is_container(i) or Decimal(i["price"]) == total and (not nameless or _CHAIN.fullmatch(i["name"].lower())) for i in items) and (
+            _is_container(i) or Decimal(i["price"]) == total and (
+                not nameless or _CHAIN.fullmatch(re.sub(r"[\W_]+", "", i["name"].lower()))) for i in items) and (
             not nameless or _explained(lines[:end], amounts, counted, total)):
         items, totals = counted, {total}  # die Rechnung geht auf, auch wenn die Beträge rechts verrutscht sind
     elif title is not None:
