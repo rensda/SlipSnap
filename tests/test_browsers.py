@@ -442,7 +442,7 @@ def test_start_page_leads_to_the_documents(page):
     page.wait(f"return document.querySelector('#home h1').textContent !== '{now}' && !document.querySelector('#hnext').disabled")
     page.js("showMonth('2024-02')")
     page.wait("return document.querySelector('#home h1').textContent.includes('Februar')")
-    page.wait("return document.querySelector('#hprev').disabled && document.querySelector('#home-grid a[href*=\"#/dokument/\"]')")
+    page.wait("return document.querySelector('#hprev').disabled && !document.querySelector('#home-grid.loading') && document.querySelector('#home-grid a[href*=\"#/dokument/\"]')")
     page.click(f"#home-grid a[href='#/dokument/{doc}']")
     page.click(".doc-nav a[href='#/']")
     page.wait("return document.querySelector('#home h1') && document.querySelector('#home h1').textContent.includes('Februar')")
