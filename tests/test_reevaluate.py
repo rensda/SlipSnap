@@ -17,7 +17,7 @@ def reread(app, admin):
 
     def run(text: str, meta: dict) -> dict:
         doc_id, dek = store_document(c, 1, "shared", c.family_key,
-                                     [((b"\x89PNG", "image/png", None), "r.png", f"alt{next(n)}")], {})
+                                     [((b"%PDF-1.4", "application/pdf", None), "r.pdf", f"alt{next(n)}")], {})
         c.ocr.wait(10)
         with c.db.transaction() as conn:
             conn.execute("UPDATE documents SET meta=?, ocr_text=?, ocr_status='done' WHERE id=?",

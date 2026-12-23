@@ -219,7 +219,8 @@ class OcrWorker:
                ai_meta: dict | None = None) -> None:
         c = self.ctx
         with c.db.transaction() as conn:
-            row = conn.execute("SELECT meta, ocr_text FROM documents WHERE id=?", (doc_id,)).fetchone()
+            row = conn.execute("SELECT d.meta, d.ocr_text, d.origin, p.mime FROM documents d JOIN document_pages p "
+                               "ON p.document_id=d.id WHERE d.id=? ORDER BY p.page_no", (doc_id,)).fetchone()
             if row is None:
                 return  # inzwischen gelöscht
             meta = docmeta.load(row["meta"], dek, doc_id)
@@ -261,7 +262,7 @@ class OcrWorker:
                 meta["merchant"] = meta.get("title") or found["merchant"] or ""
             elif untouched("merchant", "merchant") and found["merchant"]:
                 meta["merchant"] = found["merchant"]
-            if untouched("doc_date", "date") and found["date"]:
+            if not docmeta.dated_by_scan(row["origin"], row["mime"]) and untouched("doc_date", "date") and found["date"]:
                 meta["doc_date"] = found["date"]
             if untouched("amount", "amount") and found["amount"]:
                 if untouched("currency", "currency"):  # selbst korrigierte Währung bleibt

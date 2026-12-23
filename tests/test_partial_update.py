@@ -10,7 +10,7 @@ FOUND = {"merchant": "BILLA", "date": "2026-11-03", "amount": "49.90", "currency
 
 def _doc(ctx, meta: dict, n: int):
     doc_id, dek = store_document(ctx, 1, "shared", ctx.family_key,
-                                 [((b"\x89PNG", "image/png", None), "r.png", f"partial{n}")], {})
+                                 [((b"%PDF-1.4", "application/pdf", None), "r.pdf", f"partial{n}")], {})
     ctx.ocr.wait(10)
     with ctx.db.transaction() as conn:
         conn.execute("UPDATE documents SET meta=?, ocr_text=?, ocr_status='done' WHERE id=?",

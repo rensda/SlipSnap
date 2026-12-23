@@ -72,7 +72,7 @@ def test_document_gets_ocr_and_fields(admin, app):
     assert "SPAR" in d["text"]
     assert d["meta"]["title"] == "SPAR"
     assert d["meta"]["amount"] == "4.28"
-    assert d["meta"]["doc_date"] == "2026-11-14"
+    assert d["meta"]["extracted"]["date"] == "2026-11-14"
     assert d["meta"]["doc_type"] == "Kassenbon"
     # Volltextsuche findet den Beleg über den erkannten Text
     assert [x["id"] for x in admin.client.get("/api/docs", params={"q": "butter"}).json()["documents"]] == [doc_id]

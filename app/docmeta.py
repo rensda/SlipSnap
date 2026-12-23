@@ -7,6 +7,12 @@ from decimal import Decimal, InvalidOperation
 from . import crypto, extract, textsafe
 
 
+def dated_by_scan(origin: str | None, mime: str) -> bool:
+    """Fotos bekommen das Datum des Tages, an dem sie gespeichert werden (Renes Vorgabe): Die Texterkennung verliest
+    einzelne Ziffern, und ein falsches Jahr sortiert den Beleg weit zurück. PDFs und E-Mails behalten das Datum im Dokument."""
+    return mime.startswith("image/") and origin != "mail"
+
+
 def _possible(amount) -> bool:
     try:
         value = Decimal(str(amount))

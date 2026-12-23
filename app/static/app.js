@@ -1737,7 +1737,7 @@ async function viewCapture() {
       <div class="cell"><label for="t">${tr("Titel")}</label><input id="t" placeholder="${tr("Automatisch (Händler)")}"></div>
       <div class="cell"><label for="dt">${tr("Datum")}</label><input id="dt" type="date"></div>
     </div>
-    <div class="section-foot">${tr("Leere Felder füllt SlipSnap nach der Texterkennung automatisch aus.")}</div>
+    <div class="section-foot">${tr("Leere Felder füllt SlipSnap nach der Texterkennung automatisch aus. Fotos bekommen das heutige Datum.")}</div>
     <div class="stack-gap"><p></p><button class="btn" id="save" disabled>${tr("Dokument sichern")}</button></div></main>`);
   // Eingaben gehören zu den Fotos: Wie diese überstehen sie einen Wechsel der Ansicht und eine neue Anmeldung
   const form = state.form;

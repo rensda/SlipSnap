@@ -1,6 +1,7 @@
 """QR-Code österreichischer Registrierkassen (RKSV)."""
 import io
 import shutil
+from datetime import date
 
 import pytest
 import zxingcpp
@@ -73,7 +74,8 @@ def test_qr_values_win(app, admin):
     a = up(qr_receipt())
     app.state.ctx.ocr.wait(120)
     d = admin.client.get(f"/api/docs/{a}").json()
-    assert d["meta"]["doc_date"] == "2026-12-01" and d["meta"]["amount"] == "13.80"
+    assert d["meta"]["extracted"]["date"] == "2026-12-01" and d["meta"]["amount"] == "13.80"
+    assert d["meta"]["doc_date"] == date.today().isoformat()  # auch der QR-Code ändert das Datum eines Fotos nicht
     assert d["meta"]["rksv"]["receipt_no"] == "4711" and d["meta"]["doc_type"] == "Kassenbon"
     # Anderes Foto desselben Belegs: kein Hinweis, nur gleiche Datei zählt (Renes Vorgabe)
     b = up(qr_receipt(noise=(250, 248, 240)))
@@ -101,13 +103,14 @@ def test_add_qr_later(app, admin):
     r = admin.client.post(f"/api/docs/{doc}/rksv", files=[("file", ("qr.jpg", jpeg(plain), "image/jpeg"))])
     assert r.status_code == 422 and "Strichcode" in r.json()["detail"]
 
-    # Vom Benutzer eingetragener Betrag bleibt, leeres Datum wird aus dem QR-Code gefüllt
+    # Vom Benutzer eingetragener Betrag bleibt, das Datum aus dem QR-Code ist bei Fotos nur ein Vorschlag
+    today = date.today().isoformat()
     admin.client.patch(f"/api/docs/{doc}", json={"amount": "99,00"})
     r = admin.client.post(f"/api/docs/{doc}/rksv", files=[("file", ("qr.jpg", jpeg(qr_receipt()), "image/jpeg"))])
     assert r.status_code == 200, r.text
     m = r.json()["meta"]
-    assert m["rksv"]["receipt_no"] == "4711" and m["doc_date"] == "2026-12-01" and m["amount"] == "99.00"
-    assert m["doc_type"] == "Kassenbon" and m["extracted"]["amount"] == "13.80"
+    assert m["rksv"]["receipt_no"] == "4711" and m["doc_date"] == today and m["amount"] == "99.00"
+    assert m["doc_type"] == "Kassenbon" and (m["extracted"]["date"], m["extracted"]["amount"]) == ("2026-12-01", "13.80")
     assert r.json()["pages"] == admin.client.get(f"/api/docs/{doc}").json()["pages"]  # Foto nicht gespeichert
 
     # „Text neu“ ohne Code auf den Seiten behält den ergänzten QR-Code
@@ -115,7 +118,7 @@ def test_add_qr_later(app, admin):
     admin.client.post(f"/api/docs/{doc}/ocr")
     app.state.ctx.ocr.wait(120)
     m = admin.client.get(f"/api/docs/{doc}").json()["meta"]
-    assert m["rksv"]["receipt_no"] == "4711" and m["amount"] == "13.80" and m["doc_date"] == "2026-12-01"
+    assert m["rksv"]["receipt_no"] == "4711" and m["amount"] == "13.80" and m["doc_date"] == today
 
 
 def test_qr_fills_amount_hidden_as_impossible(app, admin, monkeypatch):

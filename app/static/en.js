@@ -628,7 +628,7 @@ const EN = {
   "Seiten": "Pages",
   "Mehrseitige Dokumente: einfach weitere Fotos aufnehmen – sie werden als Seiten angehängt.": "More than one page? Just take more photos and they’ll be added as pages.",
   "Details": "Details",
-  "Leere Felder füllt SlipSnap nach der Texterkennung automatisch aus.": "SlipSnap fills in empty fields automatically once it has read the text.",
+  "Leere Felder füllt SlipSnap nach der Texterkennung automatisch aus. Fotos bekommen das heutige Datum.": "SlipSnap fills in empty fields automatically once it has read the text. Photos get today’s date.",
   "Dokument sichern": "Save document",
   "Automatisch (Händler)": "Automatic (merchant)",
   "Wird mit deinem persönlichen Schlüssel verschlüsselt. Niemand sonst kann es sehen – auch kein Admin.": "Encrypted with your personal key. Nobody else can see it, not even an admin.",
