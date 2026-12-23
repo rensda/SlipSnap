@@ -94,7 +94,7 @@ def _to_decimal(whole: str, cents: str) -> Decimal | None:
 
 # Wird erhöht, wenn sich die Felderkennung verbessert: gespeicherte Dokumente werden dann aus ihrem
 # schon erkannten Text neu ausgewertet (vom Benutzer geänderte Felder bleiben).
-VERSION = 5
+VERSION = 6
 
 # Manche PDFs (z. B. Salzburg AG) setzen Ziffern einzeln: „120 , 00“ statt „120,00“
 SPACED_AMOUNT = re.compile(r"(?<=\d) +([,.]) +(?=\d{2}(?!\d))")
@@ -284,6 +284,84 @@ def is_refund(text: str, amount: Decimal) -> bool:
         return False
     return any(map(REFUND_DOC.match, titles)) or bool(REFUND_PROOF.search(text)) \
         or any("gutschrift" in t.lower() for t in titles) and bool(CREDITED.search(text))
+
+
+# --- Pfandbon ----------------------------------------------------------------
+# Bon des Leergutautomaten: Das Geld kommt zurück, deshalb zählt der Betrag immer als Minus.
+DEPOSIT = "Pfandbon"  # Schlüssel der Art; „Leergutbon“ ist nur ein anderes Wort dafür
+_RETURNED = r"(?:ihr)?(?:leergut|leergebinde|gebinde|(?:einweg|mehrweg|flaschen)?pfand)"
+SLIP_NAME = re.compile(rf"{_RETURNED}(?:(?:rück(?:gabe|nahme)|annahme)(?:bon|beleg)|bon|gutschein)|leergutbeleg")
+# Solche Zeilen stehen auch auf Einkäufen (REWE „LEERGUT“): nur ein Pfandbon, wenn alle Posten Leergut sind
+SLIP_HINT = re.compile(rf"{_RETURNED}(?:rück(?:gabe|nahme)|annahme)?")
+DEPOSIT_ITEM = re.compile(r"pfand|leergut|leergebinde|(?:ein|mehr)weggebinde", re.I)
+CONTAINER = re.compile(rf"{DEPOSIT_ITEM.pattern}|\bfl\b|flasche|kiste|kasten|kästen|\bdosen?\b|\bpet\b|einweg|mehrweg|träger", re.I)
+# Bezahlt und versteuert wird nur an der Kassa: Auf einem Einkauf ist der eingelöste Pfandbon bloß eine Zeile
+BOUGHT = re.compile(rf"{PAYMENT_WORDS.pattern}|rückgeld|wechselgeld|gegeben|\bgeg\.|trinkgeld|zu\s*zahlen|kontaktlos|mwst|m\.w\.st|"
+                    r"steuer|^\W*(?:bar|karte)\b.*\d[.,]\d\d", re.I | re.M)
+
+
+def _names_slip(line: str, names: re.Pattern) -> bool:
+    """Steht einer der Namen allein in der Zeile oder Spalte? Nummer und Betrag dahinter zählen nicht, einen Lesefehler
+    verträgt es: „LEERGUT-BON Nr. 0815“, „**Pfandbon**“, „Leergutb0n“."""
+    for cell in re.split(r"\s{3,}|\|", line):
+        core = re.sub(r"[\W_]+", "", AMOUNT.sub("", cell).lower())
+        core = re.sub(r"(?:eur|(?:nr|vom)?\d+)$", "", core).replace("0", "o")
+        if names.fullmatch(core) or names is SLIP_NAME and core[-1:] != "s" and any(_one_off(core, n) for n in ("leergutbon", "pfandbon")):
+            return True
+    return False
+
+
+def is_deposit_name(name: str) -> bool:
+    """Heißt eine selbst angelegte Art so?"""
+    return name.strip().lower() in ("pfandbon", "pfandbons", "leergutbon", "leergutbons")
+
+
+def is_deposit_slip(text: str) -> bool:
+    """Pfandbon nur, wenn es sicher ist: Der Bon nennt sich selbst so, oder es stehen nur Pfandbeträge darauf."""
+    if not re.search(r"pfand|leer|gebinde|bon\b", text, re.I) or BOUGHT.search(text) or POSTED.search(text.lower()):
+        return False
+    text = tidy_numbers(text)
+    lines = text.splitlines()
+    if SIGNED.search(text) and any(set(_amounts(l)) - _signed(l) for l in lines):
+        return False  # nur ein Teil mit Minus: eingelöst auf einem Einkauf
+    above: set[Decimal] = set()  # über der Überschrift steht höchstens der Gesamtbetrag, nie ein Artikel
+    hint = False
+    for line in lines:
+        if _names_slip(line, SLIP_NAME):
+            return True
+        hint = hint or _names_slip(line, SLIP_HINT)
+        above.update(_amounts(line))
+        if len(above) > 1:
+            break
+    items = find_items(text)
+    return bool(items) and all((CONTAINER if hint else DEPOSIT_ITEM).search(i["name"]) for i in items)
+
+
+def _deposit_amount(text: str, items: list[dict]) -> Decimal | None:
+    """Gesamtbetrag eines Pfandbons. Oft steht kein Begriff wie „Summe“ dabei, und Zwischensummen je Gebindeart sehen
+    genauso aus: Es gilt der höchste Betrag mit €-Zeichen oder Summenbegriff oder die Summe der Posten, wenn sie gedruckt ist."""
+    lines = text.splitlines()
+    printed = {a for l in lines for a in _amounts(l)}
+    total = abs(sum((Decimal(i["price"]) for i in items), Decimal(0)))
+    sure = [a for l in lines if EURO.search(l) or TOTAL_WORDS.search(l) for a in _amounts(l)] + [total] * (total in printed)
+    return max(sure or [total, *printed]) or None
+
+
+def _minus(amount: str | None) -> str | None:
+    return f"-{amount}" if amount and not amount.startswith("-") and amount.strip("0.") else amount
+
+
+def money_back(found: dict) -> dict:
+    """Betrag und Einzelposten eines Pfandbons als Minus."""
+    if found.get("amount"):
+        found["amount"] = _minus(found["amount"])
+    if found.get("items"):
+        found["items"] = [{**i, "price": _minus(i.get("price"))} for i in found["items"]]
+    return found
+
+
+def as_deposit(found: dict) -> dict:
+    return money_back(found | {"doc_type": DEPOSIT})
 
 
 def _foreign(text: str) -> str | None:
@@ -833,10 +911,22 @@ def find_items(text: str) -> list[dict]:
 def extract(text: str, people: tuple[str, ...] = ()) -> dict:
     """people: Namen der SlipSnap-Benutzer – sie stehen als Empfänger auf Rechnungen, sind aber nie der Händler."""
     text = "\n".join(_fix_total_words(l) for l in bounded(text).splitlines())
+    numbers = tidy_numbers(text)
+    if is_deposit_slip(text):
+        items = find_items(numbers)
+        amount, dt = _deposit_amount(numbers, items), find_date(text)
+        named = [l for l in text.splitlines() if not (_names_slip(l, SLIP_NAME) or _names_slip(l, SLIP_HINT))]
+        return as_deposit({
+            "merchant": find_merchant("\n".join(named), people),  # „Leergutbon“ ist kein Händler
+            "date": dt.isoformat() if dt else None,
+            "amount": f"{amount:.2f}" if amount else None,
+            "currency": find_currency(text, amount) if amount else None,
+            "items": items,
+        })
     amount = find_amount(text)
     dt = find_date(text)
     doc_type = guess_type(text)
-    items = find_items(tidy_numbers(text)) if doc_type == "Kassenbon" or not POSTED.search(text.lower()) else []
+    items = find_items(numbers) if doc_type == "Kassenbon" or not POSTED.search(text.lower()) else []
     if doc_type != "Kassenbon" and (amount is None or abs(sum(Decimal(i["price"]) for i in items)) != amount):
         items = []  # „Rechnung“ einer Kassa: Posten nur, wenn sie genau die Summe ergeben
     return {

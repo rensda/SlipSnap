@@ -27,7 +27,7 @@ import httpx
 from PIL import Image, ImageOps
 
 from . import textsafe
-from .extract import bounded, is_refund
+from .extract import DEPOSIT, as_deposit, bounded, is_deposit_slip, is_refund
 log = logging.getLogger("slipsnap.ai")
 
 SETTINGS_KEY = "ai_vision"
@@ -61,7 +61,7 @@ PRESETS: list[dict] = [
 ]
 PRESET_IDS = [p["id"] for p in PRESETS]
 
-DOC_TYPES = ["Kassenbon", "Rechnung", "Vertrag", "Versicherung", "Behörde", "Bank", "Garantie", "Gesundheit",
+DOC_TYPES = ["Kassenbon", DEPOSIT, "Rechnung", "Vertrag", "Versicherung", "Behörde", "Bank", "Garantie", "Gesundheit",
              "Urkunde", "Sonstiges"]
 
 PROMPT = """Du bekommst das Foto bzw. den Scan eines Belegs (Kassenbon, Rechnung oder anderes Dokument), \
@@ -72,7 +72,8 @@ darf bleiben, keine Adresse, kein Slogan), sonst null,
   "date": Kauf- bzw. Rechnungsdatum als "JJJJ-MM-TT", sonst null,
   "total": tatsächlich bezahlter Endbetrag als Text mit Dezimalpunkt, z. B. "123.45", sonst null,
   "currency": Währung als ISO-Code, z. B. "EUR",
-  "doc_type": eine dieser Arten, falls eindeutig: {types}; sonst null,
+  "doc_type": eine dieser Arten, falls eindeutig: {types}; sonst null ("Pfandbon" nur für den Bon eines \
+Leergutautomaten, auch „Leergutbon“ genannt, nie für einen Einkauf mit Pfand),
   "items": Liste der Einzelposten [{{"name": Text, "qty": Zahl, "price": Gesamtpreis der Zeile als "1.23", Rabatte negativ}}], \
 leer wenn keine,
   "text": der vollständige aufgedruckte Text, Zeile für Zeile, mit \\n getrennt
@@ -254,8 +255,12 @@ def validate(raw: dict, doc_types: list[str] | None = None, today: date | None =
     if isinstance(text, list):
         text = "\n".join(str(t) for t in text)
     text = text.replace("\r\n", "\n").strip()[:MAX_TEXT] if isinstance(text, str) else ""
+    if is_deposit_slip(bounded(text)):
+        dt = DEPOSIT
+    elif dt == DEPOSIT:
+        dt = None  # der Text belegt es nicht: vielleicht ein Einkauf, auf dem Pfand nur eine Zeile ist
     total = parse_amount(raw.get("total"), negative=True)
-    if total and is_refund(bounded(text), abs(total)):
+    if total and (dt == DEPOSIT or is_refund(bounded(text), abs(total))):
         total = -abs(total)
     elif total is not None and total < 0:
         total = None
@@ -286,6 +291,9 @@ def merge(found: dict, ai: dict) -> tuple[dict, list[str]]:
     if ai.get("items"):
         out["items"] = ai["items"]
         used.append("items")
+    if DEPOSIT in (found.get("doc_type"), ai.get("doc_type")):  # so nennt sich der Bon selbst, das schlägt die Einschätzung der KI
+        out = as_deposit(out)
+        used = [f for f in used if f != "doc_type" or ai["doc_type"] == DEPOSIT]
     return out, used
 
 

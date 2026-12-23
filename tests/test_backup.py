@@ -140,13 +140,16 @@ def test_restore_of_older_backup_migrates(app, settings, family):
         conn.execute("INSERT INTO alt SELECT id, name, color, sort FROM categories")
         conn.execute("DROP TABLE categories")
         conn.execute("ALTER TABLE alt RENAME TO categories")
+        conn.execute("DELETE FROM doc_types WHERE deposit=1")  # Migration 13
+        conn.execute("ALTER TABLE doc_types DROP COLUMN deposit")
         conn.execute("DELETE FROM schema_version WHERE version > 11")
     c.post("/api/backup/passphrase", json={"passphrase": PASS})
     blob = c.get("/api/backup/download").content
     r = c.post("/api/backup/restore", data={"passphrase": PASS}, files={"file": ("b.slipsnap", blob, "application/octet-stream")})
     assert r.status_code == 200 and r.json()["manifest"]["schema_version"] == 11
-    assert app.state.ctx.db.current_version() >= 12
+    assert app.state.ctx.db.current_version() >= 13
     assert admin.login().status_code == 200
+    assert c.get("/api/docs/types").json()["deposits"] == ["Pfandbon"]
     assert c.get(f"/api/docs/{doc}").json()["category"] == {"id": cat, "name": "Hund", "color": "#123456"}
     assert c.get("/api/filters").json()["filters"][0]["params"] == f"category={cat}"
     c.delete(f"/api/categories/{cat}")

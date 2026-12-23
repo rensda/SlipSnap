@@ -413,7 +413,7 @@ async function loadCategories(force = false) {
   return state.categories;
 }
 async function loadTypes() {
-  if (!state.types) state.types = (await api("/api/docs/types")).types;
+  if (!state.types) ({ types: state.types, deposits: state.deposits } = await api("/api/docs/types"));
   return state.types;
 }
 function categoryOptions(selected, firstLabel = tr("Keine"), firstValue = "") {
@@ -1475,6 +1475,16 @@ async function viewDoc(id) {
     toast(tr("Nicht gesicherte Eingaben sind wieder da"));
   }
   state.draft = null;
+  // Pfandbon: Geld zurück, der Betrag zählt immer als Minus. Dafür sorgt der Server, hier ist es schon vor dem Sichern zu sehen.
+  let deposit = state.deposits.includes(d.meta.doc_type);
+  const signDeposit = () => {
+    const v = $("#am").value.trim(), was = deposit;
+    deposit = state.deposits.includes($("#ty").value);
+    $("#neg").disabled = deposit;
+    if (v && (deposit || was) && deposit !== /^[-−]/.test(v)) $("#neg").onclick();
+  };
+  for (const s of ["#ty", "#am"]) $(s).addEventListener("change", signDeposit);
+  signDeposit();
   $("#save").onclick = (e) => busy(e.currentTarget, async () => {
     document.activeElement.blur(); // Safari lässt das Feld aktiv: erst nachfüllen, was update() dafür aufgeschoben hat
     if (d.ocr_status === "pending" && mine().amount) {
@@ -1516,6 +1526,7 @@ async function viewDoc(id) {
     if (field === "doc_date") $("#dt").value = value;
     if (field === "amount") { $("#am").value = amountIn(value); $("#cu").value = d.meta.extracted.currency || "EUR"; }
     if (field === "doc_type") $("#ty").value = value;
+    signDeposit();
     b.closest(".sugg-row").remove();
     haptic();
     toast(tr("Übernommen – zum Speichern auf „Sichern“ tippen"));
@@ -1569,6 +1580,7 @@ async function viewDoc(id) {
         const act = [f.el, f.k === "currency" && $("#am")].find((el) => el === document.activeElement);
         if (act && act.type !== "checkbox") act.addEventListener("blur", fill, { once: true }); else fill();
       }
+      if (document.activeElement !== $("#am")) signDeposit(); // sonst beim Verlassen des Feldes
       $$(".sugg-row").forEach((r) => r.remove());
       for (const [k, html] of Object.entries(suggestionChips(d))) $(DOC_FIELDS[k][0]).closest(".cell").insertAdjacentHTML("afterend", html);
       $("#found").innerHTML = foundHtml(d);

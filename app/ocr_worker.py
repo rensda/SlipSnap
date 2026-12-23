@@ -242,7 +242,8 @@ class OcrWorker:
                         and (now["visibility"] == "shared" or cfg["include_private"]))
 
             with self.ctx.db.connect() as conn:
-                types = [r["key"] for r in conn.execute("SELECT key FROM doc_types ORDER BY sort")]
+                rows = conn.execute("SELECT key, deposit FROM doc_types ORDER BY sort").fetchall()
+            types = list(dict.fromkeys(extract.DEPOSIT if r["deposit"] else r["key"] for r in rows))
             return ai_vision.recognize(images, cfg, transport=self.ai_transport, doc_types=types, allowed=allowed)
         except Exception as exc:  # noqa: BLE001
             log.warning("KI-Erkennung für %s übersprungen (%s)", doc_id, type(exc).__name__)
@@ -279,6 +280,7 @@ class OcrWorker:
             # Kein Code auf den Seiten: ein nachträglich ergänzter QR-Code bleibt maßgeblich
             receipt = receipt or meta.get("rksv")
             rksv.prefer(found, receipt)
+            found["doc_type"] = self._type_key(conn, found["doc_type"])
             if receipt and ai_meta:
                 ai_meta["fields"] = [f for f in ai_meta["fields"] if f not in ("date", "amount", "currency")]
             meta["items"] = found.pop("items", [])
@@ -338,6 +340,13 @@ class OcrWorker:
             )
 
     @staticmethod
+    def _type_key(conn, doc_type: str | None) -> str | None:
+        """Schlüssel der erkannten Art. „Pfandbon“ kann eine selbst angelegte Art mit eigenem Schlüssel sein."""
+        row = doc_type == extract.DEPOSIT and conn.execute(
+            "SELECT key FROM doc_types WHERE deposit=1 ORDER BY name<>?, sort, id", (doc_type,)).fetchone()
+        return row["key"] if row else doc_type
+
+    @staticmethod
     def _listed_category(conn, merchant: str | None, doc_type: str | None) -> int | None:
         row = conn.execute("SELECT id FROM categories WHERE name=?", (extract.guess_category(merchant, doc_type),)).fetchone()
         return row["id"] if row else None
@@ -387,7 +396,9 @@ class OcrWorker:
                 return
             text = crypto.decrypt(dek, row["ocr_text"], _aad(doc_id, "text")).decode()
             # nur den lokal erkannten Teil neu auswerten; Felder von der KI bleiben wie erkannt
-            found = extract.extract(text.split(ai_vision.AI_TEXT_MARK, 1)[0], self._people())
+            local, _, ai_text = text.partition(ai_vision.AI_TEXT_MARK)
+            found = extract.extract(local, self._people())
+            deposit = found["doc_type"] == extract.DEPOSIT or extract.is_deposit_slip(ai_text)
             ai = meta.get("ai")
             if ai:
                 before = meta.get("extracted") or {}
@@ -396,6 +407,8 @@ class OcrWorker:
                         found["items"] = meta.get("items") or []
                     elif before.get(key):
                         found[key] = before[key]
+            if deposit:  # die Überschrift entscheidet, auch wenn die KI eine andere Art genannt hat
+                found = extract.as_deposit(found)
             self._apply(doc_id, dek, None, found, None)  # ein gespeicherter Code gilt weiter (_apply)
         except Exception:
             log.exception("Neuauswertung für %s fehlgeschlagen", doc_id)

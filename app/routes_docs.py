@@ -109,8 +109,12 @@ def _serialize(conn, row, dek: bytes, user: CurrentUser, with_text: bool = False
         cats = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, color FROM categories")}
     if types is None:
         types = dt.names(conn)
-    meta["doc_type"] = dt.display(types, meta.get("doc_type"))  # gespeichert ist der Schlüssel
     ex = meta.get("extracted")
+    if meta.get("doc_type") in types.deposits:
+        # Pfandbon: Geld zurück, egal wie der Betrag gelesen oder eingetippt wurde
+        extract.money_back(meta)
+        extract.money_back(ex or {})
+    meta["doc_type"] = dt.display(types, meta.get("doc_type"))  # gespeichert ist der Schlüssel
     if isinstance(ex, dict) and ex.get("doc_type"):
         ex["doc_type"] = types.get(ex["doc_type"])
     category = cats.get(meta.get("category_id"))
@@ -144,7 +148,8 @@ def _owner_names(conn) -> dict[int, str]:
 @router.get("/types")
 def doc_types(c: AppContext = Depends(ctx), _: CurrentUser = Depends(current_user)):
     with c.db.connect() as conn:
-        return {"types": [t["name"] for t in dt.list_types(conn)]}
+        types = dt.names(conn)
+        return {"types": [t["name"] for t in dt.list_types(conn)], "deposits": sorted(types[k] for k in types.deposits)}
 
 
 Lang = Literal["de", "en"]  # Sprache der App: für Suchwörter, Beschriftungen und Dateinamen
@@ -691,7 +696,7 @@ def _products(docs: list[dict], limit: int = 15) -> list[dict]:
             except (KeyError, InvalidOperation, TypeError):
                 continue
             if price <= 0:
-                continue  # Rabatte, Pfandrückgabe
+                continue  # Rabatte, Pfandrückgabe, Pfandbons
             key = re.sub(r"\s+", " ", str(it.get("name", ""))).strip().lower()
             if not key:
                 continue

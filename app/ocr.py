@@ -123,7 +123,7 @@ def _complete(text: str, other: str) -> str:
     if not have["amount"] and alt["amount"]:
         for i in range(len(lines)):
             pair = bounded("\n".join(lines[i:i + 2]))
-            if (a := find_amount(pair)) is not None and f"{a:.2f}" == alt["amount"]:
+            if (a := find_amount(pair)) is not None and f"{a:.2f}" == alt["amount"].lstrip("-"):
                 tail += lines[i:i + 2]
                 break
     return "\n".join(head + [text.rstrip()] + tail) if head or tail else text
