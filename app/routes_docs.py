@@ -162,7 +162,8 @@ def _matches(doc: dict, text: str, terms: list, lang: Lang = "de") -> bool:
     kind, category = m.get("doc_type"), (doc.get("category") or {}).get("name")
     hay = smart_search.fold(" ".join(str(x or "") for x in (
         m.get("title"), m.get("merchant"), re.sub(r"\W", "", m.get("merchant") or ""),  # „mediamarkt“ findet Media Markt
-        kind, m.get("notes"), m.get("amount"), doc["owner"]["name"],
+        kind, "Pfandbon Leergutbon" if "plain_amount" in m else "",  # zwei Wörter für dasselbe
+        m.get("notes"), m.get("amount"), doc["owner"]["name"],
         category, " ".join(m.get("tags") or []),
         " ".join(m.get("original_names") or []), text,
         *((english.search_words(kind), english.search_words(category)) if lang == "en" else ()),  # so heißen sie in der App

@@ -1464,9 +1464,9 @@ async function viewDoc(id) {
   const am = $("#am");
   const isDeposit = () => ($("#ty").value === d.meta.doc_type ? "plain_amount" in d.meta : state.deposits.includes($("#ty").value));
   const bare = (v) => v.replace(/^\s*[-−]\s*/, "");
-  const showAmount = () => {
+  const showAmount = (force) => { // force: Der Wert kommt nicht vom Tippen, dann auch im aktiven Feld zeigen
     $("#neg").disabled = isDeposit();
-    if (document.activeElement !== am) am.value = isDeposit() && /[1-9]/.test(am.plain) ? `-${bare(am.plain)}` : am.plain;
+    if (force === true || document.activeElement !== am) am.value = isDeposit() && /[1-9]/.test(am.plain) ? `-${bare(am.plain)}` : am.plain;
   };
   setField(Object.assign(am, { plain: "" }), DOC_FIELDS.amount[1](d));
   am.addEventListener("input", () => { am.plain = isDeposit() ? bare(am.value) : am.value; });
@@ -1531,7 +1531,7 @@ async function viewDoc(id) {
     if (field === "doc_date") $("#dt").value = value;
     if (field === "amount") { setField(am, amountIn(value)); $("#cu").value = d.meta.extracted.currency || "EUR"; }
     if (field === "doc_type") $("#ty").value = value;
-    showAmount();
+    showAmount(field === "amount");
     b.closest(".sugg-row").remove();
     haptic();
     toast(tr("Übernommen – zum Speichern auf „Sichern“ tippen"));
@@ -1562,7 +1562,7 @@ async function viewDoc(id) {
   const images = (x) => x.pages.map((p) => `${x.updated_at || ""}-${p.size}`); // Bild-Adressen: neu nach Drehen und Zuschneiden
   const newImages = (n) => String(images(n)) !== String(images(d));
   const update = (n) => {
-    const newPages = newImages(n);
+    const newPages = newImages(n), old = d;
     d = n;
     steady(() => {
       $(".doc-nav .title-inline").textContent = docTitle(d);
@@ -1579,7 +1579,11 @@ async function viewDoc(id) {
             saved.currency = v;
             // Betrag danach doch noch geändert: neu entscheiden
             $("#am").addEventListener("blur", () => { if (!converted() && readField(f.el) === was) saved.currency = was; fill(); }, { once: true });
-          } else if (readField(f.el) === saved[f.k]) { setField(f.el, v); saved[f.k] = readField(f.el); }
+          } else if (readField(f.el) === saved[f.k]) {
+            setField(f.el, v);
+            saved[f.k] = readField(f.el);
+            return showAmount(f.k === "amount");
+          } else if (f.k !== "currency" && String(v) !== String(f.from(old))) saved[f.k] = null; // selbst gewählt: immer mitsichern
           showAmount();
         };
         // gerade angetippt: nichts unter dem Finger ändern, erst beim Verlassen des Feldes (Währung: auch des Betrags)
@@ -1687,10 +1691,10 @@ function suggestionChips(d) {
   [
     ["merchant", ex.merchant, d.meta.merchant ?? d.meta.title, ex.merchant],
     ["doc_date", ex.date, d.meta.doc_date, fmtDate(ex.date)],
-    ["amount", ex.plain_amount ?? ex.amount, d.meta.plain_amount ?? d.meta.amount, fmtAmount(ex.amount, ex.currency)],
+    ["amount", ex.amount, d.meta.amount, fmtAmount(ex.amount, ex.currency), ex.plain_amount],
     ["doc_type", ex.doc_type, d.meta.doc_type, trName(ex.doc_type)],
-  ].filter(([f, v, cur]) => v && (v !== cur || (f === "amount" && (ex.currency || "EUR") !== (d.meta.currency || "EUR")))).forEach(([f, v, , shown]) => {
-    out[f] = `<div class="sugg-row"><button class="chip sugg" data-apply="${f}" data-value="${esc(v)}">${icon("check")}<span>${tr("Erkannt: <b>{0}</b>", esc(shown))}</span></button></div>`;
+  ].filter(([f, v, cur]) => v && (v !== cur || (f === "amount" && (ex.currency || "EUR") !== (d.meta.currency || "EUR")))).forEach(([f, v, , shown, plain]) => {
+    out[f] = `<div class="sugg-row"><button class="chip sugg" data-apply="${f}" data-value="${esc(plain ?? v)}">${icon("check")}<span>${tr("Erkannt: <b>{0}</b>", esc(shown))}</span></button></div>`;
   });
   return out;
 }

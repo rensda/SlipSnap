@@ -25,7 +25,7 @@ _MONTH_WORD = {w: m for m, words in MONTHS.items() for w in words}
 STOP = {"im", "am", "vom", "beim", "bei", "in", "von", "seit", "ab", "bis", "und", "mit", "eur", "euro", "aus", "für",
         "der", "die", "das", "den", "dem", "des", "alle", "alles", "meine", "beleg", "belege", "dokument", "dokumente", "ausgaben"}
 SINGULAR = {"rechnungen": "rechnung", "kassenbons": "kassenbon", "bons": "bon", "verträge": "vertrag", "versicherungen": "versicherung",
-            "garantien": "garantie", "urkunden": "urkunde", "gutschriften": "gutschrift"}
+            "garantien": "garantie", "urkunden": "urkunde", "gutschriften": "gutschrift", "pfandbons": "pfandbon", "leergutbons": "leergutbon"}
 NUMBERS = {w: n for n, w in enumerate("zwei drei vier fünf sechs sieben acht neun zehn elf zwölf".split(), 2)}
 
 # --- Bausteine der Muster ---

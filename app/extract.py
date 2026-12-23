@@ -295,16 +295,18 @@ _GIVEN_BACK = r"(?:rück(?:gabe|nahme)|annahme|retoure?)"
 SLIP_NAME = re.compile(rf"{_RETURNED}(?:{_GIVEN_BACK}(?:bon|beleg)|bon|gutschein)|leergutbeleg")
 # Ohne Überschrift zählen nur Posten, die sicher Rückgabe sind: „Einwegpfand 0,25“ hat jemand bezahlt
 GIVEN_BACK = re.compile(rf"\W*(?:\d+\s*[x×]?\s*)?(?:leergut|leergebinde|{_RETURNED}\W?{_GIVEN_BACK})(?:\W+(?:\d+|stk|stück|[x×]))*\W*", re.I)
-CONTAINER = re.compile(r"pfand|leergut|gebinde|\bfl\b|flasche|kiste|kasten|kästen|\bdosen?\b|\bpet\b|einweg|mehrweg|träger", re.I)
+CONTAINER = re.compile(r"pfand|leergut|gebinde|\bfl\b|flasche|kiste|kasten|kästen|\bdosen?\b|\bpet\b|einweg|mehrweg|träger|\brahmen\b|\bkeg\b", re.I)
 UNIT_DEPOSIT = Decimal("0.50")  # so viel kostet höchstens das Pfand einer Flasche
 # Bezahlt und versteuert wird nur an der Kassa: Auf einem Einkauf ist der eingelöste Pfandbon bloß eine Zeile
-BOUGHT = re.compile(rf"{PAYMENT_WORDS.pattern}|rückgeld|wechselgeld|(?<!zurück)gegeben|\bgeg\.|trinkgeld|(?<!aus)zu\s?zahlen|"
+BOUGHT = re.compile(rf"{PAYMENT_WORDS.pattern}|rückgeld|wechselgeld|\bgegeben\b|\bgeg\.|trinkgeld|(?<!aus)zu\s?zahlen|"
                     r"barzahlung|kontaktlos|mwst|m\.w\.st|\bust\b(?!-?\s?id)|steuer(?!-?\s?(?:nr|nummer|id))|"
-                    r"^[^\w\n]*(?:(?:bar|karte)\b[^\n]*\d[.,]\d\d|(?:retour|zurück)\W{1,20}(?:eur\W{0,20})?\d|bar[^\w\n]*$)", re.I | re.M)
+                    r"^[^\w\n]*(?:(?:bar|karte)\b[^\n]*\d[.,]\d\d|(?:retour|zurück)\W{1,20}(?:eur\W{0,20})?\d+[.,]\d\d|bar[^\w\n]*$)", re.I | re.M)
 # Uhrzeit, Datum und Füllmenge sind keine Beträge („04.12.2026 17.45“, „PET 1,50 l“)
 NO_MONEY = re.compile(rf"{DATE_NUM.pattern}(?:\s+\d{{1,2}}[.:]\d{{2}}(?!\d))?|(?<![\d.,])\d{{1,2}}[.:]\d{{2}}\s*uhr|"
                       r"(?<![\d.,])\d{1,2},\d{1,3}\s?(?:l|lt|ltr|liter)\b", re.I)
-SUM_WORD = re.compile(rf"{TOTAL_ONLY.pattern}|betrag|pfand(?:betrag|summe|wert)|(?:bon)?wert|(?:ihr)?guthaben|auszuzahlen|auszahlung", re.I)
+SUM_WORD = re.compile(rf"{TOTAL_ONLY.pattern}|betrag|pfand(?:betrag|summe|wert)|(?:bon)?wert|(?:ihr)?guthaben|auszuzahlen|auszahlung|(?:end|bon)(?:summe|betrag)|gutschein", re.I)
+# Beiwerk neben der Summe: „Summe 13 Stück“, „Sie erhalten“, „Summe in €“
+SUM_FILLER = re.compile(r"\b\d+\s*(?:stk|stück|st|gebinde|flaschen)\b\.?|\b(?:in|ihr|sie|erhalten|anzahl(?:\s*\d+)?)\b", re.I)
 _CHAIN = re.compile("|".join(sorted((re.sub(r"[\W_]", "", n.lower()) for n in KNOWN_MERCHANTS), key=len, reverse=True)))
 
 
@@ -314,7 +316,7 @@ def _names_slip(cell: str) -> bool:
     if len(cell) > 80:
         return False
     core = re.sub(r"[\W_]+", "", AMOUNT.sub("", cell).lower())
-    core = re.sub(r"(?:nr|vom|datum|uhr|eur|\d)+$", "", core).replace("0", "o")
+    core = re.sub(r"(?:nr|vom|datum|uhr|eur|automat|filiale|terminal|stück|stk|wert|betrag|\d)+$", "", core).replace("0", "o")
     chain = _CHAIN.match(core)
     # „Pfandbons“ (Werbetext) und „Leergutbox“ (Ware) sind keine Lesefehler
     return any(SLIP_NAME.fullmatch(c) or c[-1:] not in "sx" and any(_one_off(c, n) for n in ("leergutbon", "pfandbon"))
@@ -332,7 +334,7 @@ def is_deposit_name(name: str) -> bool:
 
 def _sold(text: str) -> bool:
     """Zahlung, Steuer oder eine zugesandte Rechnung: Das druckt nur, wer etwas verkauft."""
-    low = text.lower()
+    low = re.sub(r"(?:ver|an)rechnung", "", text.lower())  # „Zur Verrechnung an der Kassa“
     return bool(BOUGHT.search(text) or INVOICE_WORD.search(low) or POSTED.search(re.sub(r"auszahlbar|(?<=\w)einzug", "", low)))
 
 
@@ -344,18 +346,44 @@ def _listed(items: list[dict]) -> Decimal:
     return abs(sum((Decimal(i["price"]) for i in items), Decimal(0)))
 
 
+def _counted(lines: list[str]) -> list[dict]:
+    """Posten aus Menge mal Pfand je Stück. In schiefen Scans und manchen PDFs rutscht die Betragsspalte in die Nachbarzeile."""
+    found = [m for l in lines if (m := ITEM_QTY_FIRST.match(l.strip()))]
+    return [{"name": re.sub(rf"\s+{_P}\W*$", "", m[3])[:80], "qty": float(m[1]), "price": f"{int(m[1]) * _dec(m[2]):.2f}"} for m in found]
+
+
 def _sum_line(line: str) -> bool:
     """Neben dem Betrag steht höchstens ein Summenbegriff: „€ 12,60“, „Summe EUR 3,25“, aber nicht „32 6,60“ (Zwischensumme)."""
-    rest = AMOUNT.sub("", line)
+    rest = SUM_FILLER.sub("", AMOUNT.sub("", line))
     words = re.findall(r"[^\W\d_]+", rest)
+    if TOTAL_WORDS.search(rest):
+        words = [w for w in words if w.lower() not in ("pfand", "leergut")]  # „Summe Leergut“
     return all(map(SUM_WORD.fullmatch, words)) and (not re.search(r"\d", rest) or any(map(TOTAL_WORDS.fullmatch, words)))
+
+
+def _grand(line: str) -> bool:
+    """Gesamtsumme, nicht „Summe Flaschen“."""
+    return bool(TOTAL_WORDS.search(line)) and all(map(TOTAL_ONLY.fullmatch, re.findall(r"[^\W\d_]+", AMOUNT.sub("", line))))
+
+
+def _explained(lines: list[str], amounts: list[set[Decimal]], items: list[dict], top: Decimal) -> bool:
+    """Gehört jeder Betrag zu Leergut oder zu einer Summe? Der Name steht daneben oder in der Zeile darüber. Artikel, die
+    find_items nicht als solche lesen kann („Käse“, darunter „13,00“), verraten so den Einkauf."""
+    label = ""
+    for line, found in zip(lines, amounts):
+        words = [w for w in re.findall(r"[^\W\d_]{2,}", AMOUNT.sub("", line)) if not EURO.fullmatch(w)]
+        label = line if words else label
+        if found - {top} and not (TOTAL_WORDS.search(line) or CONTAINER.search(label) or words and all(map(SUM_WORD.fullmatch, words))
+                                  or any(i["name"] in label for i in items)):
+            return False
+    return True
 
 
 def read_slip(text: str) -> dict | None:
     """Betrag und Posten eines Pfandbons, sonst None. Lieber einen übersehen als einen Einkauf umdrehen: Der Bon nennt
     sich selbst so oder listet nur Rückgaben, und kein Posten und kein Betrag spricht dagegen."""
     text = tidy_numbers(text)
-    lines = [l for l in text.splitlines() if l.strip()]
+    lines = [_fix_total_words(l) for l in text.splitlines() if l.strip()]
     if not lines or _sold(text) or MAIL_FROM.fullmatch(lines[0]):
         return None
     amounts = [set(_amounts(NO_MONEY.sub(" ", l))) for l in lines]
@@ -368,20 +396,40 @@ def read_slip(text: str) -> dict | None:
         above |= amounts[i]
         if len(above) > 1:
             break
-    if title is None and not re.search(r"leerg|pfand", text, re.I):
-        return None
+    if title is None and not re.search(r"leerg|pfand", text, re.I) or title is not None and _signed(lines[title]):
+        return None  # „Leergutbon -4,20“ zieht eine Kassa ab, der Automat druckt neben den Namen kein Minus
     sums = [i for i, l in enumerate(lines) if amounts[i] and (i == title or _sum_line(l))]
     # Nach der Summe kommt höchstens Werbung
     end = max((i for i in sums if TOTAL_WORDS.search(lines[i])), default=len(lines) - 1) + 1
-    items = find_items("\n".join(l for i, l in enumerate(lines[:end]) if i != title and i not in sums))
+    skip = {title, *sums}
+    items = find_items("\n".join(l for i, l in enumerate(lines[:end]) if i not in skip))
+    totals = set().union(*(amounts[i] for i in sums if i < end))
+    marked = set().union(*(amounts[i] for i in sums if i < end and (TOTAL_WORDS.search(lines[i]) or EURO.search(lines[i]))))
+    named = set().union(*(amounts[i] for i in sums if i < end and TOTAL_WORDS.search(lines[i])))
+    printed = set().union(*amounts[:end])
+    counted = _counted(lines[:end]) if title is not None else []
+    if counted and named <= {total := _listed(counted)} == {max(printed, default=None)} and all(
+            _is_container(i) or Decimal(i["price"]) == total for i in items):
+        items, totals = counted, {total}  # die Rechnung geht auf, auch wenn die Beträge rechts verrutscht sind
+    elif title is not None:
+        grand = set().union(*(amounts[i] for i in sums if _grand(lines[i])))
+        below = amounts[title + 1] if title + 1 < end and not re.search(r"[^\W\d_]{2}|€", lines[title + 1]) else set()
+        # Neben oder unter dem Namen steht ein anderer Betrag als die Summe: Der Bon ist nur eine Zeile des Einkaufs
+        if grand and any(own and not own & grand for own in (amounts[title], below)):
+            return None
+        if not _explained(lines[:end], amounts, items, max(printed, default=None)):
+            return None
+        if not named and len(items) > 1:  # „Gesamtpfand 3,25“ unter den Posten ist die Summe, kein weiterer Posten
+            last = Decimal(items[-1]["price"])
+            if last == sum(Decimal(i["price"]) for i in items[:-1]) and (
+                    len(items) > 2 or re.search(r"pfand|leergut", items[-1]["name"], re.I)):
+                items.pop()
+                totals.add(last)
     if title is None:
         if not items or not all(GIVEN_BACK.fullmatch(i["name"]) for i in items):
             return None
     elif not all(map(_is_container, items)):
         return None
-    totals = set().union(*(amounts[i] for i in sums if i < end))
-    marked = set().union(*(amounts[i] for i in sums if i < end and (TOTAL_WORDS.search(lines[i]) or EURO.search(lines[i]))))
-    printed = set().union(*amounts[:end])
     if not items and marked:  # Summe ganz oben, Posten darunter
         items = [i for i in find_items("\n".join(lines[end:])) if _is_container(i)]
         if _listed(items) > max(marked):
@@ -392,7 +440,7 @@ def read_slip(text: str) -> dict | None:
     # Zwischensummen je Gebindeart sehen genauso aus wie die Summe: Die Summe der Posten gilt, wenn sie gedruckt ist
     amount = listed if listed in totals else max(marked or totals or {listed})
     signed = set().union(*map(_signed, lines[:end]))
-    if (max({listed, *printed}) > amount or signed and amount > sum(signed)
+    if (max({listed, *printed}) > amount or listed != amount < _listed(counted) or signed and amount > sum(signed)
             or title is None and listed not in totals or title is not None and amounts[title] and amount not in amounts[title]):
         return None  # Der Einkauf war teurer als die Summe: Der Pfandbon ist darauf nur eingelöst
     return {"amount": (-amount if amount in signed else amount) or None, "items": items}
@@ -401,10 +449,14 @@ def read_slip(text: str) -> dict | None:
 def is_deposit_slip(text: str, ai_text: str = "", ai_items: list[dict] = ()) -> bool:
     """Texterkennung und KI zusammen: Eine muss den Bon Pfandbon nennen, die andere darf keinen Einkauf zeigen. Die KI
     liest den ganzen Bon, die Texterkennung manchmal nur ein Stück davon."""
+    if not all(map(_is_container, ai_items)):
+        return False
     if read_slip(ai_text):
-        return not _sold(text)
-    return read_slip(text) is not None and not _sold(ai_text) and all(
-        map(_is_container, [*find_items(tidy_numbers(ai_text)), *ai_items]))
+        return not _sold(text) and (read_slip(text) is not None or all(map(_is_container, find_items(tidy_numbers(text)))))
+    if read_slip(text) is None or _sold(ai_text) or not all(map(_is_container, find_items(tidy_numbers(ai_text)))):
+        return False
+    # Die KI hat den Bon samt Namen und Beträgen gelesen, und es war keiner: Die Texterkennung hat nur ein Stück davon
+    return not (_amounts(ai_text) and any(any(map(_names_slip, _cells(l))) for l in ai_text.splitlines()))
 
 
 def money_back(found: dict) -> dict:
@@ -969,10 +1021,13 @@ def extract(text: str, people: tuple[str, ...] = ()) -> dict:
     numbers = tidy_numbers(text)
     if slip := read_slip(text):
         amount, dt = slip["amount"], find_date(text)
+        if amount and is_refund(numbers, abs(amount)):
+            amount = -abs(amount)  # „Gutschrift Nr. 7“
         # „Leergutbon“ und die Zeilen darunter („Automat 2“, „Einwegflaschen“) sind kein Händler
         lines = ["   ".join(c for c in _cells(l) if not _names_slip(c) or _CHAIN.match(c.strip().lower())) for l in text.splitlines()]
         at = next((i for i, l in enumerate(text.splitlines()) if any(map(_names_slip, _cells(l)))), 0)
-        head = [l for i, l in enumerate(lines) if i < at or not re.search(rf"{CONTAINER.pattern}|automat", l, re.I)]
+        no_shop = rf"{CONTAINER.pattern}|automat|^\W*(?:anzahl|menge|stück|preis|(?:gesamt)?betrag|summe|\W)+$"
+        head = [l for i, l in enumerate(lines) if i < at or not re.search(no_shop, l, re.I) or known_merchant([l])]
         return {
             "merchant": find_merchant("\n".join(head), people),
             "date": dt.isoformat() if dt else None,

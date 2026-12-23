@@ -27,7 +27,7 @@ import httpx
 from PIL import Image, ImageOps
 
 from . import textsafe
-from .extract import DEPOSIT, bounded, guess_type, is_deposit_slip, is_refund, read_slip
+from .extract import DEPOSIT, bounded, guess_type, is_deposit_slip, is_refund
 log = logging.getLogger("slipsnap.ai")
 
 SETTINGS_KEY = "ai_vision"
@@ -255,7 +255,7 @@ def validate(raw: dict, doc_types: list[str] | None = None, today: date | None =
     if isinstance(text, list):
         text = "\n".join(str(t) for t in text)
     text = text.replace("\r\n", "\n").strip()[:MAX_TEXT] if isinstance(text, str) else ""
-    if read_slip(bounded(text)):
+    if is_deposit_slip("", bounded(text), items):
         dt = DEPOSIT
     elif dt == DEPOSIT:
         dt = None  # der Text belegt es nicht: vielleicht ein Einkauf, auf dem Pfand nur eine Zeile ist

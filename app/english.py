@@ -11,7 +11,7 @@ NAMES: dict[str, str] = json.loads(_JS.split("const EN = ", 1)[1].rstrip().rstri
 # Wonach man sonst noch sucht
 ALSO = {"Rechnung": "bills", "Behörde": "letters", "Versicherung": "insurances", "Lebensmittel": "grocery food", "Kleidung": "clothes",
         "Drogerie": "drugstore", "Wohnen": "house", "Steuer & Behörden": "taxes", "Auto & Mobilität": "cars",
-        "Pfandbon": "bottles refund"}
+        "Pfandbon": "deposits slips bottles refunds"}
 
 
 def name(text: str | None, lang: str = "en") -> str:

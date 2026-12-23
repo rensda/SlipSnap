@@ -283,8 +283,12 @@ class OcrWorker:
             receipt = receipt or meta.get("rksv")
             rksv.prefer(found, receipt)
             deposits = doc_types.deposits(conn)
-            if found["doc_type"] == extract.DEPOSIT:
+            slip = found["doc_type"] == extract.DEPOSIT
+            if slip:
                 found["doc_type"] = doc_types.deposit_key(conn)
+            elif found["doc_type"] in deposits:
+                # Eine eingebaute Art wie „Garantie“ heißt hier jetzt „Pfandbon“: Der Beleg ist trotzdem keiner
+                found["doc_type"] = None if "Kassenbon" in deposits else "Kassenbon"
             if receipt and ai_meta:
                 ai_meta["fields"] = [f for f in ai_meta["fields"] if f not in ("date", "amount", "currency")]
             meta["items"] = found.pop("items", [])
@@ -321,15 +325,18 @@ class OcrWorker:
                 meta["merchant"] = found["merchant"]
             if not docmeta.dated_by_scan(row["origin"], row["mime"]) and untouched("doc_date", "date") and found["date"]:
                 meta["doc_date"] = found["date"]
+            # Selbst eingetippter Betrag, der nicht zum gelesenen Pfandbon passt: Nach einem Update nicht ungefragt umdrehen
+            typed = refresh and meta.get("amount") and not untouched("amount", "amount") \
+                and meta["amount"].lstrip("-") != (found["amount"] or "").lstrip("-")
             if untouched("amount", "amount") and found["amount"]:
                 if untouched("currency", "currency"):  # selbst korrigierte Währung bleibt
                     meta["currency"] = found["currency"]
                 meta["amount"] = found["amount"]
             auto_type = not meta.get("doc_type_set") and (
                 meta.get("doc_type_auto") or (before.get("doc_type") and meta.get("doc_type") == before["doc_type"]))
-            if found["doc_type"] in deposits:
+            if slip:
                 # Ältere Erkennung kannte keine Pfandbons und ließ die Art oft offen
-                if auto_type or not meta.get("doc_type_set") and meta.get("doc_type") in (None, "", doc_types.FALLBACK):
+                if not typed and not meta.get("doc_type_set") and (auto_type or meta.get("doc_type") in (None, "", doc_types.FALLBACK)):
                     meta["doc_type"] = found["doc_type"]
             elif auto_type and found["doc_type"] and conn.execute(
                     "SELECT 1 FROM doc_types WHERE key=?", (found["doc_type"],)).fetchone():
