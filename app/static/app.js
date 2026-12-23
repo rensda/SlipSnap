@@ -43,6 +43,12 @@ const ICONS = {
   sparkle: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z"/>',
   up: '<path d="M6 15l6-6 6 6"/>',
   down: '<path d="M6 9l6 6 6-6"/>',
+  calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+  home: '<path d="M4 11l8-7 8 7"/><path d="M6 9.5V20h12V9.5M10 20v-6h4v6"/>',
+  minus: '<path d="M6 12h12"/>',
+  grip: '<path d="M5 8h14M5 12h14M5 16h14"/>',
+  resize: '<path d="M14 5h5v5M10 19H5v-5M19 5l-6 6M5 19l6-6"/>',
+  widgets: '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><path d="M16.5 13.5v6M13.5 16.5h6"/>',
 };
 function icon(name, cls = "") {
   return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ""}</svg>`;
@@ -513,6 +519,7 @@ async function resume() {
     await refreshStatus();
     if (state.user.id !== was) return signedIn(); // in einem anderen Tab hat sich jemand anderer angemeldet
     again(); drawNotices(); resend();
+    if ($("#home")) loadHome();
   } catch (e) { if (e.status === 401) toast(e.message); }
 }
 document.addEventListener("visibilitychange", resume);
@@ -573,10 +580,14 @@ async function route() {
 async function show() {
   const hash = location.hash.replace(/^#/, "") || "/";
   const app = $("#app");
-  if (state.user) state.last = state.user.id; else state.docs = state.favs = null;
+  if (state.user) state.last = state.user.id; else state.docs = state.favs = state.home = null;
   // Dokument aus der Liste geöffnet: Stelle merken, damit „Zurück“ wieder dort landet (nur auf direktem Weg)
   if (hash.startsWith("/dokument/")) { if ($("#list")) state.place = listPlace(); }
-  else if (hash !== "/") state.place = null;
+  else if (hash !== "/dokumente") state.place = null;
+  // Startseite: Stelle und Monat merken, wenn man von dort in ein Dokument oder die Liste geht
+  if (hash.startsWith("/dokument")) { if ($("#home")) state.homePlace = homePlace(); }
+  else if (hash !== "/") state.homePlace = null;
+  if (!hash.startsWith("/dokument/")) state.fromStart = hash === "/"; // „Zurück“ im Dokument führt dorthin, wo man es geöffnet hat
   if (state.sel) { state.sel = null; drawSelBar(); }
   markNotices();
   if (hash.startsWith("/einladung/")) return viewInvite(hash.split("/")[2]);
@@ -586,7 +597,9 @@ async function show() {
     if (hash === "/backup-einspielen") return viewRestoreFresh();
     return viewLogin();
   }
-  if (hash === "/" || hash === "") return viewDocs();
+  // fehlt start.js (z. B. mitten in einer Aktualisierung), bleibt die Dokumentenliste erreichbar
+  if (hash === "/") return typeof viewStart === "function" && typeof WIDGETS === "object" ? viewStart() : viewDocs();
+  if (hash === "/dokumente") return viewDocs();
   if (hash.startsWith("/dokument/")) return viewDoc(hash.split("/")[2]);
   if (hash === "/erfassen") return viewCapture();
   if (hash === "/geteilt") return location.replace("#/erfassen"); // holt die geteilten Dateien ab
@@ -801,7 +814,7 @@ async function loadDocs(quiet = false) {
     if (!quiet) toast(e.message); // die Liste am Schirm stimmt noch, nur das Auffrischen ging nicht
   }
   // Solange Texte erkannt werden, Liste gelegentlich aktualisieren
-  if ((state.docs || []).some((d) => d.ocr_status === "pending") && location.hash.replace(/^#/, "") in { "": 1, "/": 1 }) {
+  if ((state.docs || []).some((d) => d.ocr_status === "pending") && location.hash === "#/dokumente") {
     loadDocs._t = setTimeout(() => loadDocs(true), 4000);
   }
 }
@@ -1122,7 +1135,7 @@ async function filterSheet() {
 // ---------------------------------------------------------------- Übersicht
 async function viewOverview() {
   setTabs("overview");
-  render(`<div class="navbar large"><h1>${tr("Übersicht")}</h1><div class="segmented hidden" id="ovseg"></div></div><main id="ov"><div class="empty"><span class="spinner dark"></span></div></main>`);
+  render(`<div class="navbar large"><h1>${tr("Auswertung")}</h1>${statTabs("overview")}<div class="segmented hidden" id="ovseg"></div></div><main id="ov"><div class="empty"><span class="spinner dark"></span></div></main>`);
   let ov;
   const oq = new URLSearchParams(), seq = (viewOverview.seq = (viewOverview.seq || 0) + 1);
   if (state.ovOwner) oq.set("owner", state.ovOwner);
@@ -1142,7 +1155,7 @@ async function viewOverview() {
     });
   }
   const other = ov.owners.find((o) => String(o.id) === String(state.ovOwner) && !o.is_me);
-  const go = (filters) => { Object.assign(state.filters, { year: "", month: "", category: "", doc_type: "", tag: "", owner: state.ovOwner, merchant: state.ovMerchant, counted: "" }, filters); state.query = ""; location.hash = "#/"; };
+  const go = (filters) => { Object.assign(state.filters, { year: "", month: "", category: "", doc_type: "", tag: "", owner: state.ovOwner, merchant: state.ovMerchant, counted: "" }, filters); state.query = ""; location.hash = "#/dokumente"; };
   const cell = (attrs, left, count, total) => `<button class="cell" ${attrs}>${left}<span class="value">${count}${Number(total) ? ` · ${fmtAmount(total, "EUR")}` : ""}</span>${icon("chev", "chev")}</button>`;
   const TOP = 8;
   const mcell = (m, i) => `<button class="cell${i >= TOP ? " more-m hidden" : ""}" data-h="${esc(m.name)}"><span class="grow ellipsis">${esc(m.name)}</span><span class="value">${m.count}${Number(m.total) ? ` · ${fmtAmount(m.total, "EUR")}` : ""}</span>${icon("chev", "chev")}</button>`;
@@ -1160,7 +1173,6 @@ async function viewOverview() {
     ${other ? `<div class="section-foot">${tr("Nur Dokumente, die {0} für alle freigegeben hat. Private Dokumente anderer sind nicht sichtbar.", esc(other.name))}</div>` : ""}
     ${!state.ovOwner && ov.owners.length > 1 ? `<div class="section-title">${tr("Pro Person")}</div><div class="group">
       ${ov.owners.map((o) => cell(`data-o="${o.id}"`, `<span class="grow">${esc(o.name)}${o.is_me ? ` <span class="sub">${tr("(ich)")}</span>` : ""}</span>`, o.count, o.total)).join("")}</div>` : ""}
-    ${state.ovMerchant ? "" : `<div class="group"><a class="cell indent" href="#/trends"><span class="badge-ico bg-orange">${icon("chart")}</span><span class="grow">${tr("Ausgaben-Trends")}</span><span class="value sub">${tr("Vorjahresvergleich")}</span>${icon("chev", "chev")}</a></div>`}
     ${merchantSec}
     <div class="section-title">${tr("Jahre und Monate")}</div>
     ${ov.years.map((y) => `<div class="group year">
@@ -1193,6 +1205,10 @@ async function viewOverview() {
   if (ml) ml.onclick = () => go({});
 }
 
+// Übersicht und Trends teilen sich den Menüpunkt „Auswertung“
+const statTabs = (on) => `<div class="segmented stat-tabs">${[["overview", "#/uebersicht", tr("Übersicht")], ["trends", "#/trends", tr("Trends")]]
+  .map(([k, href, name]) => `<a href="${href}"${k === on ? ' class="on" aria-current="page"' : ""}>${name}</a>`).join("")}</div>`;
+
 // ---------------------------------------------------------------- Ausgaben-Trends
 function deltaHtml(d) {
   if (d == null) return "";
@@ -1222,14 +1238,14 @@ function monthChart(months, year) {
 }
 
 async function viewTrends(params) {
-  setTabs("trends");
+  setTabs("overview");
   const q = new URLSearchParams();
   if (params.get("jahr")) q.set("year", params.get("jahr"));
   if (state.ovOwner) q.set("owner", state.ovOwner);
   const t = await api(`/api/docs/trends?${q}`);
   const yrs = [...new Set([...t.years, t.year])].sort((a, b) => b - a);
-  render(`<div class="navbar"><div class="row"><span class="navbtn"></span><div class="title-inline">${tr("Ausgaben-Trends")}</div>
-      <select class="navbtn right plain" id="yr" aria-label="${tr("Jahr")}">${yrs.map((y) => `<option ${y === t.year ? "selected" : ""}>${y}</option>`).join("")}</select></div></div><main>
+  render(`<div class="navbar large"><div class="row"><h1>${tr("Auswertung")}</h1>
+      <select class="navbtn right plain" id="yr" aria-label="${tr("Jahr")}">${yrs.map((y) => `<option ${y === t.year ? "selected" : ""}>${y}</option>`).join("")}</select></div>${statTabs("trends")}</div><main>
     <div class="group"><div class="cell hero-num"><div class="grow"><div class="sub">${tr("Ausgaben {0}", t.year)}</div><div class="big">${fmtAmount(t.summary.total, "EUR") || fmtAmount("0", "EUR")}</div>
       ${t.until ? `<div class="sub">${tr("{0} bis {1}: {2}", t.year - 1, esc(fmtDay(t.until)), fmtAmount(t.summary.prev_same, "EUR"))} ${deltaHtml(t.summary.change)}</div>` : ""}
       <div class="sub">${t.until ? tr("{0} gesamt", t.year - 1) : t.year - 1}: ${fmtAmount(t.summary.prev_total, "EUR")} ${t.until ? "" : deltaHtml(t.summary.change)}</div></div></div></div>
@@ -1460,19 +1476,21 @@ async function pageImage(blob, no) {
   return img;
 }
 
+const docsUp = () => (state.fromStart ? "#/" : "#/dokumente");
+
 async function viewDoc(id) {
   clearTimeout(viewDoc._t);
   setTabs("docs");
   revokeBlobs();
   const url = `/api/docs/${encodeURIComponent(id)}`; // id kommt aus der Adresszeile
   let d;
-  try { d = await api(url); } catch (e) { if (e.status !== 404) throw e; toast(e.message); location.hash = "#/"; return; }
+  try { d = await api(url); } catch (e) { if (e.status !== 404) throw e; toast(e.message); location.hash = docsUp(); return; }
   const types = await loadTypes();
   // neu laden, wenn jemand anderer inzwischen eine Kategorie angelegt hat
   await loadCategories(!!d.category && !(state.categories || []).some((c) => c.id === d.category.id));
   if (location.hash !== `#/dokument/${id}`) return; // inzwischen weiternavigiert
   const sugg = suggestionChips(d), photo = d.pages.some((p) => p.mime !== "application/pdf");
-  render(`<div class="navbar doc-nav"><div class="row"><a class="navbtn" href="#/">${icon("back")} ${tr("Dokumente")}</a>
+  render(`<div class="navbar doc-nav"><div class="row"><a class="navbtn" href="${docsUp()}">${icon("back")} ${state.fromStart ? tr("Start") : tr("Dokumente")}</a>
       <div class="title-inline ellipsis">${esc(docTitle(d))}</div><button class="navbtn right" id="save">${tr("Sichern")}</button></div></div>
     <main class="doc-main"><div class="doc-split"><div class="doc-preview">${pagesHtml(d)}</div>
     <div class="doc-side">${d.duplicates && d.duplicates.length ? `<div class="section-title">${tr("Gleiche Datei gespeichert")}</div><div class="group">${d.duplicates.map((x) => `
@@ -1559,7 +1577,7 @@ async function viewDoc(id) {
     if (Object.keys(body).length) await api(url, { method: "PATCH", json: body, wait: 60000 });
     hud(tr("Gesichert"));
     // zurück zur Liste, der gesicherte Beleg wird dort kurz hervorgehoben (außer man ist schon woanders)
-    if (location.hash === `#/dokument/${id}`) { state.flash = id; location.hash = "#/"; } else if ($("#list")) loadDocs();
+    if (location.hash === `#/dokument/${id}`) { if (!state.fromStart) state.flash = id; location.hash = docsUp(); } else if ($("#list")) loadDocs();
   });
   // Stand der Texterkennung zeigt der Knopf selbst, darunter steht nur ein Fehler
   const ocrState = () => {
@@ -1686,7 +1704,7 @@ async function viewDoc(id) {
   const del = $("#del");
   if (del) del.onclick = () => openSheet(`<main><p></p><div class="group"><div class="cell sub">${tr("Das Dokument kommt in den Papierkorb und kann 30 Tage lang wiederhergestellt werden.")}</div>
       <button class="cell destructive" id="really">${tr("Löschen")}</button></div><p></p><div class="group"><button class="cell action" data-close>${tr("Abbrechen")}</button></div></main>`,
-    (el, close) => { $("#really", el).onclick = async () => { try { await api(url, { method: "DELETE" }); close(); state.docs = state.docs && state.docs.filter((x) => x.id !== id); toast(tr("In den Papierkorb verschoben")); if (location.hash === `#/dokument/${id}`) location.hash = "#/"; else if ($("#list")) loadDocs(true); } catch (err) { toast(err.message); } }; });
+    (el, close) => { $("#really", el).onclick = async () => { try { await api(url, { method: "DELETE" }); close(); state.docs = state.docs && state.docs.filter((x) => x.id !== id); toast(tr("In den Papierkorb verschoben")); if (location.hash === `#/dokument/${id}`) location.hash = docsUp(); else if ($("#list")) loadDocs(true); } catch (err) { toast(err.message); } }; });
   // Seiten laden (bei mehreren Dateien je Karte: Kopfzeile oben, Inhalt darunter)
   const pages = $$("#pages .page-body");
   const heads = $$("#pages .page-head .cnt");
@@ -1924,6 +1942,7 @@ async function upload(u) {
   const next = state.uploads.length || state.capture.length || state.shared.length || state.picking || Object.keys(CAPTURE_FORM).some((k) => state.form[k] !== CAPTURE_FORM[k]);
   if (location.hash === "#/erfassen" && !next) location.hash = `#/dokument/${id}`;
   else if ($("#list") && !state.sel) loadDocs(true);
+  else if ($("#home")) loadHome();
 }
 function resend() { state.uploads.filter((u) => u.error && u.retry).forEach(upload); }
 

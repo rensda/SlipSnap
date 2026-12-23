@@ -12,6 +12,7 @@ from . import audit
 from .context import AppContext
 from .deps import CurrentUser, admin_user, ctx
 from .routes_auth import hash_token, revoke_upload_token
+from .routes_home import settings_key
 
 router = APIRouter(prefix="/api/users")
 INVITE_DAYS = 7
@@ -122,6 +123,7 @@ def delete_user(user_id: int, c: AppContext = Depends(ctx), me: CurrentUser = De
     for doc_id in private:
         c.files.delete_document(doc_id)
     c.sessions.delete_user(user_id)
+    c.settings_store.delete(settings_key(user_id))  # seine Startseite
     # Mail-Konten dieses Benutzers stilllegen, sie haben keinen Besitzer mehr.
     # (IDs werden seit Migration 11 nicht mehr neu vergeben.)
     for acc in c.mail.accounts():

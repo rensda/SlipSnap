@@ -13,6 +13,7 @@ from urllib.parse import unquote
 from app import ai_vision, audit, cloud, mail_import, rksv, targets
 
 STATIC = Path(__file__).resolve().parent.parent / "app" / "static"
+SCRIPTS = ("app.js", "start.js", "widgets.js")
 CALL = re.compile(r"""\btr\(\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')""")
 # Listen, deren Einträge erst beim Anzeigen übersetzt werden (monthName, tr(WEEKDAYS[…]))
 LISTS = re.compile(r"^const (?:MONTHS|WEEKDAYS) = (\[.*\]);$", re.M)
@@ -28,7 +29,7 @@ def english() -> dict:
 
 
 def code(js: str) -> str:
-    """app.js ohne Kommentare"""
+    """JavaScript ohne Kommentare"""
     js = re.sub(r"(?:^|(?<=\s))/\*.*?\*/", "", js, flags=re.S | re.M)  # nicht accept="image/*"
     return re.sub(r"(?:^|(?<=\s))//(?=\s).*$", "", js, flags=re.M)
 
@@ -62,15 +63,16 @@ def placeholders(text: str) -> list[str]:
 
 
 def test_every_text_is_translated():
-    keys = used_keys((STATIC / "app.js").read_text(encoding="utf-8"))
+    keys = set().union(*(used_keys((STATIC / name).read_text(encoding="utf-8")) for name in SCRIPTS))
     keys |= set(re.findall(r'data-tr(?:-label)?="([^"]+)"', (STATIC / "index.html").read_text(encoding="utf-8")))
     ui = english()["ui"]
     assert not keys - ui.keys(), "In en.js unter „ui“ ergänzen"
-    assert not ui.keys() - keys, "In en.js unter „ui“ entfernen, app.js verwendet das nicht mehr"
+    assert not ui.keys() - keys, "In en.js unter „ui“ entfernen, die App verwendet das nicht mehr"
 
 
 def test_no_text_bypasses_tr():
-    assert not left_german((STATIC / "app.js").read_text(encoding="utf-8")), 'In app.js durch tr("…") ersetzen'
+    for name in SCRIPTS:
+        assert not left_german((STATIC / name).read_text(encoding="utf-8")), f'In {name} durch tr("…") ersetzen'
 
 
 def test_translations_fit():

@@ -15,17 +15,20 @@
 <link rel="icon" href="/static/icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
 <link rel="stylesheet" href="/static/styles.css">
+<link rel="stylesheet" href="/static/widgets.css">
 <script src="/static/en.js" defer></script>
+<script src="/static/widgets.js" defer></script>
+<script src="/static/start.js" defer></script>
 <script src="/static/app.js" defer></script>
 </head>
 <body>
 <div id="app"></div>
 <nav id="tabbar" class="tabbar hidden" aria-label="Navigation" data-tr-label="Navigation">
   <div class="brand"><img src="/static/icons/icon.svg" alt=""><span>SlipSnap</span></div>
-  <a href="#/" data-tab="docs"><span class="ico" data-icon="doc"></span><span data-tr="Dokumente">Dokumente</span></a>
-  <a href="#/uebersicht" data-tab="overview"><span class="ico" data-icon="chart"></span><span data-tr="Übersicht">Übersicht</span></a>
+  <a href="#/" data-tab="start"><span class="ico" data-icon="home"></span><span data-tr="Start">Start</span></a>
+  <a href="#/dokumente" data-tab="docs"><span class="ico" data-icon="doc"></span><span data-tr="Dokumente">Dokumente</span></a>
   <a href="#/erfassen" data-tab="capture" class="cta" aria-label="Erfassen" data-tr-label="Erfassen"><span class="ico" data-icon="camera"></span><span data-tr="Erfassen">Erfassen</span></a>
-  <a href="#/trends" data-tab="trends"><span class="ico" data-icon="trend"></span><span data-tr="Trends">Trends</span></a>
+  <a href="#/uebersicht" data-tab="overview"><span class="ico" data-icon="chart"></span><span data-tr="Auswertung">Auswertung</span></a>
   <a href="#/einstellungen" data-tab="settings"><span class="ico" data-icon="gear"></span><span data-tr="Einstellungen">Einstellungen</span></a>
 </nav>
 <div id="sheet-root"></div>

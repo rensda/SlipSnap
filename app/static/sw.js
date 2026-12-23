@@ -1,9 +1,10 @@
 /* Service Worker: nur die App-Hülle wird gecacht, niemals Dokumente oder API-Antworten.
    Ausnahme: über das Teilen-Menü (Android) empfangene Dateien liegen kurz in SHARE,
    bis die App sie übernimmt und den Cache sofort leert. */
-const CACHE = "slipsnap-shell-v4";
+const CACHE = "slipsnap-shell-v5";
 const SHARE = "slipsnap-share";
-const SHELL = ["/", "/static/styles.css", "/static/en.js", "/static/app.js", "/static/icons/icon-512.png", "/manifest.webmanifest"];
+const SHELL = ["/", "/static/styles.css", "/static/widgets.css", "/static/en.js", "/static/widgets.js", "/static/start.js", "/static/app.js",
+  "/static/icons/icon-512.png", "/manifest.webmanifest"];
 let silentUntil = 0;
 
 self.addEventListener("install", (e) => {

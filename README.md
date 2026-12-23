@@ -21,12 +21,13 @@ Editable in [draw.io](https://app.diagrams.net): [`docs/architektur.drawio`](doc
 
 ## Usage
 
+* **Start page:** The page you see first is made up of widgets: month so far against last year, the month as a receipt, calendar, to-dos, latest receipts, categories, year, favorites, status and more. With "Customize" you add, remove, move and resize them. Every user has their own start page, and it is the same on all of their devices. The arrows next to the month show an earlier month.
 * **Capture in the background:** After "Save document", the form is ready for the next receipt right away. While a receipt is on its way, it is shown under "Capture" as "Saving…". If the upload fails, the receipt stays there with "Try again" and "Discard", and the camera button gets a red dot. Once the connection is back or you are signed in again, SlipSnap uploads it on its own. Do not fully close the app until then: unsaved photos are held only in memory. "Sign out" asks for confirmation as long as photos, uploads in progress or shared files are not saved yet.
 * **Files already stored:** If some of the files are already stored when you save or share (same file hash), SlipSnap leaves out only those and saves the rest. The app tells you so after saving. The document's note lists only files that are also in a receipt set to "Everyone". If all files are already known, the existing document opens.
 * **Your input is kept:** Photos, the "Only me" setting, title, date, document type and category stay in place when you switch views and after you sign in again. If someone else signs in on the same device, your input is discarded.
 * **Editing a document:** Possible even while text recognition (OCR) is still running. Recognized values only fill fields that nobody has changed. If you have already entered the converted amount for a receipt in a foreign currency, the currency next to it is kept as well. "Save" saves only changed fields, so two people can edit different fields at the same time (if both edit the same field, the last entry wins).
 * **Server unreachable:** If the server cannot be reached, SlipSnap says so and offers "Try again". Once it is back, SlipSnap carries on by itself.
-* **Notices for administrators:** A notice appears above the receipt list when the certificate is about to expire, no backup has succeeded for too long, receipts are damaged, the virus scan found malware or its schedule has failed for too long, less than 2 GB is free in the data folder, emails cannot be fetched from a mailbox, or invoice emails were not imported. Other users do not see these notices.
+* **Notices for administrators:** A notice appears on the start page and above the receipt list when the certificate is about to expire, no backup has succeeded for too long, receipts are damaged, the virus scan found malware or its schedule has failed for too long, less than 2 GB is free in the data folder, emails cannot be fetched from a mailbox, or invoice emails were not imported. Other users do not see these notices.
 
 ## Security
 
@@ -44,7 +45,7 @@ Editable in [draw.io](https://app.diagrams.net): [`docs/architektur.drawio`](doc
 ## Installation on Unraid
 
 1. **DNS:** Create an entry such as `receipts.example.com` that points to the **internal** IP of the Unraid server.
-2. **Certificate:** Copy `fullchain.pem` and `privkey.pem` of the wildcard certificate to `/mnt/user/appdata/slipsnap/certs/`. The container must be able to read the files. If the certificate expires in less than 21 days, administrators see a notice above the receipt list, and a warning is written to the log at startup. Restart the container after replacing the files; only then is the new certificate used. (With `SLIPSNAP_TLS=off`, the reverse proxy is responsible for this, so there is no notice.)
+2. **Certificate:** Copy `fullchain.pem` and `privkey.pem` of the wildcard certificate to `/mnt/user/appdata/slipsnap/certs/`. The container must be able to read the files. If the certificate expires in less than 21 days, administrators see a notice on the start page and above the receipt list, and a warning is written to the log at startup. Restart the container after replacing the files; only then is the new certificate used. (With `SLIPSNAP_TLS=off`, the reverse proxy is responsible for this, so there is no notice.)
 3. **Template:** Copy `unraid/slipsnap.xml` to `/boot/config/plugins/dockerMan/templates-user/my-SlipSnap.xml`, then select "SlipSnap" in Unraid under *Docker → Add Container*.
 4. Enter the **domain and address** in the template, e.g. `receipts.example.com` and `https://receipts.example.com:8443`.
 5. Start the container, open the address on your phone and create the administrator account with a passkey.

@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 
 from . import (routes_admin, routes_ai, routes_audit, routes_auth, routes_backup, routes_categories, routes_doc_types,
-               routes_docs, routes_filters, routes_mail, routes_virus)
+               routes_docs, routes_filters, routes_home, routes_mail, routes_virus)
 from .backup import cleanup as cleanup_backups
 from .config import Settings, load_settings
 from .context import AppContext
@@ -67,6 +67,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
     app.include_router(routes_virus.router)
     app.include_router(routes_audit.router)
     app.include_router(routes_filters.router)
+    app.include_router(routes_home.router)
 
     @app.get("/healthz", include_in_schema=False)
     def healthz():
@@ -89,7 +90,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
     # index.html mit Versions-Kennung an den App-Dateien: jede neue Version hat eine neue URL
-    shell = ("styles.css", "en.js", "app.js")
+    shell = ("styles.css", "widgets.css", "en.js", "widgets.js", "start.js", "app.js")
     build = hashlib.sha256(b"".join((STATIC / f).read_bytes() for f in shell)).hexdigest()[:12]
     index_html = (STATIC / "index.html").read_text(encoding="utf-8")
     for f in shell:
