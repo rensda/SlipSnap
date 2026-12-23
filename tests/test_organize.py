@@ -159,7 +159,7 @@ def no_reading(monkeypatch):
 
     monkeypatch.setattr(ocr, "recognize", lambda pages, **_: "")
     monkeypatch.setattr(rksv, "scan", lambda pages: None)
-    monkeypatch.setattr(storage, "turn_upright", lambda data: None)
+    monkeypatch.setattr(storage, "straighten_page", lambda data: None)
 
 
 def test_category_learned_from_family(app, family, no_reading):

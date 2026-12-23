@@ -151,7 +151,7 @@ def test_error_keeps_photo_and_can_be_repeated(admin, app, slow, held, monkeypat
     assert _doc(admin, doc_id)["ocr_status"] == "done"
     assert admin.client.get(f"/api/docs/{doc_id}/pages/1").content == before
     monkeypatch.setattr(storage, "finish_page", finish)
-    for _ in range(2):  # „Text neu“ holt es nach; danach wird nur noch bei Bedarf gedreht, nicht mehr zugeschnitten
+    for _ in range(2):  # „Text neu“ holt es nach; danach wird nur noch bei Bedarf nachgebessert
         assert admin.client.post(f"/api/docs/{doc_id}/ocr").status_code == 200
         app.state.ctx.ocr.wait(60)
         monkeypatch.setattr(ocr, "orientation", lambda img: 0)

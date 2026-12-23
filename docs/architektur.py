@@ -103,7 +103,7 @@ box(340,215,206,115,"Sign-in","Passkeys, users and admin, recovery key, upload k
 box(567,215,206,115,"Documents","Capture, categories, types, year/month, smart search, favorites, trends, trash, audit log")
 box(794,215,206,115,"Export","PDF (searchable), print, ZIP with PDFs + CSV overview")
 prep=box(340,350,206,130,"Processing on capture","Disarm PDFs · decode image, strip EXIF/GPS · duplicates via SHA-256 · stored encrypted right away")
-ocrw=box(567,350,206,130,"OCR worker","Rotate, deskew and crop photo without losing text, max. 3000 px · RapidOCR (ONNX) + Tesseract, Poppler · merchant, date, amount, type, category · RKSV code (zxing-cpp) · optional AI")
+ocrw=box(567,350,206,130,"OCR worker","Rotate, deskew and crop photo to the paper (OpenCV) without losing text, max. 3000 px · RapidOCR (ONNX) + Tesseract, Poppler · merchant, date, amount, type, category · RKSV code (zxing-cpp) · optional AI")
 bg=box(794,350,206,130,"Background services","Email import (IMAP): skip T&Cs etc., invoice in mail body → PDF (WeasyPrint, loads nothing remote) · scheduled backups with catch-up and receipt check · trash (30 days)")
 cr=box(340,500,660,136,"Encryption (AES-256-GCM · HKDF · Argon2id)",col="crypto",lines=[
  "• Master key (/keys) → database key (SQLCipher) and family key",

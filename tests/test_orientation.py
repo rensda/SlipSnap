@@ -136,7 +136,8 @@ def test_text_boxes_match_the_original_image(engine, size, mark):
     img = Image.new("RGB", size, "white")
     img.paste("black", mark)
     (box,) = ocr.text_boxes(img)
-    assert all(abs(a - b) <= 5 for a, b in zip(box, mark)), box
+    x0, y0, x1, y1 = mark
+    assert np.abs(box - [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]).max() <= 5, box
 
 
 @pytest.mark.skipif(not shutil.which("pdftoppm"), reason="Poppler fehlt")
