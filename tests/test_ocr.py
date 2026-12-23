@@ -182,9 +182,9 @@ def test_ocr_reads_shadowed_receipt():
 def test_complete_takes_missing_fields_from_other_reading():
     from app import extract
 
-    text = ocr._complete("JakoB KG\n5 besant 84,20\nBorn 10-12-3026 8:15", "JakoB KG\nGesamt 84.2\nBon 10-12-2026 8:15")
+    text = ocr._complete("TandlB KG\n5 besant 47,30\nBorn 03-12-3026 9:40", "TandlB KG\nGesamt 47.3\nBon 03-12-2026 9:40")
     found = extract.extract(text)
-    assert (found["merchant"], found["date"], found["amount"]) == ("JakoB KG", "2026-12-10", "84.20")
+    assert (found["merchant"], found["date"], found["amount"]) == ("TandlB KG", "2026-12-03", "47.30")
 
 
 def test_vote_date_prefers_majority():

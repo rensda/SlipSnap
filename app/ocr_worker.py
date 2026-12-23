@@ -13,6 +13,7 @@ from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
 
 from . import ai_vision, crypto, docmeta, extract, ocr, rksv, storage
+from . import routes_doc_types as doc_types
 
 log = logging.getLogger("slipsnap.ocr")
 
@@ -123,7 +124,7 @@ class OcrWorker:
         ai = self._ai(doc_id, doc["visibility"], gen, contents)
         if ai:
             # Werte der KI bevorzugen, wo sie gültig sind; ihren Volltext für die Suche anhängen
-            found, fields = ai_vision.merge(found, ai)
+            found, fields = ai_vision.merge(found, ai, text or "")
             ai_meta = ai_vision.stamp(ai, fields)
             if ai.get("text"):
                 text = (text or "").rstrip() + ai_vision.AI_TEXT_MARK + ai["text"]
@@ -242,7 +243,9 @@ class OcrWorker:
                         and (now["visibility"] == "shared" or cfg["include_private"]))
 
             with self.ctx.db.connect() as conn:
-                types = [r["key"] for r in conn.execute("SELECT key FROM doc_types ORDER BY sort")]
+                keys = [r["key"] for r in conn.execute("SELECT key FROM doc_types ORDER BY sort")]
+                deposits = doc_types.deposits(conn)
+            types = list(dict.fromkeys(extract.DEPOSIT if k in deposits else k for k in keys))
             return ai_vision.recognize(images, cfg, transport=self.ai_transport, doc_types=types, allowed=allowed)
         except Exception as exc:  # noqa: BLE001
             log.warning("KI-Erkennung für %s übersprungen (%s)", doc_id, type(exc).__name__)
@@ -279,6 +282,13 @@ class OcrWorker:
             # Kein Code auf den Seiten: ein nachträglich ergänzter QR-Code bleibt maßgeblich
             receipt = receipt or meta.get("rksv")
             rksv.prefer(found, receipt)
+            deposits = doc_types.deposits(conn)
+            slip = found["doc_type"] == extract.DEPOSIT
+            if slip:
+                found["doc_type"] = doc_types.deposit_key(conn)
+            elif found["doc_type"] in deposits:
+                # Eine eingebaute Art wie „Garantie“ heißt hier jetzt „Pfandbon“: Der Beleg ist trotzdem keiner
+                found["doc_type"] = None if "Kassenbon" in deposits else "Kassenbon"
             if receipt and ai_meta:
                 ai_meta["fields"] = [f for f in ai_meta["fields"] if f not in ("date", "amount", "currency")]
             meta["items"] = found.pop("items", [])
@@ -315,15 +325,24 @@ class OcrWorker:
                 meta["merchant"] = found["merchant"]
             if not docmeta.dated_by_scan(row["origin"], row["mime"]) and untouched("doc_date", "date") and found["date"]:
                 meta["doc_date"] = found["date"]
+            # Selbst eingetippter Betrag, der nicht zum gelesenen Pfandbon passt: Nach einem Update nicht ungefragt umdrehen
+            typed = refresh and meta.get("amount") and not untouched("amount", "amount") \
+                and meta["amount"].lstrip("-") != (found["amount"] or "").lstrip("-")
             if untouched("amount", "amount") and found["amount"]:
                 if untouched("currency", "currency"):  # selbst korrigierte Währung bleibt
                     meta["currency"] = found["currency"]
                 meta["amount"] = found["amount"]
             auto_type = not meta.get("doc_type_set") and (
                 meta.get("doc_type_auto") or (before.get("doc_type") and meta.get("doc_type") == before["doc_type"]))
-            if auto_type and found["doc_type"] and conn.execute(
+            if slip:
+                # Ältere Erkennung kannte keine Pfandbons und ließ die Art oft offen
+                if not typed and not meta.get("doc_type_set") and (auto_type or meta.get("doc_type") in (None, "", doc_types.FALLBACK)):
+                    meta["doc_type"] = found["doc_type"]
+            elif auto_type and found["doc_type"] and conn.execute(
                     "SELECT 1 FROM doc_types WHERE key=?", (found["doc_type"],)).fetchone():
                 meta["doc_type"] = found["doc_type"]
+            elif auto_type and meta.get("doc_type") in deposits:
+                meta["doc_type"] = doc_types.FALLBACK  # doch kein Pfandbon: Das Minus darf nicht stehen bleiben
             meta.pop("doc_type_auto", None)
             # „category_auto“ bleibt stehen, bis jemand die Kategorie selbst wählt
             if meta.get("category_auto") and not (refresh and found["merchant"] == before.get("merchant")):
@@ -387,7 +406,8 @@ class OcrWorker:
                 return
             text = crypto.decrypt(dek, row["ocr_text"], _aad(doc_id, "text")).decode()
             # nur den lokal erkannten Teil neu auswerten; Felder von der KI bleiben wie erkannt
-            found = extract.extract(text.split(ai_vision.AI_TEXT_MARK, 1)[0], self._people())
+            local, _, ai_text = text.partition(ai_vision.AI_TEXT_MARK)
+            found = extract.extract(local, self._people())
             ai = meta.get("ai")
             if ai:
                 before = meta.get("extracted") or {}
@@ -396,6 +416,12 @@ class OcrWorker:
                         found["items"] = meta.get("items") or []
                     elif before.get(key):
                         found[key] = before[key]
+            with self.ctx.db.connect() as conn:
+                deposits = doc_types.deposits(conn)
+            if extract.is_deposit_slip(extract.bounded(local), ai_text, found["items"] if ai else ()):
+                found["doc_type"] = extract.DEPOSIT  # so nennt sich der Bon selbst, auch wenn die KI eine andere Art genannt hat
+            elif found["doc_type"] in deposits:
+                found["doc_type"] = extract.guess_type(ai_text or local) or "Kassenbon"
             self._apply(doc_id, dek, None, found, None)  # ein gespeicherter Code gilt weiter (_apply)
         except Exception:
             log.exception("Neuauswertung für %s fehlgeschlagen", doc_id)

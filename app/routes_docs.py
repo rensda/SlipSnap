@@ -109,8 +109,14 @@ def _serialize(conn, row, dek: bytes, user: CurrentUser, with_text: bool = False
         cats = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, color FROM categories")}
     if types is None:
         types = dt.names(conn)
-    meta["doc_type"] = dt.display(types, meta.get("doc_type"))  # gespeichert ist der Schlüssel
     ex = meta.get("extracted")
+    if meta.get("doc_type") in types.deposits:
+        # Pfandbon: Geld zurück, egal wie der Betrag gelesen oder eingetippt wurde. Gespeichert bleibt er, wie er ist,
+        # damit er stimmt, falls es doch kein Pfandbon ist („plain_amount“, für die Dokumentansicht).
+        for m in (meta, ex or {}):
+            m["plain_amount"] = m.get("amount")
+            extract.money_back(m)
+    meta["doc_type"] = dt.display(types, meta.get("doc_type"))  # gespeichert ist der Schlüssel
     if isinstance(ex, dict) and ex.get("doc_type"):
         ex["doc_type"] = types.get(ex["doc_type"])
     category = cats.get(meta.get("category_id"))
@@ -144,7 +150,8 @@ def _owner_names(conn) -> dict[int, str]:
 @router.get("/types")
 def doc_types(c: AppContext = Depends(ctx), _: CurrentUser = Depends(current_user)):
     with c.db.connect() as conn:
-        return {"types": [t["name"] for t in dt.list_types(conn)]}
+        types, deposits = dt.list_types(conn), dt.deposits(conn)
+        return {"types": [t["name"] for t in types], "deposits": [t["name"] for t in types if t["key"] in deposits]}
 
 
 Lang = Literal["de", "en"]  # Sprache der App: für Suchwörter, Beschriftungen und Dateinamen
@@ -155,7 +162,8 @@ def _matches(doc: dict, text: str, terms: list, lang: Lang = "de") -> bool:
     kind, category = m.get("doc_type"), (doc.get("category") or {}).get("name")
     hay = smart_search.fold(" ".join(str(x or "") for x in (
         m.get("title"), m.get("merchant"), re.sub(r"\W", "", m.get("merchant") or ""),  # „mediamarkt“ findet Media Markt
-        kind, m.get("notes"), m.get("amount"), doc["owner"]["name"],
+        kind, "Pfandbon Leergutbon" if "plain_amount" in m else "",  # zwei Wörter für dasselbe
+        m.get("notes"), m.get("amount"), doc["owner"]["name"],
         category, " ".join(m.get("tags") or []),
         " ".join(m.get("original_names") or []), text,
         *((english.search_words(kind), english.search_words(category)) if lang == "en" else ()),  # so heißen sie in der App
@@ -691,7 +699,7 @@ def _products(docs: list[dict], limit: int = 15) -> list[dict]:
             except (KeyError, InvalidOperation, TypeError):
                 continue
             if price <= 0:
-                continue  # Rabatte, Pfandrückgabe
+                continue  # Rabatte, Pfandrückgabe, Pfandbons
             key = re.sub(r"\s+", " ", str(it.get("name", ""))).strip().lower()
             if not key:
                 continue
@@ -1340,9 +1348,16 @@ def _add_rksv(c: AppContext, user: CurrentUser, doc_id: str, data: bytes) -> dic
         page = conn.execute("SELECT mime FROM document_pages WHERE document_id=? ORDER BY page_no", (doc_id,)).fetchone()
         set_date = not docmeta.dated_by_scan(row["origin"], page["mime"]) and untouched("doc_date", "date")
         set_amount = untouched("amount", "amount")
-        set_type = meta.get("doc_type") in (None, "", "Sonstiges") and conn.execute(
-            "SELECT 1 FROM doc_types WHERE key='Kassenbon'").fetchone() is not None
+        deposits = dt.deposits(conn)
+        if found.get("doc_type") in deposits:
+            found["doc_type"] = extract.DEPOSIT
         rksv.prefer(found, receipt)
+        # Der Code beweist einen Einkauf: Die erkannte Art „Pfandbon“ war falsch, eine selbst gewählte bleibt
+        no_slip = meta.get("doc_type") in deposits and not meta.get("doc_type_set") and found["doc_type"] != extract.DEPOSIT
+        if found["doc_type"] == extract.DEPOSIT:
+            found["doc_type"] = dt.deposit_key(conn)
+        has_type = conn.execute("SELECT 1 FROM doc_types WHERE key='Kassenbon'").fetchone() is not None
+        set_type = meta.get("doc_type") in (None, "", dt.FALLBACK) and has_type or no_slip
         meta["rksv"] = receipt
         meta["extracted"] = found
         if set_date:
@@ -1350,7 +1365,7 @@ def _add_rksv(c: AppContext, user: CurrentUser, doc_id: str, data: bytes) -> dic
         if set_amount:
             meta["amount"], meta["currency"] = receipt["amount"], "EUR"
         if set_type:
-            meta["doc_type"] = "Kassenbon"
+            meta["doc_type"] = "Kassenbon" if has_type else dt.FALLBACK
         conn.execute("UPDATE documents SET meta=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?",
                      (crypto.encrypt(dek, json.dumps(meta).encode(), _aad(doc_id, "meta")), doc_id))
         audit.log(conn, user.id, "update", doc_id, row["visibility"], row["owner_id"],
