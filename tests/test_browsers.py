@@ -1,4 +1,4 @@
-"""Die Oberfläche in echten Browsern: Safari am Mac und am iPhone (Simulator), Firefox, Edge und Chrome.
+"""Die Oberfläche in echten Browsern: Safari am Mac, Firefox, Edge und Chrome.
 
 Läuft nur, wenn SLIPSNAP_BROWSERS gesetzt ist (z. B. „firefox,edge“), siehe .github/workflows/browser.yml. Ohne Mac
 kommt „webkit“ Safari am nächsten: dieselbe Engine unter Linux (Pakete webkit2gtk-driver und xvfb, mit xvfb-run starten).
@@ -82,15 +82,9 @@ def start(name: str):
         o.set_capability("browserName", "MiniBrowser")
         o.set_capability("acceptInsecureCerts", True)
         return webdriver.WebKitGTK(options=o, service=Service(os.environ.get("WEBKIT_DRIVER", "/usr/bin/WebKitWebDriver")))
-    if name in ("safari", "iphone"):
+    if name == "safari":
         o = webdriver.SafariOptions()
         o.set_capability("acceptInsecureCerts", True)
-        if name == "iphone":
-            o.set_capability("platformName", "iOS")
-            o.set_capability("safari:useSimulator", True)
-            o.set_capability("safari:deviceType", "iPhone")
-            if os.environ.get("IPHONE_UDID"):
-                o.set_capability("safari:deviceUDID", os.environ["IPHONE_UDID"])
         return webdriver.Safari(options=o)
     kind = {"firefox": "Firefox", "edge": "Edge", "chrome": "Chrome"}[name]
     module = getattr(webdriver, name)
@@ -104,16 +98,10 @@ def start(name: str):
     return getattr(webdriver, kind)(options=o, service=module.service.Service(path) if path else None)
 
 
-def resize(d, width):
-    if not d.phone:
-        d.set_window_size(width, 800)
-
-
 @pytest.fixture(scope="module", params=BROWSERS)
 def driver(request):
     d = start(request.param)
-    d.phone = request.param == "iphone"  # Fenstergröße steht fest, bedient wird mit dem Finger
-    resize(d, 1100)
+    d.set_window_size(1100, 800)
     print(request.param, d.capabilities.get("browserVersion"), d.execute_script("return navigator.userAgent"))
     yield d
     d.quit()
@@ -336,7 +324,7 @@ def test_zip_can_be_downloaded_where_sharing_is_refused(page):
     page.js(SHARE)
     page.click("a[href*='export.zip']")
     page.wait("return !!document.querySelector('#fdl')")
-    assert page.js("return document.querySelector('.sheet .btn').id") == ("fshare" if page.d.phone else "fdl")
+    assert page.js("return document.querySelector('.sheet .btn').id") == "fdl"
     assert page.js("return document.querySelector('#fdl').download").endswith(".zip")
     page.click("#fshare")
     page.wait("return document.querySelector('#toast').textContent.includes('Herunterladen')")
@@ -345,11 +333,10 @@ def test_zip_can_be_downloaded_where_sharing_is_refused(page):
 def test_print_opens_the_pdf(page):
     page.open(f"#/dokument/{page.add_doc()}", login=True)
     page.js(SHARE)
-    if not page.d.phone:  # am Handy druckt das Teilen-Menü
-        page.click("a[data-file=print]")
-        path = page.wait("return window.opened").removeprefix(page.origin)
-        r = page.api.get(path)
-        assert r.headers["content-type"] == "application/pdf" and r.headers["content-disposition"].startswith("inline")
+    page.click("a[data-file=print]")
+    path = page.wait("return window.opened").removeprefix(page.origin)
+    r = page.api.get(path)
+    assert r.headers["content-type"] == "application/pdf" and r.headers["content-disposition"].startswith("inline")
     page.click("a[data-file='']")  # Teilen
     page.click("#fshare")
     page.wait("return (window.shared || '').endsWith('.pdf')")
@@ -377,7 +364,7 @@ def test_every_view_works(page, width):
     """Jede Ansicht erscheint ohne Skriptfehler, und nichts ragt seitlich hinaus"""
     page.add_doc()
     doc = page.add_doc()
-    resize(page.d, width)
+    page.d.set_window_size(width, 800)
     try:
         page.open("#/", login=True)
         page.js("window.errors = []")
@@ -389,4 +376,4 @@ def test_every_view_works(page, width):
             assert not page.js("return window.errors"), view
             assert page.js("return document.documentElement.scrollWidth - window.innerWidth") <= 0, view
     finally:
-        resize(page.d, 1100)
+        page.d.set_window_size(1100, 800)

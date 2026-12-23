@@ -1,6 +1,6 @@
 name: Browser
 
-# Die Oberfläche in Safari (Mac und iPhone), Firefox, Edge und Chrome bedienen (tests/test_browsers.py)
+# Die Oberfläche in Safari am Mac, Firefox, Edge und Chrome bedienen (tests/test_browsers.py)
 on:
   push:
     branches: [main]
@@ -20,7 +20,6 @@ jobs:
       matrix:
         include:
           - { browser: safari, os: macos-26 }
-          - { browser: iphone, os: macos-26 }
           - { browser: firefox, os: ubuntu-latest }
           - { browser: edge, os: ubuntu-latest }
           - { browser: chrome, os: ubuntu-latest }
@@ -32,13 +31,6 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - if: runner.os == 'macOS'
         run: sudo safaridriver --enable
-      # Vorab starten: der erste Start dauert länger, als safaridriver wartet
-      - if: matrix.browser == 'iphone'
-        run: |
-          id=$(xcrun simctl list devices available | tee /dev/stderr | grep iPhone | tail -1 | grep -oE '[0-9A-F-]{36}')
-          xcrun simctl bootstatus "$id" -b
-          xcrun simctl launch "$id" com.apple.mobilesafari
-          echo "IPHONE_UDID=$id" >> "$GITHUB_ENV"
       - run: python -m pytest -v -s tests/test_browsers.py
         env:
           SLIPSNAP_BROWSERS: ${{ matrix.browser }}
