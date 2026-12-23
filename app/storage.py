@@ -174,9 +174,7 @@ def quick_store(data: bytes) -> tuple[bytes, str, bytes | None]:
     img = open_image(data)
     if img.mode not in ("RGB", "L"):
         img = img.convert("RGB")
-    if max(img.size) > JPEG_MAX_SIDE:
-        img.thumbnail((JPEG_MAX_SIDE, JPEG_MAX_SIDE), Image.LANCZOS)
-    return _store(img, quality=95)
+    return _store(img, quality=95, limit=JPEG_MAX_SIDE)
 
 
 def finish_page(data: bytes) -> tuple[bytes, bytes]:
@@ -186,10 +184,7 @@ def finish_page(data: bytes) -> tuple[bytes, bytes]:
 
 
 def _finish(img: Image.Image) -> tuple[bytes, str, bytes]:
-    img = _straighten(img)
-    if max(img.size) > STORE_MAX_SIDE:
-        img.thumbnail((STORE_MAX_SIDE, STORE_MAX_SIDE), Image.LANCZOS)
-    return _store(img)
+    return _store(_straighten(img))
 
 
 def _straighten(img: Image.Image, stored: bool = False) -> Image.Image:
@@ -212,7 +207,9 @@ def _straighten(img: Image.Image, stored: bool = False) -> Image.Image:
     return img
 
 
-def _store(img: Image.Image, quality: int = STORE_QUALITY) -> tuple[bytes, str, bytes]:
+def _store(img: Image.Image, quality: int = STORE_QUALITY, limit: int = STORE_MAX_SIDE) -> tuple[bytes, str, bytes]:
+    if max(img.size) > limit:
+        img.thumbnail((limit, limit), Image.LANCZOS)
     out = io.BytesIO()
     img.save(out, "JPEG", quality=quality, optimize=True)
     return out.getvalue(), "image/jpeg", make_thumb(img)

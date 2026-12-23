@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from PIL import Image, ImageDraw
 
-from app import ocr, tidy
+from app import ocr, storage, tidy
 from app import paper as paper_module
 from app.storage import normalize_upload
 from test_orientation import needs_rapid, receipt
@@ -16,12 +16,16 @@ PAPER = (500, 900)
 LINES = [(30, y, 30 + (y * 7) % 330 + 110, y + 12) for y in range(40, 860, 30)]
 
 
+def write(d: ImageDraw.ImageDraw, lines, color=(30, 30, 30)):
+    """Striche wie Buchstaben."""
+    for x0, y0, x1, y1 in lines:
+        for x in range(x0, x1 - 4, 9):
+            d.rectangle([x, y0, x + 4, y1], fill=color)
+
+
 def paper(color=(245, 245, 240)) -> Image.Image:
     img = Image.new("RGB", PAPER, color)
-    d = ImageDraw.Draw(img)
-    for x0, y0, x1, y1 in LINES:
-        for x in range(x0, x1 - 4, 9):  # Striche wie Buchstaben
-            d.rectangle([x, y0, x + 4, y1], fill=(30, 30, 30))
+    write(ImageDraw.Draw(img), LINES)
     return img
 
 
@@ -40,7 +44,7 @@ def wooden_table(size=(1200, 1600)) -> np.ndarray:
     return np.clip(base[..., None] * np.array([1.0, 0.84, 0.66]), 0, 255).astype(np.uint8)
 
 
-def photo(table: np.ndarray, sheet: Image.Image | None = None, angle=0.0, tilt=0.0, at=(0.5, 0.5), scale=1.0):
+def photo(table: np.ndarray, sheet: Image.Image | None = None, angle=0.0, tilt=0.0, at=(0.5, 0.5), scale=1.0, lines=LINES):
     """Beleg perspektivisch auf den Tisch gelegt: (Foto, Textzeilen als Vierecke, Ecken des Papiers)."""
     sheet = sheet or paper()
     h, w = table.shape[:2]
@@ -53,7 +57,7 @@ def photo(table: np.ndarray, sheet: Image.Image | None = None, angle=0.0, tilt=0
     m = cv2.getPerspectiveTransform(corners, np.float32(p))
     mask = cv2.warpPerspective(np.full((ph, pw), 255, np.uint8), m, (w, h))
     out = np.where(mask[..., None] > 127, cv2.warpPerspective(np.asarray(sheet), m, (w, h)), table)
-    lines = np.float32([[[x0, y0], [x1, y0], [x1, y1], [x0, y1]] for x0, y0, x1, y1 in LINES])
+    lines = np.float32([[[x0, y0], [x1, y0], [x1, y1], [x0, y1]] for x0, y0, x1, y1 in lines])
     texts = cv2.perspectiveTransform(lines.reshape(-1, 1, 2), m).reshape(-1, 4, 2)
     return Image.fromarray(out), texts, p
 
@@ -145,6 +149,96 @@ def test_stored_receipt_keeps_a_dark_footer():
 def test_stored_photo_with_table_is_repaired():
     img, texts, _ = photo(wooden_table(), angle=-10, at=(0.45, 0.5))
     assert_clean(tidy.tidy(img, detect=lambda im: texts, stored=True))
+
+
+def invoice(*parts: str) -> tuple[Image.Image, list, list]:
+    """Erfundene Rechnung mit farbigen Teilen: (Blatt, Textzeilen, Rechtecke, die erhalten bleiben müssen)."""
+    img = Image.new("RGB", (900, 1272), (246, 246, 242))
+    d = ImageDraw.Draw(img)
+    x1 = 640 if "side" in parts else 820
+    body = [(70, y, 90 + (y * 7) % (x1 - 220) + 130, y + 14) for y in range(240, 1000, 34)]
+    write(d, body)
+    keep, light = [], []
+    if "head" in parts:
+        keep.append((0, 0, 900, 150))
+        light += [(70, 40, 480, 66), (70, 90, 330, 106)]
+    if "foot" in parts:
+        keep.append((0, 1130, 900, 1272))
+        light += [(70, 1170, 600, 1184), (70, 1210, 420, 1224)]
+    if "side" in parts:
+        keep.append((690, 0, 900, 1272))
+        light += [(720, y, 860, y + 14) for y in range(260, 700, 40)]
+    for box in keep:
+        d.rectangle(box, fill=(20, 60, 120))
+    write(d, light, (250, 250, 250))
+    if "seal" in parts:  # Siegel ohne Text im Fußbalken
+        d.ellipse([780, 1160, 860, 1240], fill=(240, 200, 40))
+    if "frame" in parts:
+        d.rectangle([40, 210, 860, 1030], outline=(30, 30, 30), width=3)
+        d.rectangle([70, 1080, 230, 1240], fill=(20, 20, 20))  # QR-Code außerhalb des Rahmens
+        keep.append((70, 1080, 230, 1240))
+    return img, body + light, keep
+
+
+@pytest.mark.parametrize("stored", [False, True])
+@pytest.mark.parametrize("parts", [["head"], ["head", "foot"], ["foot", "seal"], ["side"], ["frame"]], ids="-".join)
+def test_coloured_parts_and_frames_belong_to_the_receipt(parts, stored):
+    """Kopfzeile, Fußzeile, Seitenleiste und alles außerhalb eines gedruckten Rahmens bleiben erhalten."""
+    sheet, lines, keep = invoice(*parts)
+    img, texts, _ = photo(plain_table((1400, 1800), (120, 95, 70)), sheet, angle=4, lines=lines)
+    out = tidy.tidy(img, detect=lambda im: texts, stored=stored)
+    assert abs(out.width / 900 - 1) < 0.03 and abs(out.height / 1272 - 1) < 0.03
+    same = np.asarray(out.resize(sheet.size)).astype(int) - np.asarray(sheet)
+    for x0, y0, x1, y1 in keep:
+        assert (np.abs(same[y0 + 12:y1 - 12, x0 + 12:x1 - 12]).max(2) < 60).mean() > 0.9
+    full = sheet.resize((1350, 1908))  # dasselbe Blatt formatfüllend
+    assert tidy.tidy(full, detect=lambda im: boxes_on(im, lines, sheet.size), stored=stored) is full
+
+
+def test_code_at_the_margin_of_a_long_receipt_stays():
+    """Ein QR-Code knapp neben dem Papierrand ist kein Tischrest."""
+    sheet = Image.new("RGB", (400, 2800), (245, 245, 240))
+    lines = [(30, y, 30 + (y * 7) % 200 + 130, y + 12) for y in range(40, 2100, 30)]
+    d = ImageDraw.Draw(sheet)
+    write(d, lines)
+    cells = np.random.default_rng(1).integers(0, 2, (20, 20)).astype(np.uint8)
+    cells[:, 0] = 0
+    sheet.paste(Image.fromarray(cells * 225 + 20).resize((240, 240), Image.NEAREST), (14, 2200))
+    img, texts, _ = photo(plain_table((900, 3000), (120, 95, 70)), sheet, angle=2, lines=lines)
+    out = np.asarray(tidy.tidy(img, detect=lambda im: texts).resize(sheet.size).convert("L"))
+    assert out[2210:2430, 18:24].mean() < 60  # die schwarze Spalte links außen
+
+
+def test_many_text_boxes():
+    """Über 255 Textstellen: Die Zählung der Nachbarn darf nicht überlaufen."""
+    page = np.zeros((480, 340, 3), np.float32)
+    boxes = [[[x, y], [x + 12, y], [x + 12, y + 6], [x, y + 6]] for y in range(5, 465, 14) for x in range(5, 320, 40)]
+    good, _ = paper_module._paper_boxes(page, np.array(boxes[:256], float))
+    assert len(good) == 256 and good.all()
+
+
+def test_photo_with_a_hairline_of_table():
+    """Nur ein, zwei Punkte Tisch an einer Seite: zu wenig für die Trennung in halber Größe, aber kein Fehler."""
+    sheet = paper().resize((1000, 1800))
+    img = np.asarray(sheet).copy()
+    img[:, -6:] = (60, 40, 30)
+    out = tidy.tidy(Image.fromarray(img), detect=lambda im: boxes_on(im))
+    assert out.width >= 990 and out.height == 1800
+
+
+def test_result_stays_within_the_memory_limit(monkeypatch):
+    monkeypatch.setattr(tidy, "MAX_AREA", 1_000_000)
+    img, texts, _ = photo(plain_table(), angle=8, scale=1.6)
+    out = tidy.tidy(img, detect=lambda im: texts)
+    assert out is not img and out.width * out.height < 1_010_000
+
+
+def test_repaired_photo_is_not_stored_larger_than_new_ones(monkeypatch):
+    monkeypatch.setattr(storage, "_straighten", lambda img, stored=False: img.resize((1000, 4000)))
+    buf = io.BytesIO()
+    paper().save(buf, "JPEG")
+    content, _ = storage.straighten_page(buf.getvalue())
+    assert max(Image.open(io.BytesIO(content)).size) == storage.STORE_MAX_SIDE
 
 
 def test_leaves_unclear_photos_alone():
