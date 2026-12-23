@@ -215,7 +215,8 @@ def test_worker_prefers_ai(app, admin, fake_ocr):
     m = d["meta"]
     assert len(rec.calls) == 1
     assert m["merchant"] == "BILLA AG" and m["title"] == "BILLA AG"
-    assert m["doc_date"] == "2026-11-30" and m["amount"] == "23.45"
+    assert m["extracted"]["date"] == "2026-11-30" and m["amount"] == "23.45"
+    assert m["doc_date"] == date.today().isoformat()  # Fotos behalten den Tag, an dem sie gespeichert wurden
     assert m["items"] == [{"name": "Milch", "qty": 2.0, "price": "2.58"}]
     assert m["extracted"]["merchant"] == "BILLA AG"
     assert m["ai"]["provider"].startswith("OVHcloud") and m["ai"]["model"] == "Qwen2.5-VL-72B-Instruct"
@@ -228,7 +229,7 @@ def test_worker_partial_ai_keeps_ocr_values(app, admin, fake_ocr):
     setup_ai(app, lambda m, u, b: reply({"merchant": "BILLA AG", "date": "1970-01-01", "total": None}))
     m = upload(app, admin)["meta"]
     assert m["merchant"] == "BILLA AG"
-    assert m["doc_date"] == "2026-11-03" and m["amount"] == "28.45"  # ungültig bzw. leer: OCR-Wert
+    assert m["extracted"]["date"] == "2026-11-03" and m["amount"] == "28.45"  # ungültig bzw. leer: OCR-Wert
     assert m["ai"]["fields"] == ["merchant"]
 
 
@@ -238,7 +239,7 @@ def test_rksv_overrides_ai(app, admin, fake_ocr, monkeypatch):
                                                         "vat": {}})
     setup_ai(app, lambda m, u, b: reply(GOOD))
     m = upload(app, admin)["meta"]
-    assert m["doc_date"] == "2026-12-01" and m["amount"] == "13.80"
+    assert m["extracted"]["date"] == "2026-12-01" and m["amount"] == "13.80"
     assert m["merchant"] == "BILLA AG"
     assert "date" not in m["ai"]["fields"] and "amount" not in m["ai"]["fields"]
 

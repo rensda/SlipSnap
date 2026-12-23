@@ -928,6 +928,9 @@ def store_document(c: AppContext, owner_id: int, visibility: str, wrap_key: byte
     meta["hashes"] = [h for _, _, h in pages]
     if quick:  # diese Seiten muss der OCR-Auftrag noch drehen und zuschneiden
         meta["unfinished"] = [i for i, ((_, mime, _), _, _) in enumerate(pages, start=1) if mime != PDF_MIME]
+    origin = origin if origin in ORIGINS else ("mail" if source == "mail" else None)
+    if not meta.get("doc_date") and docmeta.dated_by_scan(origin, pages[0][0][1]):
+        meta["doc_date"] = date.today().isoformat()
     doc_id = secrets.token_hex(16)
     dek = crypto.random_key()
 
@@ -939,7 +942,7 @@ def store_document(c: AppContext, owner_id: int, visibility: str, wrap_key: byte
                 "INSERT INTO documents(id, owner_id, visibility, wrapped_key, meta, origin) VALUES (?,?,?,?,?,?)",
                 (doc_id, owner_id, visibility, crypto.encrypt(wrap_key, dek, _aad(doc_id, "key")),
                  crypto.encrypt(dek, json.dumps(meta).encode(), _aad(doc_id, "meta")),
-                 origin if origin in ORIGINS else ("mail" if source == "mail" else None)),
+                 origin),
             )
             for i, ((content, mime, thumb), _name, _h) in enumerate(pages, start=1):
                 conn.execute(
@@ -1301,7 +1304,9 @@ def _add_rksv(c: AppContext, user: CurrentUser, doc_id: str, data: bytes) -> dic
             """Leer oder noch der erkannte Wert – vom Benutzer Geändertes bleibt."""
             return not meta.get(field) or (bool(found.get(key)) and meta.get(field) == found.get(key))
 
-        set_date, set_amount = untouched("doc_date", "date"), untouched("amount", "amount")
+        page = conn.execute("SELECT mime FROM document_pages WHERE document_id=? ORDER BY page_no", (doc_id,)).fetchone()
+        set_date = not docmeta.dated_by_scan(row["origin"], page["mime"]) and untouched("doc_date", "date")
+        set_amount = untouched("amount", "amount")
         set_type = meta.get("doc_type") in (None, "", "Sonstiges") and conn.execute(
             "SELECT 1 FROM doc_types WHERE key='Kassenbon'").fetchone() is not None
         rksv.prefer(found, receipt)
