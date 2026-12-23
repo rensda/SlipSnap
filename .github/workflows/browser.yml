@@ -32,7 +32,7 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - if: runner.os == 'macOS'
         run: sudo safaridriver --enable
-      - run: python -m pytest -q -rA tests/test_browsers.py
+      - run: python -m pytest -v -s tests/test_browsers.py
         env:
           SLIPSNAP_BROWSERS: ${{ matrix.browser }}
           SE_AVOID_STATS: "true"

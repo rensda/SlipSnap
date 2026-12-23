@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import ssl
 import subprocess
 import threading
 import time
@@ -127,9 +128,9 @@ def tls(tmp_path_factory):
 class Page:
     """Die App in einem Browser, angemeldet als erster Benutzer (Admin) mit zwei Passkeys."""
 
-    def __init__(self, driver, origin, ocr):
+    def __init__(self, driver, origin, ocr, cert):
         self.d, self.origin, self.ocr = driver, origin, ocr
-        self.api = httpx.Client(base_url=origin, headers={"Origin": origin}, verify=False, trust_env=False, timeout=30)
+        self.api = httpx.Client(base_url=origin, headers={"Origin": origin}, verify=ssl.create_default_context(cafile=cert), trust_env=False, timeout=30)
         self.auth = SoftAuthenticator("localhost", origin)
         self.code = self.register("/api/setup/begin", username="anna", display_name="Anna")["recovery_code"]
         self.register("/api/passkeys/begin")
@@ -196,7 +197,7 @@ def page(driver, tls, tmp_path):
     while not server.started:
         assert thread.is_alive()
         time.sleep(0.02)
-    yield Page(driver, origin, app.state.ctx.ocr)
+    yield Page(driver, origin, app.state.ctx.ocr, tls / "cert.pem")
     driver.get("about:blank")
     server.should_exit = True
     thread.join(20)
