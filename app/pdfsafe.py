@@ -40,6 +40,7 @@ MAX_STREAMS = 512 * 1024 ** 2  # Bytes; entpackte Objektströme zusammen
 
 # Namen, die im Rohtext auf aktive Inhalte hinweisen. /Screen fehlt: so heißt auch eine harmlose Mischmethode,
 # und ohne Aktion tut eine solche Anmerkung nichts.
+_TYPES = BAD_ACTIONS | BAD_ANNOTS.keys()
 RAW_NAMES = {**dict.fromkeys(BAD_ACTIONS, "Aktive Aktion"), **BAD_ANNOTS, **ACTION_LABEL, **BAD_KEYS}
 del RAW_NAMES["/Screen"]
 
@@ -57,6 +58,7 @@ _ENDSTREAM = re.compile(rb"endstream" + _SPACE + rb"*+endobj(?!" + _CHAR + rb")"
 _NAME = re.compile(rb"/(?:" + "|".join(name[1:] for name in sorted(RAW_NAMES) + ["/First"]).encode()
                    + rb"|(?:(?!#)" + _CHAR + rb")*+#" + _CHAR + rb"*+)(?!" + _CHAR + rb")")
 _OBJECT = re.compile(rb"(?<=[\0\t\n\f\r 0-9])obj(?=[\0\t\n\f\r <\[(/%])")
+_PAIRS = {b">>": b"<<", b"]": b"[", b"}": b"{"}
 _NUMBER = re.compile(rb"(\d{1,10})" + _SPACE + rb"+(\d{1,5})" + _SPACE + rb"*obj$")
 
 
@@ -120,6 +122,8 @@ def _walk(root, fix: bool, seen: set | None = None) -> set[str]:
                 found.add(label)
                 if fix:
                     del item["/S"]  # ohne /S ist es keine Aktion mehr
+            if fix and _bad_annot(item):  # aus /Annots entfernt, aber ein Kommentarfenster oder die Struktur verweist noch darauf
+                del item["/Subtype"]
             for k in list(item.keys()):
                 if k in BAD_KEYS:
                     found.add(BAD_KEYS[k])
@@ -175,29 +179,59 @@ class _Warnings(logging.Handler):
                 self.keys.add(record.args["key"])
 
 
+def _name(raw: bytes) -> str:
+    """Name im Rohtext ohne #xx. Ein Null-Byte am Ende trennt, pypdf hält es für einen Teil des Namens (#00)."""
+    if b"#" in raw:
+        raw = re.sub(rb"#([0-9A-Fa-f]{2})", lambda m: bytes([int(m[1], 16)]), raw).rstrip(b"\0")
+    return raw.decode("latin-1")
+
+
 def _names(raw: bytes) -> set[str]:
-    """Namen im Rohtext, die auf aktive Inhalte (oder mit /First auf einen Objektstrom) hinweisen."""
-    names = {re.sub(rb"#([0-9A-Fa-f]{2})", lambda m: bytes([int(m[1], 16)]), m[0]).rstrip(b"\0").decode("latin-1")
-             for m in _NAME.finditer(raw)}  # ein Null-Byte trennt, pypdf hält es für einen Teil des Namens (#00)
-    return names & (RAW_NAMES.keys() | {"/First"})
+    """Alle Namen im Rohtext, die auf aktive Inhalte (oder mit /First auf einen Objektstrom) hinweisen."""
+    return {_name(m[0]) for m in _NAME.finditer(raw)} & (RAW_NAMES.keys() | {"/First"})
 
 
-def _visible(text: bytes) -> set[str]:
-    """Wie _names, aber ohne Zeichenketten und Kommentare: „/JS“ in einer Webadresse ist kein Schlüssel."""
-    return _names(_TEXTS.sub(b" ", text)) if _names(text) else set()
+def _effective(text: bytes) -> set[str]:
+    """Wie _names, aber nur wo der Name etwas bewirkt. „/JS“ in einer Webadresse zählt nicht, und Sprungziele,
+    Formularwerte und Absatzformate dürfen „Sound“ oder „AA“ heißen: /Dest /Sound, /Dests << /Sound [ … ] >>."""
+    if not _names(text):
+        return set()
+    anywhere = _names(_TEXTS.sub(b" ", text))
+    names: set[str] = set()
+    open_: list[bytes] = []
+    before = key = ""
+    for token in (m[0] for m in _TOKEN.finditer(text)):
+        if token.startswith(b"%"):
+            continue
+        name = _name(token) if token.startswith(b"/") else ""
+        if key and token not in _PAIRS and len(name) < 2:
+            names.add(key)  # mit einem weiteren Namen als Wert (oder als Wert vor dem nächsten Schlüssel) bewirkt er nichts
+        key = ""
+        if token in _PAIRS.values():
+            open_.append(token)
+        elif token in _PAIRS:
+            if token == b"}" or not open_ or open_.pop() != _PAIRS[token]:
+                return anywhere
+        elif name in anywhere:
+            if name == "/First" or not open_ or before in ("/S", "/Subtype") and name in _TYPES:
+                names.add(name)
+            elif name in BAD_KEYS and open_[-1] == b"<<":
+                key = name
+        before = name
+    return anywhere if open_ else names
 
 
 def _is_dictionary(text: bytes) -> bool:
     """Genau ein vollständiges << … >>? Nur dann beginnt mit „stream“ dahinter wirklich ein Datenstrom."""
-    pairs, open_, done = {b">>": b"<<", b"]": b"[", b"}": b"{"}, [], False
+    open_, done = [], False
     for token in (m[0] for m in _TOKEN.finditer(text)):
         if token.startswith(b"%"):
             continue
         if done or not open_ and token != b"<<":
             return False
-        if token in pairs.values():
+        if token in _PAIRS.values():
             open_.append(token)
-        elif token in pairs and open_.pop() != pairs[token]:
+        elif token in _PAIRS and open_.pop() != _PAIRS[token]:
             return False
         done = not open_
     return done
@@ -261,7 +295,7 @@ def _packed(content: bytes, count: int, first: int) -> set[str]:
     for start, end in zip(starts, [*starts[1:], None]):
         part = content[start:end] + (b"\n" if end is None else b"")
         clear = clear and _SYNTAX.fullmatch(part) is not None
-        names |= _visible(part) if clear else _names(part)
+        names |= _effective(part) if clear else _names(part)
     return names
 
 
@@ -284,7 +318,7 @@ def _hidden(reader: PdfReader, data: bytes, warnings: _Warnings) -> set[str]:
         parts = _split(raw)
         clear = clear and parts is not None
         if clear:
-            here = _visible(parts[0])
+            here = _effective(parts[0])
         else:
             # Kurze Namen kommen in Bilddaten zufällig vor; für sich allein bewirken sie nichts
             here = {name for name in _names(raw) if len(name) > 3 or b"stream" not in raw}

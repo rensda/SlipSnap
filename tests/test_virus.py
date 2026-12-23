@@ -411,6 +411,9 @@ HIDDEN = {
     "Kommentar über zwei Objekte": raw_pdf(*changed(), (4, f"<</T 1 % obj <<>> endobj 6 0 obj ( \n/AA<</O {JS}>> %)\n>>")),
     "Hexfolge mit Klammer": raw_pdf(*changed(), (4, f"<</T <41 obj [1] ( > /AA<</O {JS}>>/U(x)>>")),
     "stream im Verzeichnis": raw_pdf(*changed(), (4, f"<</T 5 stream /AA<</O {JS}>> endstream endobj>>")),
+    "Klammern passen nicht": raw_pdf(*changed(), (4, f"[<</V [ >> /AA<</O {JS}>>]")),
+    "geschweifte Klammer": raw_pdf(*changed(), (4, "<</S/Launch/X { /EF {}<</F 5 0 R>> } >>")),
+    "Schlüssel ohne Namen": raw_pdf(*changed(), (4, "<</S/Launch/JS/(alert)>>")),
     "in einem Datenstrom": raw_pdf(*changed(), (4, stream(b"5 0obj " + PAGE_JS.encode() + b" endobj"))),
     "gepackt, /First mit Null-Byte": raw_pdf(*changed(), (4, packed((3, PAGE_JS), first="/First\0"))),
     "gepackt, Adresse in einem Text": raw_pdf(*changed(), (4, packed((5, "<<>>"), (3, f"(  {PAGE_JS})"), shift=3))),
@@ -457,6 +460,45 @@ def test_names_in_texts_and_images_are_no_active_content(objects):
     for pdf in (pdf, pdf.rstrip()):  # auch ohne Zeilenumbruch am Dateiende
         clean, found = pdfsafe.sanitize(pdf)
         assert clean is pdf and found == []
+
+
+def page(annots: str) -> str:
+    return f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Annots[{annots}]>>"
+
+
+@pytest.mark.parametrize("objects", [
+    changed(o1="<</Type/Catalog/Pages 2 0 R/Dests<</Sound[3 0 R/XYZ 0 0 0]/3D[3 0 R/Fit]>>>>",
+            o3=page("<</Subtype/Link/Dest/Sound>><</Subtype/Link/Dest/JS/F 4>>")),
+    [*changed(), (4, "<</FT/Btn/V/3D/AS/JS/AP<</N<</3D 5 0 R/Movie 5 0 R>>>>>>"), (5, "<<>>")],
+    [*changed(), (4, "<</RoleMap<</Sound/P/JS/P>>/K[<</S/JS/P 4 0 R>>]>>")],
+    [*changed(), (4, "<</Type/Encoding/Differences[1/AA 33/JS/EF 40/Sound]>>")],
+    [*changed(), (4, packed((5, "<</Launch 6 0 R/D/AA>>")))],
+], ids=["Sprungziele", "Formularwerte", "Absatzformate", "Zeichennamen", "gepackt"])
+def test_freely_chosen_names_are_no_active_content(objects):
+    """Chrome macht aus <h2 id="Sound"> ein Sprungziel mit diesem Namen."""
+    pdf = raw_pdf(*objects)
+    clean, found = pdfsafe.sanitize(pdf)
+    assert clean is pdf and found == []
+
+
+def test_link_to_a_removed_name_does_not_lead_to_a_refusal():
+    pdf = raw_pdf(*changed(o1="<</Type/Catalog/Pages 2 0 R/Dests<</JavaScript[3 0 R/XYZ 0 0 0]>>>>",
+                           o3=page("<</Subtype/Link/Dest/JavaScript>>")))
+    clean, _ = pdfsafe.sanitize(pdf)
+    assert pdfsafe.inspect(clean) == set()
+
+
+@pytest.mark.parametrize("entry,number,obj", [
+    ("", 5, "<</Type/Annot/Subtype/Popup/Rect[0 0 9 9]/Parent 4 0 R>>"),
+    ("/StructTreeRoot 5 0 R", 5, "<</Type/StructTreeRoot/K<</Type/StructElem/S/Annot/P 5 0 R/K<</Type/OBJR/Obj 4 0 R>>>>>>"),
+], ids=["Kommentarfenster", "Struktur"])
+def test_removed_attachment_may_still_be_referred_to(entry, number, obj):
+    pdf = raw_pdf(*changed(o1=f"<</Type/Catalog/Pages 2 0 R{entry}>>", o3=page("4 0 R" if entry else "4 0 R 5 0 R")),
+                  (4, "<</Type/Annot/Subtype/FileAttachment/Rect[0 0 9 9]/FS<</Type/Filespec/F(a.txt)/EF<</F 6 0 R>>>>>>"),
+                  (number, obj), (6, stream(b"geheim")))
+    clean, found = pdfsafe.sanitize(pdf)
+    assert found == ["Eingebettete Datei"] and pdfsafe.inspect(clean) == set()
+    assert b"geheim" not in clean and len(PdfReader(io.BytesIO(clean)).pages) == 1
 
 
 def test_unreadable_packed_objects_are_refused(monkeypatch):

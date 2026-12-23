@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import socket
 import threading
 import time
 from datetime import date
@@ -544,7 +545,6 @@ def test_reply_is_limited_in_size_and_time(monkeypatch):
 
 
 def test_dripping_response_headers_end_and_the_next_provider_is_asked(monkeypatch):
-    import socket
     srv = socket.create_server(("127.0.0.1", 0))
 
     def drip():
@@ -572,6 +572,79 @@ def test_dripping_response_headers_end_and_the_next_provider_is_asked(monkeypatc
     start = time.monotonic()
     ai_vision.recognize([jpeg_bytes()], cfg)
     assert time.monotonic() - start < 5 and len(asked) > 1
+
+
+def test_time_limit_does_not_write_into_other_files(tmp_path, monkeypatch):
+    """Ein geschlossener Socket gibt seine Nummer sofort frei; OpenSSL schriebe in die nächste geöffnete Datei."""
+    import ssl
+    from datetime import datetime, timedelta, timezone
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    key, name = ec.generate_private_key(ec.SECP256R1()), x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "localhost")])
+    now = datetime.now(timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(1).not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), False).sign(key, hashes.SHA256()))
+    pem = tmp_path / "server.pem"
+    pem.write_bytes(cert.public_bytes(serialization.Encoding.PEM) + key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.load_cert_chain(pem)
+    srv = socket.create_server(("127.0.0.1", 0))
+
+    def drip():
+        try:
+            with srv, server.wrap_socket(srv.accept()[0], server_side=True) as conn:
+                conn.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
+                while True:
+                    conn.sendall(b" ")
+                    time.sleep(0.2)
+        except OSError:
+            pass  # der Client hat aufgelegt
+
+    threading.Thread(target=drip, daemon=True).start()
+    done, files = threading.Event(), []
+
+    def work():
+        while not done.wait(0.005):
+            files.append(open(tmp_path / f"{len(files)}.db", "w+b"))
+            files[-1].write(b"x" * 100)
+            files[-1].flush()
+            files[-1].seek(0)
+
+    other = threading.Thread(target=work)
+    monkeypatch.setattr(ai_vision, "MAX_REPLY_TIME", 0.5)
+    other.start()
+    start = time.monotonic()
+    try:
+        with httpx.Client(verify=ssl.create_default_context(cafile=pem), timeout=5) as http:
+            with pytest.raises(ai_vision.AiError, match="Zeitüberschreitung"):
+                ai_vision._fetch(http, "GET", f"https://localhost:{srv.getsockname()[1]}/", headers={})
+        assert time.monotonic() - start < 3
+        time.sleep(0.1)
+    finally:
+        done.set()
+        other.join()
+        for f in files:
+            f.close()
+    assert files and all((tmp_path / f"{i}.db").read_bytes() == b"x" * 100 for i in range(len(files)))
+
+
+def test_reply_cut_off_by_the_time_limit_is_not_used(monkeypatch):
+    srv = socket.create_server(("127.0.0.1", 0))
+
+    def pause():
+        with srv, srv.accept()[0] as conn:
+            conn.recv(65536)
+            conn.sendall(b"HTTP/1.1 200 OK\r\n\r\n{}")  # ohne Längenangabe: Ende = Verbindung getrennt
+            conn.recv(1)
+
+    threading.Thread(target=pause, daemon=True).start()
+    monkeypatch.setattr(ai_vision, "MAX_REPLY_TIME", 0.5)
+    with httpx.Client(timeout=5) as http, pytest.raises(ai_vision.AiError, match="Zeitüberschreitung"):
+        ai_vision._fetch(http, "GET", f"http://127.0.0.1:{srv.getsockname()[1]}/", headers={})
 
 
 def test_compressed_reply_is_refused_without_unpacking():

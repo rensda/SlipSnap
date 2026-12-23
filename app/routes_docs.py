@@ -454,15 +454,18 @@ def _doc_pdf(c: AppContext, conn, row, dek, doc) -> bytes:
 
 
 _NUMBER = re.compile(r"^-?\d+([.,]\d+)?$")
-# + und - nur, wenn etwas folgt, das mehr kann als rechnen: „Milch, -20%“ bleibt, wie es ist
-_FORMULA = re.compile(r'[,;|\t\r\n][ "]*+(?=[=@]|[+-][^,;\t\r\n]*[(|!{\'"])')
+_FORMULA = re.compile(r'[,;|\t\r\n][ "]*+(?=([=@])|[+-])')
+# + und - nur, wenn danach etwas folgt, das mehr kann als rechnen (Funktion, anderes Blatt, anderes Programm):
+# „Milch, -20%“ und „Hut 5,- (bar)“ bleiben, wie sie sind
+_RISKY = re.compile(r"\||\w\(|\( *+(?:[\"'$]|[A-Za-z]{1,3}\$?\d)|!\$?\w")
 
 
 def csv_cell(value) -> str:
     """Schutz vor Formel-Injektion in Excel: Text, der mit =, +, -, @ beginnt, wird entschärft. Auch nach einem
     Komma, Strichpunkt, Tabulator oder Zeilenumbruch: Je nach Einstellung trennt die Tabellenkalkulation dort."""
     text = "" if value is None else str(value)
-    text = _FORMULA.sub(r"\g<0>'", text)
+    risky = max((m.start() for m in _RISKY.finditer(text)), default=-1)
+    text = _FORMULA.sub(lambda m: m[0] + "'" * bool(m[1] or m.end() < risky), text)
     if text and text[0] in "=+-@\t\r" and not _NUMBER.match(text):
         return "'" + text
     return text
