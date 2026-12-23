@@ -2149,17 +2149,25 @@ function scanAllSection(st) {
       ${j && !j.running ? j.found.map((f) => `<a class="cell" href="${f.in_trash ? "#/papierkorb" : `#/dokument/${esc(f.id)}`}"><div class="grow"><div class="ellipsis">${esc(f.title || tr("Dokument"))}${f.in_trash ? ` (${tr("Papierkorb")})` : ""}</div>
         <div class="sub ellipsis">${esc(fmtDate(f.date))} · ${tr("Seite {0}", f.page)} · ${esc(f.signature)}</div></div>${icon("chev", "chev")}</a>`).join("") : ""}
       <button class="cell action" id="scanall" ${!st.enabled || (j && j.running) ? "disabled" : ""}>${tr("Alle Dokumente prüfen")}</button></div>
-    <div class="section-foot">${st.enabled ? `${tr("Prüft alle Dokumente, die du sehen kannst, auch im Papierkorb.")} ${j && j.others_private ? tr("{0} private Dokument(e) anderer Benutzer kann nur der jeweilige Besitzer selbst prüfen, weil nur er sie entschlüsseln kann.", j.others_private) : tr("Private Dokumente anderer Benutzer kann nur der jeweilige Besitzer selbst prüfen.")} ${tr("Funde werden nicht automatisch gelöscht.")}` : tr("Der Virenscan ist nicht eingeschaltet.")}${j && j.unreadable ? ` ${tr("{0} Datei(en) konnten nicht gelesen werden.", j.unreadable)}` : ""}</div>`;
+    <div class="section-foot">${st.enabled ? `${tr("Prüft alle Dokumente, die du sehen kannst, auch im Papierkorb.")} ${j && j.others_private ? tr("{0} private Dokument(e) anderer Benutzer sind bei dieser Prüfung nicht dabei.", j.others_private) : tr("Private Dokumente anderer Benutzer sind bei dieser Prüfung nicht dabei.")} ${tr("Funde werden nicht automatisch gelöscht.")}` : tr("Der Virenscan ist nicht eingeschaltet.")}${j && j.unreadable ? ` ${tr("{0} Datei(en) konnten nicht gelesen werden.", j.unreadable)}` : ""}${j && j.own_pending ? ` <span class="warn">${tr("{0} deiner privaten Dokumente wurden noch nie geprüft.", j.own_pending)}</span>` : ""}</div>`;
 }
 
-function wireScanAll(reload) {
-  const b = $("#scanall");
-  if (b) b.onclick = (e) => busy(e.currentTarget, async () => { await api("/api/virus-scan/all", { method: "POST" }); reload(); });
-}
-
-function pollScanAll(st, reload) {
-  clearTimeout(pollScanAll._t);
-  if (st.job && st.job.running) pollScanAll._t = setTimeout(() => { if (location.hash === "#/virenscan") reload(); }, 1000);
+/** Zeichnet nur diesen Abschnitt neu, solange geprüft wird: Eingaben daneben und die Stelle auf der Seite bleiben */
+function drawScanAll(st) {
+  clearTimeout(drawScanAll.timer);
+  const box = $("#scan");
+  if (!box) return;
+  box.innerHTML = scanAllSection(st);
+  $("#scanall").onclick = (e) => busy(e.currentTarget, async () => {
+    try { drawScanAll(await api("/api/virus-scan/all", { method: "POST" })); }
+    catch (err) { if (err.status === 409) poll(); throw err; } // läuft schon, z. B. nach Zeitplan: deren Stand zeigen
+  });
+  const poll = async () => {
+    if (location.hash !== "#/virenscan") return;
+    try { drawScanAll(await api("/api/virus-scan/all")); }
+    catch (e) { if (e.status !== 401) drawScanAll.timer = setTimeout(poll, 5000); } // kurz keine Verbindung
+  };
+  if (st.job && st.job.running) drawScanAll.timer = setTimeout(poll, 1000);
 }
 
 async function viewVirusScan() {
@@ -2167,9 +2175,9 @@ async function viewVirusScan() {
   if (!state.user.is_admin) {
     const st = await api("/api/virus-scan/all");
     render(`<div class="navbar"><div class="row"><a class="navbtn" href="#/einstellungen">${icon("back")} ${tr("Einstellungen")}</a><div class="title-inline">${tr("Virenscan")}</div></div></div><main>
-      <p class="section-foot">${tr("Neue Dokumente werden beim Erfassen mit ClamAV geprüft. Hier kannst du alle bestehenden Dokumente nachträglich prüfen lassen.")}</p>
-      ${scanAllSection(st)}</main>`);
-    wireScanAll(viewVirusScan); pollScanAll(st, viewVirusScan);
+      <p class="section-foot">${tr("Neue Dokumente werden beim Erfassen mit ClamAV geprüft. Hier kannst du alle bestehenden Dokumente nachträglich prüfen lassen.")}${st.enabled && st.schedule.enabled ? ` ${tr("Automatische Prüfung: {0}.", describeTiming(st.schedule))}` : ""}</p>
+      <div id="scan"></div></main>`);
+    drawScanAll(st);
     return;
   }
   const [cfg, st] = await Promise.all([api("/api/virus-scan"), api("/api/virus-scan/all")]);
@@ -2187,18 +2195,24 @@ async function viewVirusScan() {
       <div class="cell"><label for="po">${tr("Port")}</label><input id="po" inputmode="numeric" value="${esc(cfg.port)}"></div>
       <button class="cell action" id="test">${tr("Verbindung testen")}</button></div>
     <div class="section-foot">${tr("In Unraid den Container „clamav/clamav“ installieren (Port 3310) und hier die Adresse des Unraid-Servers eintragen. Ist der Dienst nicht erreichbar, nimmt SlipSnap bei eingeschalteter Prüfung keine neuen Dokumente an.")}</div>
-    ${scanAllSection(st)}
+    <div id="scan"></div>
+    <div class="section-title">${tr("Zeitplan")}</div><div class="group">
+      ${sw("sen", tr("Automatisch prüfen"), cfg.schedule.enabled)}
+      ${timingCells(cfg.schedule)}</div>
+    <div class="section-foot">${tr("Prüft zur gewählten Zeit alle Dokumente, auch im Papierkorb. Private kann SlipSnap nur entschlüsseln, solange ihr Besitzer angemeldet ist, sonst folgen sie nach seiner nächsten Anmeldung. Bei einem Fund sehen Administratoren einen Hinweis über der Belegliste.")}</div>
     <div class="section-title">${tr("Immer aktiv")}</div><div class="group">
       <div class="cell stack"><div>${tr("PDFs entschärfen")}</div><div class="sub">${tr("JavaScript, automatische Aktionen, Programmstarts, eingebettete Dateien und Multimedia werden aus PDFs entfernt. PDFs ohne solche Inhalte bleiben unverändert, digitale Signaturen bleiben gültig.")}</div></div>
       <div class="cell stack"><div>${tr("Spam-Ordner")}</div><div class="sub">${tr("Aus Spam/Junk werden nur PDFs übernommen, nur mit Prüfung beim E-Mail-Import, mit dem Schlagwort „Spam“.")}</div></div></div></main>`);
   const body = () => ({ enabled: $("#en").checked, host: $("#ho").value.trim(), port: Number($("#po").value) || 3310,
-    scan_app: $("#sa").checked, scan_share: $("#ss").checked, scan_mail: $("#sm").checked });
+    scan_app: $("#sa").checked, scan_share: $("#ss").checked, scan_mail: $("#sm").checked,
+    schedule: readTiming(document) });
+  wireTiming(document, true);
   $("#save").onclick = (e) => busy(e.currentTarget, async () => { await api("/api/virus-scan", { method: "POST", json: body() }); toast(tr("Gesichert")); viewVirusScan(); });
   $("#test").onclick = (e) => busy(e.currentTarget, async () => {
     const r = await api("/api/virus-scan/test", { method: "POST", json: body() });
     toast(r.ok ? tr("Funktioniert: {0}", r.version.split("/")[0]) : trMsg(r.error));
   });
-  wireScanAll(viewVirusScan); pollScanAll(st, viewVirusScan);
+  drawScanAll(st);
 }
 
 // ---------------------------------------------------------------- Teilen vom iPhone (Kurzbefehl)
@@ -2492,12 +2506,39 @@ const LAN_HELP = {
 };
 const WEEKDAYS = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"];
 
-function describeSchedule(s) {
-  if (!s || !s.enabled) return tr("Kein Zeitplan");
+function describeTiming(s) {
   const h = `${String(s.hour).padStart(2, "0")}:00`;
-  return s.freq === "weekly" ? tr("jeden {0} um {1} · {2} behalten", tr(WEEKDAYS[s.weekday]), h, s.keep)
-    : s.freq === "monthly" ? tr("am {0}. jedes Monats um {1} · {2} behalten", s.day, h, s.keep) : tr("täglich um {0} · {1} behalten", h, s.keep);
+  return s.freq === "weekly" ? tr("jeden {0} um {1}", tr(WEEKDAYS[s.weekday]), h)
+    : s.freq === "monthly" ? tr("am {0}. jedes Monats um {1}", s.day, h) : tr("täglich um {0}", h);
 }
+
+function describeSchedule(s) {
+  return s && s.enabled ? tr("{0} · {1} behalten", describeTiming(s), s.keep) : tr("Kein Zeitplan");
+}
+
+/** Felder für den Termin, unter einem Schalter #sen (Backup und Virenscan) */
+function timingCells(s) {
+  const opt = (v, label, cur) => `<option value="${v}" ${v === cur ? "selected" : ""}>${label}</option>`;
+  const hours = Array.from({ length: 24 }, (_, h) => opt(h, `${String(h).padStart(2, "0")}:00`, s.hour)).join("");
+  const days = Array.from({ length: 28 }, (_, i) => opt(i + 1, tr("{0}.|Tag im Monat", i + 1), s.day)).join("");
+  return `<div class="cell" id="rf"><label for="sf">${tr("Häufigkeit")}</label><select id="sf">${opt("daily", tr("Täglich"), s.freq)}${opt("weekly", tr("Wöchentlich"), s.freq)}${opt("monthly", tr("Monatlich"), s.freq)}</select></div>
+      <div class="cell" id="rw"><label for="sw">${tr("Wochentag")}</label><select id="sw">${WEEKDAYS.map((_, i) => opt(i, tr(WEEKDAYS[i]), s.weekday)).join("")}</select></div>
+      <div class="cell" id="rd"><label for="sd">${tr("Tag im Monat")}</label><select id="sd">${days}</select></div>
+      <div class="cell" id="rh"><label for="sh">${tr("Uhrzeit")}</label><select id="sh">${hours}</select></div>`;
+}
+
+/** Zeigt nur die Felder, die zur Häufigkeit passen; mit fold keine, solange der Schalter aus ist */
+function wireTiming(el, fold) {
+  const sync = () => {
+    const on = !fold || $("#sen", el).checked, freq = $("#sf", el).value;
+    for (const [id, show] of [["#rf", on], ["#rw", on && freq === "weekly"], ["#rd", on && freq === "monthly"], ["#rh", on]])
+      $(id, el).style.display = show ? "" : "none";
+  };
+  $("#sen", el).onchange = $("#sf", el).onchange = sync; sync();
+}
+
+const readTiming = (el) => ({ enabled: $("#sen", el).checked, freq: $("#sf", el).value, weekday: +$("#sw", el).value,
+  day: +$("#sd", el).value, hour: +$("#sh", el).value });
 
 function lanSetupSheet(pid, t, onDone) {
   const val = (f) => (t.settings && t.settings[f.name] != null ? t.settings[f.name] : "");
@@ -2527,29 +2568,18 @@ function lanSetupSheet(pid, t, onDone) {
 
 function scheduleSheet(pid, name, s, onDone) {
   const opt = (v, label, cur) => `<option value="${v}" ${v === cur ? "selected" : ""}>${label}</option>`;
-  const hours = Array.from({ length: 24 }, (_, h) => opt(h, `${String(h).padStart(2, "0")}:00`, s.hour)).join("");
-  const days = Array.from({ length: 28 }, (_, i) => opt(i + 1, tr("{0}.|Tag im Monat", i + 1), s.day)).join("");
   const keeps = [1, 2, 3, 5, 7, 10, 14, 30, 60, 90, 365];
   if (!keeps.includes(s.keep)) keeps.push(s.keep);
   openSheet(`${sheetNav(tr("Zeitplan · {0}", name), tr("Abbrechen"), `<button class="navbtn right" id="ok">${tr("Sichern")}</button>`)}<main>
     <div class="section-title"></div><div class="group">
       <div class="cell"><span class="grow">${tr("Automatisch sichern")}</span><label class="switch"><input type="checkbox" id="sen" ${s.enabled ? "checked" : ""}><span></span></label></div>
-      <div class="cell"><label for="sf">${tr("Häufigkeit")}</label><select id="sf">${opt("daily", tr("Täglich"), s.freq)}${opt("weekly", tr("Wöchentlich"), s.freq)}${opt("monthly", tr("Monatlich"), s.freq)}</select></div>
-      <div class="cell" id="rw"><label for="sw">${tr("Wochentag")}</label><select id="sw">${WEEKDAYS.map((_, i) => opt(i, tr(WEEKDAYS[i]), s.weekday)).join("")}</select></div>
-      <div class="cell" id="rd"><label for="sd">${tr("Tag im Monat")}</label><select id="sd">${days}</select></div>
-      <div class="cell"><label for="sh">${tr("Uhrzeit")}</label><select id="sh">${hours}</select></div></div>
+      ${timingCells(s)}</div>
     <div class="section-title">${tr("Aufbewahrung")}</div><div class="group">
       <div class="cell"><label for="sk">${tr("Behalten")}</label><select id="sk">${keeps.sort((a, b) => a - b).map((k) => opt(k, String(k), s.keep)).join("")}</select><span class="value">${tr("Backups")}</span></div></div>
     <div class="section-foot">${tr("Nach jedem Backup löscht SlipSnap an diesem Ziel die ältesten SlipSnap-Backups, bis nur noch so viele übrig sind. Andere Dateien bleiben unberührt.")}</div></main>`, (el, close) => {
-    const sync = () => {
-      $("#rw", el).style.display = $("#sf", el).value === "weekly" ? "" : "none";
-      $("#rd", el).style.display = $("#sf", el).value === "monthly" ? "" : "none";
-    };
-    $("#sf", el).onchange = sync; sync();
+    wireTiming(el);
     $("#ok", el).onclick = (e) => busy(e.currentTarget, async () => {
-      await api(`/api/backup/targets/${pid}/schedule`, { method: "POST", json: {
-        enabled: $("#sen", el).checked, freq: $("#sf", el).value, weekday: +$("#sw", el).value,
-        day: +$("#sd", el).value, hour: +$("#sh", el).value, keep: +$("#sk", el).value } });
+      await api(`/api/backup/targets/${pid}/schedule`, { method: "POST", json: { ...readTiming(el), keep: +$("#sk", el).value } });
       close(); toast(tr("Gespeichert")); onDone();
     });
   });
