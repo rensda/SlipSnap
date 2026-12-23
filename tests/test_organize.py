@@ -157,7 +157,7 @@ def no_reading(monkeypatch):
     """Die Texterkennung liefert nichts, der Händler kommt aus dem Titel: hier geht es nur um die Kategorie."""
     from app import ocr, rksv, storage
 
-    monkeypatch.setattr(ocr, "recognize", lambda pages: "")
+    monkeypatch.setattr(ocr, "recognize", lambda pages, **_: "")
     monkeypatch.setattr(rksv, "scan", lambda pages: None)
     monkeypatch.setattr(storage, "turn_upright", lambda data: None)
 

@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import io
+import logging
 import shutil
 import subprocess
 import tempfile
 import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -13,11 +16,16 @@ from PIL import Image, ImageFilter, ImageOps
 
 from . import limits
 
+log = logging.getLogger("slipsnap.ocr")
+
 LANGS = "deu+eng"
 TIMEOUT = 180
 MAX_PDF_TEXT = 4 * 1024 ** 2  # Bytes; mehr Text hat kein echtes Dokument, dann zählt nur das Seitenbild
 MIN_PDF_TEXT = 40  # Zeichen; darunter gilt ein PDF als gescannt
 MAX_PDF_PAGES = 30
+# Sekunden je Beleg: Alle anderen Belege warten so lange. Danach liest nur noch RapidOCR ohne die zusätzlichen
+# Lesarten bzw. bleiben die übrigen Seiten ohne Text.
+QUICK_AFTER, STOP_AFTER = 600, 1800
 
 
 class OcrUnavailable(Exception):
@@ -254,9 +262,9 @@ def orientation(img: Image.Image) -> int:
         return 180 if down >= 20 and down >= 2 * max(up, 1) else 0
 
 
-def ocr_image(data: bytes) -> str:
+def ocr_image(data: bytes, quick: bool = False) -> str:
     """Hauptengine ist RapidOCR (deutlich genauer bei Handyfotos: Schatten, Knicke, Thermodruck).
-    Fehlt ihr Händler, Datum oder Betrag, ergänzen die Tesseract-Lesarten; ohne RapidOCR
+    Fehlt ihr Händler, Datum oder Betrag, ergänzen die Tesseract-Lesarten (nicht bei quick); ohne RapidOCR
     arbeitet allein Tesseract."""
     from .extract import extract
 
@@ -264,7 +272,7 @@ def ocr_image(data: bytes) -> str:
     text = rapid_text(raw)
     if text is not None:
         found = extract(text)
-        if all(found[k] for k in ("merchant", "date", "amount")) or not available():
+        if quick or all(found[k] for k in ("merchant", "date", "amount")) or not available():
             return text
         try:
             return _complete(text, _tesseract_ocr(raw))
@@ -321,8 +329,8 @@ def _inverted_logo(img: Image.Image, tmp: Path, text: str, also_plain: bool = Fa
     return None
 
 
-def pdf_text(data: bytes) -> str:
-    """Eingebetteter Text eines PDFs; bei Scans per OCR der gerenderten Seiten."""
+def pdf_text(data: bytes, read: Callable[[bytes], str] | None = None) -> str:
+    """Eingebetteter Text eines PDFs; bei Scans per OCR der gerenderten Seiten (mit ``read``)."""
     with tempfile.TemporaryDirectory() as tmp:
         pdf = Path(tmp) / "doc.pdf"
         pdf.write_bytes(data)
@@ -339,7 +347,7 @@ def pdf_text(data: bytes) -> str:
             return text
         limits.run(["pdftoppm", "-r", "300", "-scale-to", "3600", "-gray", "-png", "-l", str(MAX_PDF_PAGES), str(pdf), str(Path(tmp) / "p")],
                    timeout=TIMEOUT * 2, check=True)
-        parts = [ocr_image(p.read_bytes()) for p in sorted(Path(tmp).glob("p-*.png"))]
+        parts = [(read or ocr_image)(p.read_bytes()) for p in sorted(Path(tmp).glob("p-*.png"))]
         return "\n\f\n".join(parts)
 
 
@@ -407,8 +415,22 @@ def render_pdf_page(data: bytes, page: int, long_side: int = 1800) -> bytes | No
         return out.read_bytes()
 
 
-def recognize(pages: list[tuple[str, bytes]]) -> str:
+def recognize(pages: list[tuple[str, bytes]], cancelled: Callable[[], bool] = lambda: False) -> str:
+    """Text aller Seiten. ``cancelled`` wird vor jeder Seite gefragt, ob der Beleg noch gebraucht wird."""
+    start = time.monotonic()
+
+    def stopped() -> bool:
+        return time.monotonic() - start > STOP_AFTER or cancelled()
+
+    def read(data: bytes) -> str:
+        return "" if stopped() else ocr_image(data, quick=time.monotonic() - start > QUICK_AFTER)
+
     texts = []
     for mime, data in pages:
-        texts.append(pdf_text(data) if mime == "application/pdf" else ocr_image(data))
+        if mime == "application/pdf":
+            texts.append("" if stopped() else pdf_text(data, read))
+        else:
+            texts.append(read(data))
+    if time.monotonic() - start > STOP_AFTER:
+        log.warning("Texterkennung nach %d Minuten beendet: übrige Seiten ohne Text", STOP_AFTER // 60)
     return "\n\f\n".join(t.strip() for t in texts)

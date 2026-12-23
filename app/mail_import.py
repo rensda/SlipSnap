@@ -10,6 +10,7 @@ import base64
 import email
 import imaplib
 import io
+import itertools
 import logging
 import re
 import ssl
@@ -36,8 +37,16 @@ ALLOWED = {"application/pdf", "image/jpeg", "image/png", "image/heic", "image/he
 EXT = {".pdf": "application/pdf", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
        ".heic": "image/heic", ".webp": "image/webp"}
 MIN_IMAGE = 30 * 1024  # kleinere Bilder sind meist Logos/Signaturen
+MAX_REASON = 500  # Zeichen; der Grund nennt Dateinamen aus der Mail
 MAX_PER_RUN = 50
 MAX_MESSAGE = 50 * 1024 * 1024  # größere Nachrichten werden nicht abgeholt (Schutz vor Speicher-Überlauf)
+# Python legt je Zeile, Kopfzeile und Teil Objekte an (bis zum 150-Fachen der Größe) und prüft jede Zeile gegen alle
+# offenen Trenner. Eine echte Mail mit 50 MB hat höchstens 850.000 Zeilen, eine Handvoll „multipart“ und Teile.
+MAX_LINES = 1_000_000
+MAX_ANSWER = MAX_MESSAGE + 10 * 1024 * 1024  # Antwort des Mailservers auf einen Befehl
+MAX_MULTIPART = 100
+MAX_HEAD = 64 * 1024  # Byte; Absender und Betreff
+MAX_PARTS = 1000
 SKIP_LOG = 20  # so viele nicht übernommene Nachrichten werden zur Kontrolle angezeigt
 MAX_HEADER = 2000  # Zeichen je Kopfzeile; decode_header braucht quadratisch Zeit und hält dabei alle Threads an
 MAX_CONTENT_HEADER = 10_000  # Zeichen; reicht für jeden echten Dateinamen, auch prozentkodiert
@@ -67,9 +76,23 @@ class _Policy(Compat32):
         name, value = super().header_source_parse(sourcelines)
         return name, value[:MAX_CONTENT_HEADER] if name.lower() in ("content-type", "content-disposition") else value
 
+    def register_defect(self, obj, defect):
+        """Verwerfen: jede fehlerhafte Zeile gäbe sonst ein Objekt."""
+
 
 def parse(raw: bytes) -> Message:
-    return email.message_from_bytes(raw, policy=_Policy())
+    """Nachricht zerlegen. ValueError, wenn sie so gebaut ist, dass das Zerlegen Speicher oder Minuten kostet."""
+    lines = raw.count(b"\n") + raw.count(b"\r") - raw.count(b"\r\n")
+    if lines > MAX_LINES or len(re.findall(rb"(?i)multipart/", raw)) > MAX_MULTIPART:
+        raise ValueError("ungewöhnlich aufgebaut")
+    parts = itertools.count(1)
+
+    def part(policy):
+        if next(parts) > MAX_PARTS:
+            raise ValueError("zu viele Teile")
+        return Message(policy=policy)
+
+    return email.message_from_bytes(raw, policy=_Policy(message_factory=part))
 
 
 def _sender(msg: Message) -> str:
@@ -98,7 +121,7 @@ def parts_summary(msg: Message) -> list[str]:
     for part in msg.walk():
         if part.is_multipart():
             continue
-        name = _text(part.get_filename()) or ""
+        name = (_text(part.get_filename()) or "")[:200]
         out.append(f"{(part.get_content_type() or '?').lower()}{f' ({name})' if name else ''}")
     return out[:10]
 
@@ -260,13 +283,46 @@ def split_extras(files: list[tuple[bytes, str, str]]) -> tuple[list, list[str]]:
     return keep, extras
 
 
+class _Bounded:
+    """Begrenzt, was der Mailserver auf einen Befehl hin senden darf: imaplib sammelt sonst alles im Speicher,
+    egal welche Größe er vorher genannt hat."""
+    _left = MAX_ANSWER
+
+    def _count(self, n: int) -> None:
+        self._left -= n
+        if self._left < 0:
+            raise self.abort("Antwort des Mailservers zu groß")
+
+    def send(self, data):
+        self._left = MAX_ANSWER
+        self.untagged_responses.clear()  # Unverlangtes sammelt imaplib sonst bis zum nächsten Ordner
+        super().send(data)
+
+    def read(self, size):
+        self._count(size)
+        return super().read(size)
+
+    def readline(self):
+        line = super().readline()
+        self._count(len(line) + 100)  # auch viele kurze Zeilen belegen Speicher
+        return line
+
+
+class _Imap(_Bounded, imaplib.IMAP4):
+    pass
+
+
+class _ImapSsl(_Bounded, imaplib.IMAP4_SSL):
+    pass
+
+
 def connect(cfg: dict) -> imaplib.IMAP4:
     host, port = cfg["host"], int(cfg.get("port") or 993)
     ctx = ssl.create_default_context()
     if cfg.get("security", "ssl") == "ssl":
-        conn = imaplib.IMAP4_SSL(host, port, ssl_context=ctx, timeout=30)
+        conn = _ImapSsl(host, port, ssl_context=ctx, timeout=30)
     else:
-        conn = imaplib.IMAP4(host, port, timeout=30)
+        conn = _Imap(host, port, timeout=30)
         conn.starttls(ssl_context=ctx)
     conn.login(cfg["username"], cfg["password"])
     return conn
@@ -361,7 +417,7 @@ class MailImporter:
                 # mit UID statt Zeitpunkt: gleichnamige Mails verdrängen sich in der Liste, „at“ wäre jedes Mal neu
                 out.append({"id": f"mail-refused-{acc['id']}-{newest['folder']}-{newest.get('uid') or newest['at']}",
                             "title": f"{n} E-Mails nicht übernommen" if n > 1 else "E-Mail nicht übernommen",
-                            "text": f"{newest['subject']}: {newest['reason']}", "href": href, "once": True})
+                            "text": f"{newest['subject']}: {newest['reason']}"[:MAX_REASON + 300], "href": href, "once": True})
         return textsafe.clean_all(out)  # Einträge älterer Versionen sind nicht gesäubert
 
     # --- Zeitplan ----------------------------------------------------------------
@@ -449,7 +505,7 @@ class MailImporter:
             entry = {"at": datetime.now().isoformat(timespec="seconds"), "folder": folder,
                      "from": _sender(msg)[:200] if msg is not None else "",
                      "subject": _text(msg.get("Subject")).strip()[:200] if msg is not None else "",
-                     "reason": reason,
+                     "reason": reason[:MAX_REASON],
                      "parts": parts if parts is not None else (parts_summary(msg) if msg is not None else []),
                      **cur}
             same = ("folder", "from", "subject", "reason")  # wiederholte Versuche nur einmal anzeigen
@@ -679,6 +735,8 @@ class MailImporter:
         if typ != "OK" or raw is None:
             note_skip(head, "Nachricht konnte nicht abgerufen werden", folder, parts=[])
             return "retry"  # nächster Versuch beim nächsten Abruf
+        if len(raw) > MAX_MESSAGE:  # der Server hatte keine oder eine falsche Größe genannt
+            raise ValueError("zu groß")
         msg = parse(raw)
         files = attachments(msg)
         if len(files) > docs.MAX_PAGES:
@@ -825,7 +883,7 @@ def _size_and_header(conn, uid) -> tuple[int | None, Message | None]:
             m = _SIZE.search(meta)
             size = int(m.group(1)) if m else None
         if isinstance(item, tuple) and head is None and isinstance(item[1], bytes):
-            head = BytesHeaderParser().parsebytes(item[1])
+            head = BytesHeaderParser(policy=_Policy()).parsebytes(item[1][:MAX_HEAD])
     return size, head
 
 

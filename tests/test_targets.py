@@ -257,8 +257,8 @@ class FakeSftp:
     def _p(self, path: str) -> Path:
         return self.root / path.lstrip("/")
 
-    def listdir_attr(self, path):
-        return [_Attr(p) for p in self._p(path).iterdir()]
+    def listdir_iter(self, path, read_aheads=50):
+        return iter([_Attr(p) for p in self._p(path).iterdir()])
 
     def putfo(self, fo, path, confirm=True):
         self._p(path).write_bytes(fo.read())
@@ -491,3 +491,147 @@ def test_legacy_global_schedule_still_works(app, admin):
     c.backup.run = lambda t=None: calls.append(t)
     assert c.backup.tick(datetime(2026, 12, 16, 2, 0))
     assert calls == [[]]  # nur das Backup auf dem Server
+
+
+@pytest.mark.parametrize("limit", [("LIST_MAX", 50), ("LIST_TIME", -1)])
+def test_endless_listing_does_not_hold_up_the_backups(limit, monkeypatch):
+    import itertools
+
+    from app import targets
+    from app.cloud import CloudError
+    monkeypatch.setattr(targets, *limit)
+    taken = []
+    with pytest.raises(CloudError, match="Zu viele Dateien"):
+        for e in targets._bounded(itertools.count()):
+            taken.append(e)
+    assert len(taken) <= 50
+    monkeypatch.undo()
+    assert list(targets._bounded(iter("abc"))) == list("abc")
+
+
+@pytest.fixture
+def sftp_server():
+    """SFTP-Server, dessen Antwort auf „Verzeichnis lesen“ der Test bestimmt: (Anzahl laut Kopf, Namen)."""
+    import socket
+    import threading
+
+    import paramiko
+    from paramiko import sftp
+
+    class Login(paramiko.ServerInterface):
+        def check_auth_password(self, username, password):
+            return paramiko.AUTH_SUCCESSFUL
+
+        def check_channel_request(self, kind, chanid):
+            return paramiko.OPEN_SUCCEEDED
+
+    class Server(paramiko.SFTPServer):
+        answer = (0, [])
+
+        def _process(self, t, number, msg):
+            if t == sftp.CMD_OPENDIR:
+                return self._response(number, sftp.CMD_HANDLE, b"h")
+            if t == sftp.CMD_CLOSE:
+                return self._send_status(number, sftp.SFTP_OK)
+            if t != sftp.CMD_READDIR:
+                return super()._process(t, number, msg)
+            count, names = self.answer
+            m = paramiko.Message()
+            m.add_int(number)
+            m.add_int(count)
+            for name in names:
+                m.add_string(name)
+                m.add_string(b"")
+                m.add_int(0)
+            self._send_packet(sftp.CMD_NAME, m)
+
+    key = paramiko.ECDSAKey.generate()
+    listen = socket.create_server(("127.0.0.1", 0))
+    transports = []
+
+    def serve():
+        while True:
+            try:
+                t = paramiko.Transport(listen.accept()[0])
+            except OSError:
+                return
+            t.add_server_key(key)
+            t.set_subsystem_handler("sftp", Server, paramiko.SFTPServerInterface)
+            transports.append(t)
+            t.start_server(server=Login())
+
+    threading.Thread(target=serve, daemon=True).start()
+    yield Server, listen.getsockname()[1]
+    listen.close()
+    for t in transports:
+        t.close()
+
+
+@pytest.mark.parametrize("answer", [(0xFFFFFFFF, []), (500, [b"SlipSnap-Backup-x"] * 500), (500, [b"."] * 500)],
+                         ids=["falsche Anzahl", "endlos", "endlos Punkt"])
+def test_hostile_sftp_listing_does_not_stop_the_other_backups(app, admin, tmp_path, monkeypatch, sftp_server, answer):
+    import time
+
+    server, port = sftp_server
+    server.answer = answer
+    monkeypatch.setattr(targets, "LIST_TIME", 3)
+    monkeypatch.setattr(targets, "LIST_MAX", 2000)
+    prov = app.state.ctx.backup.provider("sftp")
+    prov.store.set(prov.key, {"host": "127.0.0.1", "port": str(port), "username": "u", "password": "p", "path": "/b"})
+    start = time.monotonic()
+    with pytest.raises(CloudError):
+        prov.prune(3)
+    assert time.monotonic() - start < 15
+
+
+def test_dripping_delete_does_not_stop_the_other_backups(app, admin, monkeypatch, sftp_server):
+    import time
+
+    from paramiko import sftp
+
+    server, port = sftp_server
+    server.answer = (6, [f"SlipSnap-Backup-2026-12-0{n}-020000.slipsnap".encode() for n in range(1, 7)])
+    asked = []
+
+    def process(self, t, number, msg):
+        if t == sftp.CMD_REMOVE:  # kündigt 1 MB an und schickt jede Zehntelsekunde ein Byte
+            asked.append(1)
+            self.sock.send(b"\0\x10\0\0")
+            for _ in range(200):
+                self.sock.send(b"x")
+                time.sleep(0.1)
+        if t == sftp.CMD_READDIR:
+            if process.listed:
+                return self._send_status(number, sftp.SFTP_EOF)
+            process.listed = True
+        return original(self, t, number, msg)
+
+    process.listed = False
+    original = server._process
+    monkeypatch.setattr(server, "_process", process)
+    monkeypatch.setattr(targets, "LIST_TIME", 2)
+    prov = app.state.ctx.backup.provider("sftp")
+    prov.store.set(prov.key, {"host": "127.0.0.1", "port": str(port), "username": "u", "password": "p", "path": "/b"})
+    start = time.monotonic()
+    with pytest.raises(CloudError):
+        prov.prune(3)
+    assert asked == [1] and time.monotonic() - start < 10
+
+
+def test_pruning_ends_after_a_while(app, monkeypatch):
+    class Many(targets.Target):
+        deleted = 0
+
+        def _list_raw(self):
+            return [{"id": n, "name": n} for n in (f"SlipSnap-Backup-2026-12-{d:02}-020000.slipsnap" for d in range(1, 21))]
+
+        def delete(self, file_id):
+            self.deleted += 1
+
+    prov = object.__new__(Many)
+    monkeypatch.setattr(targets, "LIST_TIME", -1)
+    prov.prune(3)
+    assert prov.deleted == 0
+    monkeypatch.setattr(targets, "LIST_TIME", 60)
+    prov.prune(3)
+    assert prov.deleted == 17

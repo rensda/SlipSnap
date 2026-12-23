@@ -439,6 +439,26 @@ def test_csv_formula_injection_is_neutralised():
     assert csv_cell("@SUM(A1)") == "'@SUM(A1)"
     assert csv_cell("-12.50") == "-12.50"
     assert csv_cell("BILLA") == "BILLA"
+    # mit Komma statt Strichpunkt als Trennzeichen geöffnet, beginnt mitten im Text eine neue Zelle
+    assert csv_cell("Shop,=1+41,Shop") == "Shop,'=1+41,Shop"
+    assert csv_cell('Shop; "=1+41"') == "Shop; \"'=1+41\""
+    assert csv_cell("a\n@SUM(A1)\t=A1") == "a\n'@SUM(A1)\t'=A1"
+    assert csv_cell("Shop|\"=1+41") == "Shop|\"'=1+41"
+    assert csv_cell("a,-2+3+cmd|' /C calc'!A0") == "a,'-2+3+cmd|' /C calc'!A0"
+    assert csv_cell("a,-{1;2}+cmd|' /C calc'!A0") == "a,'-{1;2}+cmd|' /C calc'!A0"
+    assert csv_cell("a,-\"x;y\"+cmd|' /C calc'!A0") == "a,'-\"x;y\"+cmd|' /C calc'!A0"
+    assert csv_cell('a;+WEBSERVICE ("http://x")') == "a;'+WEBSERVICE (\"http://x\")"
+    assert csv_cell("a\n-Blatt!A1, -5") == "a\n'-Blatt!A1, -5"
+    for harmless in ("Milch, -20%", "Tel, +43 1 2345", "- Brot\n- Milch, Eier", "1,5 = 2", "Fischer & Co, Wien",
+                     "Betrag: 5,- (bar)", "Hut 5,-/Stk (neu)", "19,-!", "je 3,- 'Aktion'", 'Preis 12,-"',
+                     "Lager, -18° (tiefgekühlt)", "Einkauf\n- Milch (1 l)\n- Opa's Käse"):
+        assert csv_cell(harmless).lstrip("'") == harmless
+    start = time.monotonic()
+    csv_cell(",-" * 50_000)
+    csv_cell("," + " " * 100_000 + "x")
+    csv_cell(",-(" * 50_000)
+    csv_cell("a (" + " " * 100_000)
+    assert time.monotonic() - start < 1
 
 
 def test_decompression_bomb_rejected():

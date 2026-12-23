@@ -17,7 +17,7 @@ def slow(monkeypatch):
     calls = []
     monkeypatch.setattr(ocr, "orientation", lambda img: calls.append(img.size) or 90)
     monkeypatch.setattr(ocr, "text_boxes", lambda img: None)
-    monkeypatch.setattr(ocr, "recognize", lambda pages: "\n\f\n".join("SPAR" for _ in pages))
+    monkeypatch.setattr(ocr, "recognize", lambda pages, **_: "\n\f\n".join("SPAR" for _ in pages))
     return calls
 
 

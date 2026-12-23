@@ -71,7 +71,7 @@ def test_finished_document_is_not_read_again(app, admin, monkeypatch):
     """Die Ansicht fragt alle paar Sekunden nach und kann einen eben erledigten Auftrag nochmals einstellen."""
     from app import ocr
     read = []
-    monkeypatch.setattr(ocr, "recognize", lambda pages: read.append(1) or "SPAR")
+    monkeypatch.setattr(ocr, "recognize", lambda pages, **_: read.append(1) or "SPAR")
     ctx = app.state.ctx
     jobs = []
     enqueue = ctx.ocr.enqueue

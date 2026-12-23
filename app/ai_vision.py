@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import base64
 import io
+import itertools
 import json
 import logging
 import re
+import socket
 import threading
 import time
 from collections.abc import Callable
@@ -34,6 +36,8 @@ MAX_SIDE = 1600
 JPEG_QUALITY = 85
 MAX_PAGES = 4
 MAX_TEXT = 20000
+MAX_REPLY = 5 * 1024 * 1024  # Antwort eines Anbieters in Byte
+MAX_REPLY_TIME = 180  # Sekunden: TIMEOUT gilt nur je Datenpaket, eine tröpfelnde Antwort hielte die Texterkennung auf
 MAX_ITEMS = 200
 COOLDOWN = 60  # Sekunden Pause für ein Modell nach 429 ohne Retry-After
 # Trennzeile zwischen lokal erkanntem Text und KI-Text im gespeicherten Volltext
@@ -159,22 +163,20 @@ def prepare_image(data: bytes) -> bytes | None:
 # ---------------------------------------------------------------- Antwort auswerten
 def _json_object(content: str) -> dict | None:
     s = (content or "").strip()
-    s = re.sub(r"^```[a-zA-Z]*\s*", "", s)
-    s = re.sub(r"\s*```\s*$", "", s)
+    s = re.sub(r"^```[a-zA-Z]*", "", s).removesuffix("```").strip()
     try:
         obj = json.loads(s)
         return obj if isinstance(obj, dict) else None
     except ValueError:
         pass
-    start = s.find("{")
-    while start != -1:
+    # Begleittext rund um das Objekt: nur wenige Anläufe, jeder kann den ganzen Rest lesen
+    for m in itertools.islice(re.finditer(r"\{", s), 50):
         try:
-            obj, _ = json.JSONDecoder().raw_decode(s[start:])
+            obj, _ = json.JSONDecoder().raw_decode(s, m.start())
             if isinstance(obj, dict):
                 return obj
         except ValueError:
             pass
-        start = s.find("{", start + 1)
     return None
 
 
@@ -190,7 +192,7 @@ def parse_amount(v, negative: bool = False) -> Decimal | None:
         return None
     if isinstance(v, (int, float)):
         s = str(v)
-    elif isinstance(v, str):
+    elif isinstance(v, str) and len(v) <= 100:
         s = re.sub(r"(?i)\s|€|eur|[A-Z]{3}$|^[A-Z]{3}", "", v.strip())
         if not re.fullmatch(r"-?[\d.,]*\d[\d.,]*", s):
             return None
@@ -350,14 +352,65 @@ def _ocr_document(images: list[bytes]) -> dict:
     return {"type": "document_url", "document_url": "data:application/pdf;base64," + base64.b64encode(buf.getvalue()).decode()}
 
 
+def _fetch(http: httpx.Client, method: str, url: str, **kwargs) -> httpx.Response:
+    """Anfrage mit begrenzter Antwort (Größe und Dauer): Es gibt nur einen Thread für die Texterkennung."""
+    late, sockets = threading.Event(), []
+
+    def cut() -> None:
+        # Nur trennen, nicht schließen: Geschlossen bekäme sofort eine andere Datei die Nummer des Sockets, und OpenSSL
+        # schriebe noch einmal hinein. Das Trennen weckt den lesenden Thread, der dann selbst schließt.
+        try:
+            socket.socket.shutdown(sockets[-1], socket.SHUT_RDWR)
+        except (IndexError, OSError):
+            pass  # noch nicht oder nicht mehr verbunden
+
+    def stop() -> None:
+        late.set()
+        cut()
+
+    def trace(event: str, info: dict) -> None:
+        if event.endswith((".connect_tcp.complete", ".start_tls.complete")):
+            sockets.append(info["return_value"].get_extra_info("socket"))
+            if late.is_set():
+                cut()
+
+    # Unkomprimiert: wenige KB könnten sich beim Entpacken zu vielen GB aufblähen, bevor sich etwas zählen lässt.
+    # Jede Anfrage mit eigener Verbindung: ``trace`` erfährt nur von neuen
+    headers = {**kwargs.pop("headers"), "Accept-Encoding": "identity", "Connection": "close"}
+    timer = threading.Timer(MAX_REPLY_TIME, stop)
+    timer.daemon = True
+    timer.start()
+    try:
+        with http.stream(method, url, headers=headers, extensions={"trace": trace}, **kwargs) as r:
+            if r.headers.get("content-encoding", "identity").lower() != "identity":
+                raise AiError("Unerwartete Antwort")
+            data = bytearray()
+            for chunk in r.iter_bytes():
+                data += chunk
+                if len(data) > MAX_REPLY:
+                    raise AiError("Unerwartete Antwort")
+                if late.is_set():
+                    break
+            if late.is_set():  # ohne Längenangabe sieht das Trennen wie das Ende der Antwort aus
+                raise AiError("Zeitüberschreitung")
+            keep = {k: v for k, v in r.headers.items() if k in ("content-type", "retry-after")}
+            return httpx.Response(r.status_code, headers=keep, content=bytes(data))
+    except httpx.HTTPError as exc:
+        if late.is_set():
+            raise AiError("Zeitüberschreitung") from exc
+        raise
+    finally:
+        timer.cancel()
+
+
 def _post(http: httpx.Client, p: dict, model: str, path: str, body: dict) -> httpx.Response:
     url = p["base_url"].rstrip("/") + path
     headers = {"Authorization": f"Bearer {p['api_key']}"} if p.get("api_key") else {}
     try:
-        r = http.post(url, json=body, headers=headers)
+        r = _fetch(http, "POST", url, json=body, headers=headers)
         if r.status_code == 400 and "response_format" in body and "response_format" in r.text:
             body.pop("response_format")  # nicht jedes Modell kennt den JSON-Modus
-            r = http.post(url, json=body, headers=headers)
+            r = _fetch(http, "POST", url, json=body, headers=headers)
     except httpx.TimeoutException as exc:
         raise AiError("Zeitüberschreitung") from exc
     except httpx.HTTPError as exc:
@@ -456,7 +509,7 @@ def list_models(p: dict, transport: httpx.BaseTransport | None = None) -> list[d
     headers = {"Authorization": f"Bearer {p['api_key']}"} if p.get("api_key") else {}
     try:
         with httpx.Client(timeout=httpx.Timeout(20.0, connect=10.0), transport=transport) as http:
-            r = http.get(url, headers=headers)
+            r = _fetch(http, "GET", url, headers=headers)
     except httpx.HTTPError as exc:
         raise AiError(f"Nicht erreichbar ({type(exc).__name__})") from exc
     if r.status_code in (401, 403):

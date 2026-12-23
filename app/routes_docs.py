@@ -29,6 +29,7 @@ from . import trash as trash_mod
 from . import routes_doc_types as dt
 from .context import AppContext
 from .deps import CurrentUser, TempFileResponse, ctx, current_user
+from .limits import OWN_BODY
 from .storage import PDF_MIME, UnsupportedFile, finish_page, normalize_upload, open_image, quick_store
 
 router = APIRouter(prefix="/api/docs")
@@ -453,11 +454,18 @@ def _doc_pdf(c: AppContext, conn, row, dek, doc) -> bytes:
 
 
 _NUMBER = re.compile(r"^-?\d+([.,]\d+)?$")
+_FORMULA = re.compile(r'[,;|\t\r\n][ "]*+(?=([=@])|[+-])')
+# + und - nur, wenn danach etwas folgt, das mehr kann als rechnen (Funktion, anderes Blatt, anderes Programm):
+# „Milch, -20%“ und „Hut 5,- (bar)“ bleiben, wie sie sind
+_RISKY = re.compile(r"\||\w\(|\( *+(?:[\"'$]|[A-Za-z]{1,3}\$?\d)|!\$?\w")
 
 
 def csv_cell(value) -> str:
-    """Schutz vor Formel-Injektion in Excel: Text, der mit =, +, -, @ beginnt, wird entschärft."""
+    """Schutz vor Formel-Injektion in Excel: Text, der mit =, +, -, @ beginnt, wird entschärft. Auch nach einem
+    Komma, Strichpunkt, Tabulator oder Zeilenumbruch: Je nach Einstellung trennt die Tabellenkalkulation dort."""
     text = "" if value is None else str(value)
+    risky = max((m.start() for m in _RISKY.finditer(text)), default=-1)
+    text = _FORMULA.sub(lambda m: m[0] + "'" * bool(m[1] or m.end() < risky), text)
     if text and text[0] in "=+-@\t\r" and not _NUMBER.match(text):
         return "'" + text
     return text
@@ -768,7 +776,7 @@ async def _read_upload_form(request: Request, c: AppContext):
     return fields, raw
 
 
-@router.post("")
+@router.post("", max_body_size=OWN_BODY)
 async def create_doc(request: Request, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     fields, raw = await _read_upload_form(request, c)
     if not raw or len(raw) > MAX_PAGES:
@@ -826,7 +834,7 @@ def _store_new(c: AppContext, user_id: int, user_key: bytes, raw: list, known: l
 inbox_router = APIRouter()
 
 
-@inbox_router.post("/api/inbox")
+@inbox_router.post("/api/inbox", max_body_size=OWN_BODY)
 async def inbox(request: Request, visibility: Literal["private", "shared"] = "shared", c: AppContext = Depends(ctx)):
     """Dateien vom iPhone-Kurzbefehl (Teilen-Menü). Anmeldung per persönlichem Upload-Schlüssel."""
     from .routes_auth import user_from_upload_token
@@ -1253,7 +1261,7 @@ def rerun_ocr(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = Dep
     return {"ok": True}
 
 
-@router.post("/{doc_id}/rksv")
+@router.post("/{doc_id}/rksv", max_body_size=OWN_BODY)
 async def add_rksv(doc_id: str, request: Request, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     """QR-Code der Registrierkasse nachträglich ergänzen (z. B. wenn er auf dem Bonfoto fehlt).
 

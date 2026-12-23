@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import shutil
+import socket
 import threading
+import time
 from datetime import date
 
 import httpx
@@ -188,7 +190,7 @@ OCR_FOUND = {"merchant": "BlLLA", "date": "2026-11-03", "amount": "28.45", "curr
 @pytest.fixture
 def fake_ocr(monkeypatch):
     """Lokale Erkennung festlegen (schnell, unabhängig von Tesseract)."""
-    monkeypatch.setattr(ocr, "recognize", lambda contents: "BlLLA\nSUMME 28,45")
+    monkeypatch.setattr(ocr, "recognize", lambda contents, **_: "BlLLA\nSUMME 28,45")
     monkeypatch.setattr(extract, "extract", lambda text, people=(): dict(OCR_FOUND, items=[]))
     monkeypatch.setattr(rksv, "scan", lambda contents: None)
 
@@ -255,7 +257,7 @@ def test_change_during_ocr_is_not_sent(app, admin, fake_ocr, monkeypatch, change
     """Während der Texterkennung auf „nur für mich“ gestellt oder gelöscht: nichts geht an den Anbieter."""
     started, changed = threading.Event(), threading.Event()
 
-    def slow(contents):
+    def slow(contents, **_):
         started.set()
         assert changed.wait(30)
         return "BlLLA\nSUMME 28,45"
@@ -499,3 +501,167 @@ def test_list_models_keeps_ocr_model():
                      {"id": "mistral-embed", "capabilities": {"completion_chat": False}}]}
     models = ai_vision.list_models({"base_url": "https://x/v1"}, httpx.MockTransport(lambda r: httpx.Response(200, json=data)))
     assert [m["id"] for m in models] == ["mistral-ocr-latest"]
+
+
+# ---------------------------------------------------------------- bösartige Antworten
+@pytest.mark.parametrize("content", [
+    "{" * 800_000, "x" + " " * 200_000 + "x", "```" + " " * 200_000 + "x",
+    '{"total": "' + "1" * 100_000 + 'x"}', 'x {"total": "' + "1" * 100_000 + 'x"}'])
+def test_malicious_reply_does_not_block_text_recognition(content):
+    """Es gibt nur einen Thread für die Texterkennung: die Auswertung darf nicht quadratisch dauern."""
+    start = time.monotonic()
+    rec = Recorder(lambda model, url, body: reply(content))
+    ai_vision.recognize([jpeg_bytes()], config(), transport=rec.transport)
+    assert time.monotonic() - start < 5
+
+
+def test_json_after_text_with_braces_is_still_found():
+    assert ai_vision._json_object('Felder {a} und {b}:\n```json\n{"total": "1.00"}\n```') == {"total": "1.00"}
+    assert ai_vision._json_object('```json\n{"total": "1.00"}\n```\n') == {"total": "1.00"}
+
+
+def _ask_with(response) -> str:
+    with httpx.Client(transport=Recorder(lambda model, url, body: response).transport) as http:
+        return ai_vision._ask(http, config()["providers"][0], "m", [b"x"], "p")
+
+
+def test_reply_is_limited_in_size_and_time(monkeypatch):
+    def endless():
+        for _ in range(200):
+            yield b" " * 65536
+        raise AssertionError("liest ohne Grenze weiter")
+
+    with pytest.raises(ai_vision.AiError, match="Unerwartete Antwort"):
+        _ask_with(httpx.Response(200, content=endless()))
+
+    def slow():
+        for _ in range(100):
+            time.sleep(0.05)
+            yield b" "
+
+    monkeypatch.setattr(ai_vision, "MAX_REPLY_TIME", 0.3)
+    with pytest.raises(ai_vision.AiError, match="Zeitüberschreitung"):
+        _ask_with(httpx.Response(200, content=slow()))
+
+
+def test_dripping_response_headers_end_and_the_next_provider_is_asked(monkeypatch):
+    srv = socket.create_server(("127.0.0.1", 0))
+
+    def drip():
+        with srv, srv.accept()[0] as conn:
+            try:
+                conn.sendall(b"HTTP/1.1 200 OK\r\nX-Lang: ")
+                while True:
+                    conn.sendall(b"a")
+                    time.sleep(0.05)
+            except OSError:
+                pass  # der Client hat aufgelegt
+
+    threading.Thread(target=drip, daemon=True).start()
+    monkeypatch.setattr(ai_vision, "MAX_REPLY_TIME", 0.5)
+    cfg = config()
+    cfg["providers"][0]["base_url"] = f"http://127.0.0.1:{srv.getsockname()[1]}/v1"
+    asked = []
+    real = ai_vision._ask
+
+    def ask(http, p, model, images, prompt):
+        asked.append(p["id"])
+        return real(http, p, model, images, prompt) if len(asked) == 1 else "{}"
+
+    monkeypatch.setattr(ai_vision, "_ask", ask)
+    start = time.monotonic()
+    ai_vision.recognize([jpeg_bytes()], cfg)
+    assert time.monotonic() - start < 5 and len(asked) > 1
+
+
+def test_time_limit_does_not_write_into_other_files(tmp_path, monkeypatch):
+    """Ein geschlossener Socket gibt seine Nummer sofort frei; OpenSSL schriebe in die nächste geöffnete Datei."""
+    import ssl
+    from datetime import datetime, timedelta, timezone
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    key, name = ec.generate_private_key(ec.SECP256R1()), x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "localhost")])
+    now = datetime.now(timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(1).not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), False).sign(key, hashes.SHA256()))
+    pem = tmp_path / "server.pem"
+    pem.write_bytes(cert.public_bytes(serialization.Encoding.PEM) + key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.load_cert_chain(pem)
+    srv = socket.create_server(("127.0.0.1", 0))
+
+    def drip():
+        try:
+            with srv, server.wrap_socket(srv.accept()[0], server_side=True) as conn:
+                conn.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
+                while True:
+                    conn.sendall(b" ")
+                    time.sleep(0.2)
+        except OSError:
+            pass  # der Client hat aufgelegt
+
+    threading.Thread(target=drip, daemon=True).start()
+    done, files = threading.Event(), []
+
+    def work():
+        while not done.wait(0.005):
+            files.append(open(tmp_path / f"{len(files)}.db", "w+b"))
+            files[-1].write(b"x" * 100)
+            files[-1].flush()
+            files[-1].seek(0)
+
+    other = threading.Thread(target=work)
+    monkeypatch.setattr(ai_vision, "MAX_REPLY_TIME", 0.5)
+    other.start()
+    start = time.monotonic()
+    try:
+        with httpx.Client(verify=ssl.create_default_context(cafile=pem), timeout=5) as http:
+            with pytest.raises(ai_vision.AiError, match="Zeitüberschreitung"):
+                ai_vision._fetch(http, "GET", f"https://localhost:{srv.getsockname()[1]}/", headers={})
+        assert time.monotonic() - start < 3
+        time.sleep(0.1)
+    finally:
+        done.set()
+        other.join()
+        for f in files:
+            f.close()
+    assert files and all((tmp_path / f"{i}.db").read_bytes() == b"x" * 100 for i in range(len(files)))
+
+
+def test_reply_cut_off_by_the_time_limit_is_not_used(monkeypatch):
+    srv = socket.create_server(("127.0.0.1", 0))
+
+    def pause():
+        with srv, srv.accept()[0] as conn:
+            conn.recv(65536)
+            conn.sendall(b"HTTP/1.1 200 OK\r\n\r\n{}")  # ohne Längenangabe: Ende = Verbindung getrennt
+            conn.recv(1)
+
+    threading.Thread(target=pause, daemon=True).start()
+    monkeypatch.setattr(ai_vision, "MAX_REPLY_TIME", 0.5)
+    with httpx.Client(timeout=5) as http, pytest.raises(ai_vision.AiError, match="Zeitüberschreitung"):
+        ai_vision._fetch(http, "GET", f"http://127.0.0.1:{srv.getsockname()[1]}/", headers={})
+
+
+def test_compressed_reply_is_refused_without_unpacking():
+    """Wenige KB blähen sich zu vielen GB auf."""
+    import gzip
+    read = []
+
+    def body():
+        read.append(1)
+        yield gzip.compress(json.dumps({"choices": [{"message": {"content": "{}"}}]}).encode())
+
+    with pytest.raises(ai_vision.AiError, match="Unerwartete Antwort"):
+        _ask_with(httpx.Response(200, headers={"Content-Encoding": "gzip"}, content=body()))
+    assert not read
+
+
+def test_too_large_reply_tries_the_next_provider():
+    big = httpx.Response(200, content=b" " * (ai_vision.MAX_REPLY + 1))
+    rec = Recorder(lambda model, url, body: big if "ovh" in url else reply(GOOD))
+    assert ai_vision.recognize([jpeg_bytes()], config(), transport=rec.transport)["provider"] == "Mistral AI"
