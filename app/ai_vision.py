@@ -27,7 +27,7 @@ import httpx
 from PIL import Image, ImageOps
 
 from . import textsafe
-from .extract import DEPOSIT, as_deposit, bounded, is_deposit_slip, is_refund
+from .extract import DEPOSIT, bounded, guess_type, is_deposit_slip, is_refund, read_slip
 log = logging.getLogger("slipsnap.ai")
 
 SETTINGS_KEY = "ai_vision"
@@ -255,13 +255,15 @@ def validate(raw: dict, doc_types: list[str] | None = None, today: date | None =
     if isinstance(text, list):
         text = "\n".join(str(t) for t in text)
     text = text.replace("\r\n", "\n").strip()[:MAX_TEXT] if isinstance(text, str) else ""
-    if is_deposit_slip(bounded(text)):
+    if read_slip(bounded(text)):
         dt = DEPOSIT
     elif dt == DEPOSIT:
         dt = None  # der Text belegt es nicht: vielleicht ein Einkauf, auf dem Pfand nur eine Zeile ist
     total = parse_amount(raw.get("total"), negative=True)
-    if total and (dt == DEPOSIT or is_refund(bounded(text), abs(total))):
+    if total and is_refund(bounded(text), abs(total)):
         total = -abs(total)
+    elif total and dt == DEPOSIT:
+        total = abs(total)  # das Minus kommt von der Art
     elif total is not None and total < 0:
         total = None
     return {
@@ -275,8 +277,8 @@ def validate(raw: dict, doc_types: list[str] | None = None, today: date | None =
     }
 
 
-def merge(found: dict, ai: dict) -> tuple[dict, list[str]]:
-    """KI-Werte bevorzugen, wo vorhanden und gültig; sonst die der lokalen Erkennung.
+def merge(found: dict, ai: dict, text: str = "") -> tuple[dict, list[str]]:
+    """KI-Werte bevorzugen, wo vorhanden und gültig; sonst die der lokalen Erkennung (text: was sie gelesen hat).
     Liefert das Ergebnis und die Namen der Felder, die von der KI stammen."""
     out = dict(found)
     used = []
@@ -291,9 +293,14 @@ def merge(found: dict, ai: dict) -> tuple[dict, list[str]]:
     if ai.get("items"):
         out["items"] = ai["items"]
         used.append("items")
-    if DEPOSIT in (found.get("doc_type"), ai.get("doc_type")):  # so nennt sich der Bon selbst, das schlägt die Einschätzung der KI
-        out = as_deposit(out)
-        used = [f for f in used if f != "doc_type" or ai["doc_type"] == DEPOSIT]
+    if DEPOSIT in (found.get("doc_type"), ai.get("doc_type")):
+        ai_text = bounded(ai.get("text") or "")
+        if is_deposit_slip(bounded(text), ai_text, ai.get("items") or []):
+            out["doc_type"] = DEPOSIT  # so nennt sich der Bon selbst, das schlägt die Einschätzung der KI
+        elif out["doc_type"] == DEPOSIT:
+            out["doc_type"] = guess_type(ai_text if ai.get("doc_type") != DEPOSIT else text) or "Kassenbon"
+        if out["doc_type"] != ai.get("doc_type"):
+            used = [f for f in used if f != "doc_type"]
     return out, used
 
 

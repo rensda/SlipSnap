@@ -1,11 +1,13 @@
 """Pfandbons (Leergutbons): sicher erkannt, und ihr Betrag zählt immer als Minus. Alle Bons sind erfunden."""
 import json
+import time
 
 import pytest
 
 from app import ai_vision, crypto, extract, ocr, rksv
 from app.db import Database
 from app.routes_docs import _aad, store_document
+from conftest import jpeg_bytes
 
 SLIP = """EUROSPAR
 Musterweg 2
@@ -28,6 +30,7 @@ Kisten
 2 6,00
 """
 PURCHASE = "SPAR\nBier 0,5l 1,19 B\nPfand 0,20 E\nLeergutbon -4,20 E\nKäse 13,00 A\nSUMME EUR 10,19\nBankomat 10,19"
+PIECE = "SPAR\nLeergutbon\nunlesbar"
 
 
 def read(text):
@@ -36,55 +39,93 @@ def read(text):
 
 
 def test_slip_with_all_fields():
+    """Gelesen wird, was gedruckt ist. Das Minus kommt von der Art (siehe unten „In der App“)."""
     r = extract.extract(SLIP)
-    assert (r["merchant"], r["doc_type"], r["amount"], r["currency"]) == ("EUROSPAR", "Pfandbon", "-12.60", "EUR")
+    assert (r["merchant"], r["doc_type"], r["amount"], r["currency"]) == ("EUROSPAR", "Pfandbon", "12.60", "EUR")
     assert [(i["name"], i["qty"], i["price"]) for i in r["items"]] == [
-        ("Fl.Bier", 20, "-4.00"), ("Fl.Bier", 10, "-2.00"), ("Fl.Saft", 2, "-0.60"),
-        ("Bierkiste 20-er", 1, "-3.00"), ("Bierkiste 20-er", 1, "-3.00")]
+        ("Fl.Bier", 20, "4.00"), ("Fl.Bier", 10, "2.00"), ("Fl.Saft", 2, "0.60"),
+        ("Bierkiste 20-er", 1, "3.00"), ("Bierkiste 20-er", 1, "3.00")]
 
 
 @pytest.mark.parametrize("text, want", [
     # die weiße Schrift im schwarzen Balken fehlt: Summe der Posten, nicht die höchste Zwischensumme
-    (SLIP.replace("€ 12,60\n", ""), "-12.60"),
+    (SLIP.replace("€ 12,60\n", ""), "12.60"),
     # ein Teil der Posten fehlt: der gedruckte Gesamtbetrag, nicht die gelesene Zwischensumme
-    (SLIP.replace("1x 3.00 Bierkiste 20-er 3,00\n", ""), "-12.60"),
-    ("Markt Muster\nPfandbon\n3,25", "-3.25"),
-    ("Markt Muster\nPfandbon 3,25 €", "-3.25"),
-    ("Markt Muster\nPFAND-BON Nr. 0815\nEinweg 13 x 0,25 3,25\nSumme EUR 3,25", "-3.25"),
-    ("Markt Muster\n€ 3,25\nLEERGUTBON\n04.12.2026 10:15", "-3.25"),
-    ("Markt Muster\nLeergutb0n\nGesamt 3,25", "-3.25"),
-    ("Markt Muster\nLeerqutbon\nGesamt 3,25", "-3.25"),
-    ("# Markt Muster\n\n**Leergutbon**\n\n| Flasche | 2,00 |\n\n€ 2,00", "-2.00"),
-    ("Markt Muster\nLeergutrückgabe\nKiste leer 3,00\nFlasche 0,5l 1,80\nSumme Kisten 3,00\nSumme 4,80 EUR", "-4.80"),
-    ("Markt Muster\nEinwegpfand 0,25 x 4 1,00\nMehrwegpfand 0,20 x 6 1,20\nSumme EUR 2,20", "-2.20"),
+    (SLIP.replace("1x 3.00 Bierkiste 20-er 3,00\n", ""), "12.60"),
+    ("Markt Muster\nPfandbon\n3,25", "3.25"),
+    ("Markt Muster\nPfandbon 3,25 €", "3.25"),
+    ("Markt Muster\n€ 3,25\nLEERGUTBON\n04.12.2026 10:15", "3.25"),
+    ("# Markt Muster\n\n**Leergutbon**\n\n| Flasche | 2,00 |\n\n€ 2,00", "2.00"),
+    # Überschrift mit Nummer, Datum, Betrag, Kette oder Lesefehler
+    ("Markt Muster\nPFAND-BON Nr. 0815\nEinweg 13 x 0,25 3,25\nSumme EUR 3,25", "3.25"),
+    ("PENNY\nPfandbon Nr. 0815 EUR 3,25", "3.25"),
+    ("HOFER\nLeergutbon 04.12.2026 10:15 Uhr\nSumme 3,25", "3.25"),
+    ("INTERSPAR Leergutbon\nFlaschen 2,60\nSumme 2,60", "2.60"),
+    ("EDEKA\nL E E R G U T B O N\n3,25 €", "3.25"),
+    ("Markt Muster\nLeergutb0n\nGesamt 3,25", "3.25"),
+    ("Markt Muster\nLeerqutbon\nGesamt 3,25", "3.25"),
+    # ohne Überschrift, aber nur Rückgaben
+    ("Markt Muster\nLeergutrückgabe 3,25\nSumme 3,25", "3.25"),
+    ("REWE\nEUR\nLEERGUT -1,50 A\nSUMME EUR -1,50", "-1.50"),
+    # mit gedrucktem Minus
     ("Markt Muster\nPfandbon\nLeergut -1,50\nSumme -1,50", "-1.50"),
+    ("Lidl\nPfandbon\n13 Einweg à 0,25 -3,25 €", "-3.25"),
+    ("PENNY\nLeergutbon\nRückgabe Einweg 13 -3,25\nAuszahlungsbetrag 3,25 €", "-3.25"),
+    # Werbung, Grenzen, Uhrzeit, Füllmenge und Zwischensummen sind nicht der Betrag
+    ("PENNY\nLeergutbon\nSumme EUR 3,25\nTipp: Bier Kiste nur 12,99 €", "3.25"),
+    ("PENNY\nLeergutbon\nSumme EUR 3,25\nBarauszahlung bis 25,00 € an der Kassa", "3.25"),
+    ("Markt Muster\nPfandbon\n3,25\n04.12.2026 17.45", "3.25"),
+    ("Lidl\nPfandbon\n0,25\nPET 1,50 l", "0.25"),
+    ("Markt Muster\nLeergutbon\n12,60\nSumme Flaschen 6,60\nSumme Kisten 6,00", "12.60"),
+    # Hinweise zum Einlösen sind keine Zahlung
+    ("BILLA\nLeergutbon\nSumme EUR 3,25\nNicht in bar auszahlbar", "3.25"),
+    ("EDEKA Muster\nLEERGUTBON\nBetrag auszuzahlen EUR 3,25", "3.25"),
+    ("REWE Markt Muster\nSteuernummer 12/345/67890\nFlascheneinzug 2\nLeergutbon\nSumme EUR 3,25", "3.25"),
 ])
-def test_slips_are_negative(text, want):
+def test_slips_are_recognized(text, want):
     assert read(text) == ("Pfandbon", want)
 
 
-def test_title_is_no_merchant():
-    r = extract.extract("Leergutbon\nGetränke Muster\n€ 3,25")
-    assert (r["merchant"], r["doc_type"]) == ("Getränke Muster", "Pfandbon")
-    assert extract.extract("Pfandbon\n€ 3,25")["merchant"] is None
+@pytest.mark.parametrize("text, want", [
+    ("Leergutbon\nGetränke Muster\n€ 3,25", "Getränke Muster"),
+    ("INTERSPAR      Leergutbon\nMusterweg 2\n€ 2,60", "INTERSPAR"),
+    ("Leergutbon\nAutomat 2\nEinweg 13 3,25\nSumme 3,25", None),
+    ("Pfandbon\n€ 3,25", None),
+])
+def test_title_is_no_merchant(text, want):
+    r = extract.extract(text)
+    assert (r["merchant"], r["doc_type"]) == (want, "Pfandbon")
 
 
 @pytest.mark.parametrize("text, want", [
     (PURCHASE, "10.19"),
     ("SPAR\nLeergutrückgabe -4,20\nKäse 13,00\nSUMME 8,80", "8.80"),
     # eingelöster Bon als erste Zeile, auch ohne Minus oder mit dem Betrag in der nächsten Zeile
-    ("REWE\nEUR\nLEERGUT 0,50 A *\nKARTOFFELN 3,19 B\nSUMME EUR 2,69\nGeg. BAR EUR 5,00", "2.69"),
-    ("REWE\nEUR\nLEERGUT 0,50 A *\nKARTOFFELN 3,19 B\nSUMME EUR 2,69", "2.69"),
-    ("HOFER\nEUR\nPfandrückg Bon EW -1,50 C\nKefir 1,19 A\nEinweg Pfand 0,25 C\nLaugenstangerl 0,55 E\nTotal-EFT EUR: 0,49\nHOFER PREIS 0,49", "0.49"),
+    ("REWE\nEUR\nLEERGUT 0,75 A *\nÄPFEL 2,49 B\nSUMME EUR 1,74\nGeg. BAR EUR 5,00", "1.74"),
+    ("REWE\nEUR\nLEERGUT 0,75 A *\nÄPFEL 2,49 B\nSUMME EUR 1,74", "1.74"),
+    ("HOFER\nEUR\nPfandrückg Bon EW -1,25 C\nTopfen 1,29 A\nEinweg Pfand 0,25 C\nSemmel 0,45 E\nTotal-EFT EUR: 0,74\nHOFER PREIS 0,74", "0.74"),
     ("EDEKA\nMüsli 4,49\nKaffee 8,99\nZWISCHENSUMME 13,48\nPFANDRUECK.\n1,25\nZU ZAHLEN 12,23", "12.23"),
     ("SPAR\nPfandbon\n-4,20\nKäse 13,00\nSUMME 8,80", "8.80"),
     ("SPAR\nPfandbon\n4,20\nKäse 13,00\nSUMME 8,80\nBankomat 8,80", "8.80"),
     ("SPAR\nKäse 13,00\nBrot 3,00\nLeergutbon\nSUMME 11,80", "11.80"),
-    # nur Pfand bezahlt oder Leergut gekauft
+    ("SPAR\nPfandbon - 4,20\nKäse 13,00\nBrot 3,00\nSUMME 11,80", "11.80"),
+    ("SPAR\nLeergutbon\nKäse 13,00 A\nBrot 0,80 A\nSUMME 13,80", "13.80"),
+    ("SPAR\nMilch 1,49 A\nLeergutbon 0,75\nSUMME 0,74", "0.74"),
+    ("SPAR\nLeergutbon 4,20\nSUMME 8,80", "8.80"),
+    # nur Getränke gekauft: Die Artikel kosten mehr als die Summe, der Pfandbon ist abgezogen
+    ("HOFER\nPfandbon\nKiste Märzen 19,90\nSUMME 15,70", "15.70"),
+    ("HOFER\nPfandbon\nKäse\n13,00\nBrot\n3,00\nSUMME 11,80", "11.80"),
+    # Pfand bezahlt
     ("BILLA\nWasser 0.89\nPFANDARTIKEL D 0.25\nSumme EUR 1.14", "1.14"),
-    ("Getränkemarkt\nLeergut\nCola 9,99\nSumme 9,99", "9.99"),
-    ("Baumarkt\nPfandflasche Gas 11kg 36,00\nSUMME EUR 36,00\nKarte 36,00\nMwSt 20% 6,00", "36.00"),
+    ("Getränkemarkt Muster\nMärzen Kiste 19,90\nPfand 3,00\nGesamt EUR 22,90", "22.90"),
+    ("Markt Muster\nMärzen Dose 0,5   1,29 B\nEinwegpfand   0,25 B\nSUMME 1,54", "1.54"),
+    ("BILLA\nVollmilch\n1,49\nEinwegpfand 0,25\nSUMME EUR 1,74", "1.74"),
+    ("Kiosk Muster\nEnergy Dose inkl. Pfand 2,25\nWasser inkl. Pfand 1,75\nGesamt 4,00 €", "4.00"),
+    ("Dorffest\nBecherpfand 2,00\nSumme 2,00", "2.00"),
+    ("Baumarkt\nPfandflasche Gas 11kg 36,00\nSUMME EUR 36,00", "36.00"),
+    ("Baumarkt\nLeergutbox 12,99\nSUMME EUR 12,99", "12.99"),
     # Aufdruck auf einem Einkauf
+    ("Getränkemarkt\nLeergut\nCola 9,99\nSumme 9,99", "9.99"),
     ("Markt Muster\nLeergutannahme\nBrot 2,99\nMilch 1,49\nSUMME EUR 4,48", "4.48"),
 ])
 def test_purchases_stay_positive(text, want):
@@ -97,33 +138,61 @@ def test_payout_at_the_till_is_money_back_but_no_slip():
     assert read(text) == ("Kassenbon", "-1.50")
 
 
-def test_other_documents_are_no_slips():
-    for text in ("Pfandschein Nr. 12\nPfandleihe Muster\nDarlehen 200,00 €", "Newsletter\nAlles über Pfandbons\nab 3,99 €",
-                 "Rechnung Nr. 5\nLeergutbon\nzahlbar bis 14.12.2026\nGesamtbetrag 30,00 €", ""):
-        assert extract.extract(text)["doc_type"] != "Pfandbon", text
+@pytest.mark.parametrize("text", [
+    "Pfandschein Nr. 12\nPfandleihe Muster\nDarlehen 200,00 €",
+    "Newsletter\nAlles über Pfandbons\nab 3,99 €",
+    "Von: Markt Muster <info@markt.example>\nBetreff: Ihre Vorteile\nPfandbon\nJetzt in der App einlösen\n€ 8,99",
+    "Teilnahmebedingungen\nPfandbon\nDer Bon gilt drei Jahre. Höchstbetrag 50,00 €.",
+    "Rechnung Nr. 5\nLeergutbon\nzahlbar bis 14.12.2026\nGesamtbetrag 30,00 €",
+    "Bezirksgericht Musterort\nEintragung Pfandrecht 1.200,00\nGesamt EUR 1.200,00",
+    "",
+])
+def test_other_documents_are_no_slips(text):
+    assert extract.extract(text)["doc_type"] != "Pfandbon"
+
+
+@pytest.mark.parametrize("text", ["leer\n" + ".\n" * 60_000, "leergutbon" + "1" * 490, ("Leergut" + "a" * 490 + "\n") * 400])
+def test_long_texts_take_no_time(text):
+    """Während eines Regex-Treffers steht der ganze Server."""
+    start = time.process_time()
+    extract.read_slip(extract.bounded(text))
+    assert time.process_time() - start < 3
+
+
+def test_other_reading_does_not_make_a_slip():
+    """Zwei Lesarten eines Einkaufs: Aus der zweiten kommt der Betrag dazu, nicht die Zeile mit der Zahlung."""
+    text = ocr._complete("SPAR\nMusterweg 2\n04.12.2026\nKäse\nBrot", "SPAR\nKäse 13,00\nLeergutbon 4,20\nSUMME 8,80\nBankomat 8,80\n04.12.2026")
+    assert read(text) == ("Kassenbon", "8.80")
 
 
 # ---------------------------------------------------------------- KI
 def test_ai_reads_a_slip():
-    ai = ai_vision.validate({"merchant": "EUROSPAR", "total": "12.60", "doc_type": "Kassenbon", "text": SLIP,
+    ai = ai_vision.validate({"merchant": "EUROSPAR", "total": "-12.60", "doc_type": "Kassenbon", "text": SLIP,
                              "items": [{"name": "Fl.Bier", "qty": 20, "price": "4.00"}]})
-    assert (ai["doc_type"], ai["amount"]) == ("Pfandbon", "-12.60")
-    out, used = ai_vision.merge(extract.extract("unlesbar"), ai)
-    assert (out["doc_type"], out["amount"], out["items"][0]["price"]) == ("Pfandbon", "-12.60", "-4.00")
-    assert "doc_type" in used
+    assert (ai["doc_type"], ai["amount"]) == ("Pfandbon", "12.60")
+    out, used = ai_vision.merge(extract.extract("unlesbar"), ai, "unlesbar")
+    assert (out["doc_type"], out["amount"]) == ("Pfandbon", "12.60") and "doc_type" in used
 
 
 def test_ai_does_not_turn_a_purchase_into_a_slip():
     ai = ai_vision.validate({"total": "10.19", "doc_type": "Pfandbon", "text": PURCHASE})
     assert (ai["doc_type"], ai["amount"]) == (None, "10.19")
-    out, _ = ai_vision.merge(extract.extract(PURCHASE), ai)
+    out, _ = ai_vision.merge(extract.extract(PURCHASE), ai, PURCHASE)
+    assert (out["doc_type"], out["amount"]) == ("Kassenbon", "10.19")
+
+
+@pytest.mark.parametrize("local, ai_text", [(PIECE, PURCHASE), (PURCHASE, PIECE), (PIECE, "")])
+def test_a_piece_of_the_receipt_does_not_make_a_slip(local, ai_text):
+    """Eine Seite hat nur die Zeile mit dem eingelösten Pfandbon gelesen, die andere sieht den Einkauf."""
+    ai = ai_vision.validate({"total": "10.19", "doc_type": "Kassenbon", "text": ai_text, "items": [{"name": "Käse", "price": "13.00"}]})
+    out, _ = ai_vision.merge(extract.extract(local), ai, local)
     assert (out["doc_type"], out["amount"]) == ("Kassenbon", "10.19")
 
 
 def test_printed_title_beats_the_ai():
     ai = ai_vision.validate({"total": "12.60", "doc_type": "Kassenbon"})  # ohne Text
-    out, used = ai_vision.merge(extract.extract(SLIP), ai)
-    assert (out["doc_type"], out["amount"]) == ("Pfandbon", "-12.60") and "doc_type" not in used
+    out, used = ai_vision.merge(extract.extract(SLIP), ai, SLIP)
+    assert (out["doc_type"], out["amount"]) == ("Pfandbon", "12.60") and "doc_type" not in used
 
 
 def test_ai_prompt_names_the_type():
@@ -173,6 +242,9 @@ def test_chosen_type_makes_any_amount_negative(admin, scan):
     # doch ein Einkauf
     assert admin.client.patch(url, json={"doc_type": "Kassenbon", "amount": "4,50"}).json()["meta"]["amount"] == "4.50"
     assert _total(admin) == "4.50"
+    # nur die Art zurück: Der Betrag ist noch, wie er eingetippt wurde
+    admin.client.patch(url, json={"doc_type": "Pfandbon"})
+    assert admin.client.patch(url, json={"doc_type": "Kassenbon"}).json()["meta"]["amount"] == "4.50"
     # beim Erfassen gewählt
     _, m = scan(admin, text, doc_type="Pfandbon")
     assert (m["doc_type"], m["amount"]) == ("Pfandbon", "-3.25")
@@ -184,14 +256,51 @@ def test_empty_and_zero_amounts(admin, scan):
     assert admin.client.patch(f"/api/docs/{doc_id}", json={"amount": "0"}).json()["meta"]["amount"] == "0.00"
 
 
-def test_till_code_means_a_purchase(admin, app, monkeypatch, scan):
-    code = {"date": "2026-12-01", "amount": "13.80", "receipt_no": "1", "cash_register": "K", "datetime": "2026-12-01T10:11:12", "vat": {}}
-    monkeypatch.setattr(rksv, "scan", lambda contents: code)
-    monkeypatch.setattr(ocr, "recognize", lambda pages, **_: "SPAR\nLeergutbon\nunlesbar")
-    doc_id = admin.upload("shared").json()["id"]
+def test_correcting_a_wrong_slip(admin, scan):
+    """Doch kein Pfandbon: Mit der anderen Art stimmen Betrag und Posten wieder, ohne sie neu einzutippen."""
+    doc_id, m = scan(admin, SLIP)
+    assert (m["amount"], m["plain_amount"], m["items"][0]["price"]) == ("-12.60", "12.60", "-4.00")
+    m = admin.client.patch(f"/api/docs/{doc_id}", json={"doc_type": "Kassenbon"}).json()["meta"]
+    assert (m["amount"], m["extracted"]["amount"], m["items"][0]["price"]) == ("12.60", "12.60", "4.00") and "plain_amount" not in m
+
+
+def test_a_chosen_type_stays_a_purchase(admin, scan):
+    """Beim Erfassen „Rechnung“ gewählt: Dann zählt der Betrag auch dann als Ausgabe, wenn „Leergutbon“ darauf steht."""
+    _, m = scan(admin, SLIP, doc_type="Rechnung")
+    assert (m["doc_type"], m["amount"], m["items"][0]["price"]) == ("Rechnung", "12.60", "4.00")
+
+
+@pytest.mark.parametrize("text, kind", [(PURCHASE, "Kassenbon"), ("Obsthof Muster\nÄpfel 13,00", "Sonstiges")])
+def test_reading_again_takes_the_minus_back(app, admin, scan, monkeypatch, text, kind):
+    doc_id, m = scan(admin, PIECE)
+    assert m["doc_type"] == "Pfandbon"
+    monkeypatch.setattr(ocr, "recognize", lambda pages, **_: text)
+    assert admin.client.post(f"/api/docs/{doc_id}/ocr").status_code == 200
     app.state.ctx.ocr.wait(30)
     m = admin.client.get(f"/api/docs/{doc_id}").json()["meta"]
-    assert (m["doc_type"], m["amount"]) == ("Kassenbon", "13.80")
+    assert m["doc_type"] == kind and not (m["amount"] or "").startswith("-")
+
+
+CODE = {"date": "2026-12-01", "amount": "13.80", "receipt_no": "1", "cash_register": "K", "datetime": "2026-12-01T10:11:12", "vat": {}}
+
+
+@pytest.mark.parametrize("own_type", [False, True])
+@pytest.mark.parametrize("later", [False, True])
+def test_till_code_means_a_purchase(admin, app, monkeypatch, scan, own_type, later):
+    """Auch, wenn der Code erst später dazukommt („QR-/Strichcode ergänzen“)."""
+    if own_type:
+        _own_type(app, admin, "Leergutbon")
+    monkeypatch.setattr(rksv, "scan", lambda contents: None if later else CODE)
+    monkeypatch.setattr(ocr, "recognize", lambda pages, **_: PIECE)
+    doc_id = admin.upload("shared").json()["id"]
+    app.state.ctx.ocr.wait(30)
+    if later:
+        monkeypatch.setattr(rksv, "read_codes", lambda image: ["x"])
+        monkeypatch.setattr(rksv, "parse", lambda text: dict(CODE))
+        r = admin.client.post(f"/api/docs/{doc_id}/rksv", files={"file": ("qr.jpg", jpeg_bytes(), "image/jpeg")})
+        assert r.status_code == 200, r.text
+    m = admin.client.get(f"/api/docs/{doc_id}").json()["meta"]
+    assert (m["doc_type"], m["amount"], m["extracted"]["doc_type"]) == ("Kassenbon", "13.80", "Kassenbon")
 
 
 # ---------------------------------------------------------------- Art „Pfandbon“
@@ -207,7 +316,7 @@ def _before_13(tmp_path, monkeypatch):
 
 def _deposits(db):
     with db.connect() as conn:
-        return [tuple(r) for r in conn.execute("SELECT key, name FROM doc_types WHERE deposit=1 ORDER BY id")]
+        return [tuple(r) for r in conn.execute("SELECT key, name FROM doc_types WHERE key IN (SELECT key FROM deposit_types) ORDER BY id")]
 
 
 def test_migration_adds_the_type(tmp_path, monkeypatch):
@@ -224,6 +333,15 @@ def test_migration_keeps_the_own_type(tmp_path, monkeypatch, name):
         conn.execute("INSERT INTO doc_types(key, name, sort) VALUES ('t-0123456789ab', ?, 11)", (name,))
     db.migrate()
     assert _deposits(db) == [("t-0123456789ab", name)]
+
+
+@pytest.mark.parametrize("name", ["Pfandbon", "Leergutbon"])
+def test_migration_with_a_renamed_type(tmp_path, monkeypatch, name):
+    db = _before_13(tmp_path, monkeypatch)
+    with db.transaction() as conn:
+        conn.execute("UPDATE doc_types SET name=? WHERE key='Garantie'", (name,))
+    db.migrate()
+    assert _deposits(db) == [("Garantie", name)]
 
 
 def _own_type(app, admin, name):
@@ -254,8 +372,12 @@ def test_ai_gets_the_name_not_the_key(app, admin, scan, monkeypatch):
 
 
 def test_without_the_type_the_amount_is_still_negative(admin, scan):
+    """Art gelöscht: Das Geld kam trotzdem zurück, bei erkannten und bei selbst gewählten Pfandbons."""
     types = {t["name"]: t["id"] for t in admin.client.get("/api/doctypes").json()["types"]}
+    chosen, _ = scan(admin, "Markt Muster\nFlaschen 3,25\nSUMME EUR 3,25", doc_type="Pfandbon")
     admin.client.delete(f"/api/doctypes/{types['Pfandbon']}")
+    m = admin.client.get(f"/api/docs/{chosen}").json()["meta"]
+    assert (m["doc_type"], m["amount"]) == ("Sonstiges", "-3.25")
     _, m = scan(admin, SLIP)
     assert (m["doc_type"], m["amount"]) == ("Sonstiges", "-12.60")
 
@@ -270,25 +392,56 @@ def test_renaming(admin, scan):
     assert admin.client.get("/api/docs/types").json()["deposits"] == ["Leergut", "Pfandbon"]
 
 
+def test_renaming_by_mistake(admin, scan):
+    """„Rechnung“ kurz in „Leergutbon“ umbenannt und zurück: Die Rechnungen zählen danach wieder als Ausgabe."""
+    rename = lambda name: admin.client.patch(f"/api/doctypes/{types['Rechnung']}", json={"name": name})  # noqa: E731
+    types = {t["name"]: t["id"] for t in admin.client.get("/api/doctypes").json()["types"]}
+    scan(admin, "Tischlerei Muster\nRechnung Nr. 7\nGesamtbetrag 300,00 €")
+    assert _total(admin) == "300.00"
+    rename("Leergutbon")
+    assert _total(admin) == "-300.00"
+    rename("Rechnung")
+    assert _total(admin) == "300.00" and admin.client.get("/api/docs/types").json()["deposits"] == ["Pfandbon"]
+
+
 # ---------------------------------------------------------------- Schon gespeicherte Belege
-@pytest.mark.parametrize("with_ai", [False, True])
-def test_stored_slips_are_corrected(app, admin, with_ai):
+def _refreshed(app, admin, text, ai_fields=(), kind="Kassenbon", **changes):
+    """Beleg, wie ihn die vorige Erkennung gespeichert hat, nach der Neuauswertung."""
     c = app.state.ctx
     doc_id, dek = store_document(c, 1, "shared", c.family_key, [((b"%PDF-1.4", "application/pdf", None), "r.pdf", "alt")], {})
     c.ocr.wait(30)
-    old = {"merchant": "EUROSPAR", "date": None, "amount": "12.60", "currency": "EUR", "doc_type": "Kassenbon"}
-    item = {"name": "Fl.Bier", "qty": 20.0, "price": "4.00"}
-    meta = {"title": "EUROSPAR", "merchant": "EUROSPAR", "doc_type": "Kassenbon", "amount": "12.60", "currency": "EUR", "items": [item],
-            "extracted": old, "extract_version": extract.VERSION - 1}
-    text = SLIP
-    if with_ai:
-        meta["ai"] = {"provider": "x", "model": "y", "fields": ["merchant", "amount", "currency", "doc_type", "items"]}
-        text = "unlesbar" + ai_vision.AI_TEXT_MARK + SLIP
+    old = {"merchant": "EUROSPAR", "date": None, "amount": "12.60", "currency": "EUR", "doc_type": kind}
+    meta = {"title": "EUROSPAR", "merchant": "EUROSPAR", "doc_type": kind or "Sonstiges", "amount": "12.60", "currency": "EUR",
+            "items": [{"name": "Fl.Bier", "qty": 20.0, "price": "4.00"}], "extracted": old, "extract_version": extract.VERSION - 1} | changes
+    if ai_fields:
+        meta["ai"] = {"provider": "x", "model": "y", "fields": list(ai_fields)}
     with c.db.transaction() as conn:
         conn.execute("UPDATE documents SET meta=?, ocr_text=?, ocr_status='done' WHERE id=?",
                      (crypto.encrypt(dek, json.dumps(meta).encode(), _aad(doc_id, "meta")),
                       crypto.encrypt(dek, text.encode(), _aad(doc_id, "text")), doc_id))
     c.ocr._run_refresh(doc_id, dek)
-    m = admin.client.get(f"/api/docs/{doc_id}").json()["meta"]
+    return admin.client.get(f"/api/docs/{doc_id}").json()["meta"]
+
+
+AI_FIELDS = ("merchant", "amount", "currency", "doc_type", "items")
+
+
+@pytest.mark.parametrize("text, ai_fields, kind", [
+    (SLIP, (), "Kassenbon"),
+    (SLIP, (), None),  # die Art blieb offen
+    ("unlesbar" + ai_vision.AI_TEXT_MARK + SLIP, AI_FIELDS, "Kassenbon"),
+])
+def test_stored_slips_are_corrected(app, admin, text, ai_fields, kind):
+    m = _refreshed(app, admin, text, ai_fields, kind)
     assert (m["doc_type"], m["amount"], m["merchant"]) == ("Pfandbon", "-12.60", "EUROSPAR")
     assert m["items"][0]["price"] == "-4.00"
+
+
+def test_stored_purchases_stay(app, admin):
+    m = _refreshed(app, admin, PIECE + ai_vision.AI_TEXT_MARK + PURCHASE, AI_FIELDS, items=[{"name": "Käse", "qty": 1.0, "price": "13.00"}])
+    assert (m["doc_type"], m["amount"], m["items"][0]["price"]) == ("Kassenbon", "12.60", "13.00")
+
+
+def test_stored_choice_stays(app, admin):
+    m = _refreshed(app, admin, SLIP, kind="Rechnung", doc_type_set=True)
+    assert (m["doc_type"], m["amount"]) == ("Rechnung", "12.60")

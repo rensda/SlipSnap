@@ -24,15 +24,26 @@ class Names(dict):
     deposits: frozenset[str] = frozenset()  # Schlüssel der Arten, deren Betrag immer als Minus zählt (Pfandbon)
 
 
+def deposits(conn) -> frozenset[str]:
+    """Auch gelöschte Arten: Ihre Dokumente heißen dann „Sonstiges“, das Geld kam trotzdem zurück."""
+    return frozenset(r["key"] for r in conn.execute("SELECT key FROM deposit_types"))
+
+
+def deposit_key(conn) -> str:
+    """Schlüssel der Art für einen erkannten Pfandbon. Sie kann selbst angelegt sein, dann hat sie einen eigenen."""
+    row = conn.execute("SELECT key FROM doc_types WHERE key IN (SELECT key FROM deposit_types) ORDER BY name<>?, sort, id",
+                       (extract.DEPOSIT,)).fetchone()
+    return row["key"] if row else extract.DEPOSIT
+
+
 def list_types(conn) -> list[dict]:
     return [dict(r) | {"fixed": r["key"] == FALLBACK}
             for r in conn.execute("SELECT id, key, name FROM doc_types ORDER BY sort, name COLLATE NOCASE")]
 
 
 def names(conn) -> Names:
-    rows = conn.execute("SELECT key, name, deposit FROM doc_types").fetchall()
-    out = Names((r["key"], r["name"]) for r in rows)
-    out.deposits = frozenset(r["key"] for r in rows if r["deposit"])
+    out = Names((r["key"], r["name"]) for r in conn.execute("SELECT key, name FROM doc_types"))
+    out.deposits = deposits(conn)
     return out
 
 
@@ -73,8 +84,9 @@ def create_type(body: DocType, c: AppContext = Depends(ctx), _: CurrentUser = De
             raise HTTPException(409, "Art gibt es bereits")
         sort = conn.execute("SELECT COALESCE(MAX(sort),0)+1 FROM doc_types WHERE sort < 99").fetchone()[0]
         key = "t-" + secrets.token_hex(6)
-        cur = conn.execute("INSERT INTO doc_types(key, name, sort, deposit) VALUES (?,?,?,?)",
-                           (key, name, sort, extract.is_deposit_name(name)))
+        cur = conn.execute("INSERT INTO doc_types(key, name, sort) VALUES (?,?,?)", (key, name, sort))
+        if extract.is_deposit_name(name):
+            conn.execute("INSERT INTO deposit_types(key) VALUES (?)", (key,))
     return {"id": cur.lastrowid, "key": key, "name": name, "fixed": False}
 
 
@@ -86,9 +98,13 @@ def rename_type(type_id: int, body: DocType, c: AppContext = Depends(ctx), _: Cu
     with c.db.transaction() as conn:
         if conn.execute("SELECT 1 FROM doc_types WHERE name=? AND id<>?", (name, type_id)).fetchone():
             raise HTTPException(409, "Art gibt es bereits")
-        if not conn.execute("UPDATE doc_types SET name=?, deposit=deposit OR ? WHERE id=?",
-                            (name, extract.is_deposit_name(name), type_id)).rowcount:
+        if not conn.execute("UPDATE doc_types SET name=? WHERE id=?", (name, type_id)).rowcount:
             raise HTTPException(404, "Nicht gefunden")
+        # Ein Pfandbon bleibt mit jedem Namen einer. Eine andere Art zählt nur als Minus, solange sie so heißt.
+        if extract.is_deposit_name(name):
+            conn.execute("INSERT OR IGNORE INTO deposit_types(key, renamed) SELECT key, 1 FROM doc_types WHERE id=?", (type_id,))
+        else:
+            conn.execute("DELETE FROM deposit_types WHERE renamed=1 AND key=(SELECT key FROM doc_types WHERE id=?)", (type_id,))
     return {"ok": True}
 
 

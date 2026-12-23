@@ -140,8 +140,8 @@ def test_restore_of_older_backup_migrates(app, settings, family):
         conn.execute("INSERT INTO alt SELECT id, name, color, sort FROM categories")
         conn.execute("DROP TABLE categories")
         conn.execute("ALTER TABLE alt RENAME TO categories")
-        conn.execute("DELETE FROM doc_types WHERE deposit=1")  # Migration 13
-        conn.execute("ALTER TABLE doc_types DROP COLUMN deposit")
+        conn.execute("DELETE FROM doc_types WHERE key='Pfandbon'")  # Migration 13
+        conn.execute("DROP TABLE deposit_types")
         conn.execute("DELETE FROM schema_version WHERE version > 11")
     c.post("/api/backup/passphrase", json={"passphrase": PASS})
     blob = c.get("/api/backup/download").content
