@@ -31,7 +31,7 @@ class OcrWorker:
         ai_vision.set_usage_store(ctx.settings_store)
 
     def enqueue(self, doc_id: str, dek: bytes, turn: bool = False) -> None:
-        """turn: quer oder kopfstehend gespeicherte Bilder vor der Erkennung aufrecht drehen."""
+        """turn: gespeicherte Bilder vor der Erkennung aufrecht drehen, begradigen und zuschneiden, falls nötig."""
         with self._lock:
             if (doc_id, dek) in self._queued:
                 return
@@ -127,19 +127,19 @@ class OcrWorker:
         self._apply(doc_id, dek, text, found, receipt, ai_meta)
 
     def _turn(self, doc_id: str, dek: bytes, gen: int, page_no: int, mime: str, data: bytes) -> tuple[str, bytes]:
-        """Seite aufrecht drehen und neu speichern, wenn sie quer oder kopfstehend liegt."""
+        """Seite neu speichern, wenn sie quer, kopfstehend oder schief liegt oder noch Tisch zu sehen ist."""
         if mime == "application/pdf":
             return mime, data
         try:
-            turned = storage.turn_upright(data)
+            turned = storage.straighten_page(data)
         except Exception:  # noqa: BLE001 – im Zweifel das Bild unverändert lassen
-            log.exception("Drehen von %s/%s fehlgeschlagen", doc_id, page_no)
+            log.exception("Begradigen von %s/%s fehlgeschlagen", doc_id, page_no)
             return mime, data
         if turned is None:
             return mime, data
         if not self._replace(doc_id, dek, gen, page_no, *turned):
             return mime, data
-        log.info("Seite %s/%s aufrecht gedreht", doc_id, page_no)
+        log.info("Seite %s/%s begradigt", doc_id, page_no)
         return "image/jpeg", turned[0]
 
     def _finish(self, doc_id: str, dek: bytes, gen: int, page, data: bytes) -> bytes:

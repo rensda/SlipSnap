@@ -191,19 +191,17 @@ def rapid_text(img: Image.Image) -> str | None:
     return text
 
 
-def text_boxes(img: Image.Image) -> list[tuple[int, int, int, int]] | None:
-    """Rechtecke aller erkannten Textstellen (nur Detektor, ohne Lesen) – damit das Zuschneiden
-    beim Speichern keinen Text abschneidet. None, wenn RapidOCR fehlt."""
+def text_boxes(img: Image.Image) -> np.ndarray | None:
+    """Alle erkannten Textstellen als Vierecke (N × 4 × 2, je Box ab links oben im Uhrzeigersinn; nur Detektor, ohne
+    Lesen) – damit das Zuschneiden beim Speichern weiß, wo der Beleg liegt, und keinen Text abschneidet.
+    None, wenn RapidOCR fehlt."""
     engine = _rapid()
     if engine is None:
         return None
     bgr, scale = _rapid_input(img)
     with _rapid_lock:
         r = engine(bgr, use_cls=False, use_rec=False)
-    if r.boxes is None:
-        return []
-    return [(int(min(p[0] for p in b)), int(min(p[1] for p in b)), int(max(p[0] for p in b)), int(max(p[1] for p in b)))
-            for b in (r.boxes * scale).tolist()]
+    return np.zeros((0, 4, 2)) if r.boxes is None else np.asarray(r.boxes, dtype=float) * scale
 
 
 ORIENT_WORK = 1280  # Analysegröße (längste Seite) für die Lage-Erkennung

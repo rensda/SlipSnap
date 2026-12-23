@@ -1,46 +1,172 @@
-"""Bonfotos begradigen und zuschneiden."""
+"""Bonfotos begradigen und zuschneiden: vom Tisch bleibt nichts übrig, vom Beleg fehlt nichts."""
 import io
+import math
 
+import cv2
 import numpy as np
+import pytest
 from PIL import Image, ImageDraw
 
-from app import tidy
+from app import ocr, tidy
+from app import paper as paper_module
 from app.storage import normalize_upload
+from test_orientation import needs_rapid, receipt
+
+PAPER = (500, 900)
+LINES = [(30, y, 30 + (y * 7) % 330 + 110, y + 12) for y in range(40, 860, 30)]
 
 
-def receipt_on_table(angle=0.0):
-    r = Image.new("RGB", (500, 900), (245, 245, 240))
-    d = ImageDraw.Draw(r)
-    for y in range(40, 860, 30):
-        d.rectangle([30, y, 30 + (y * 7) % 400 + 40, y + 10], fill=(30, 30, 30))
-    table = Image.new("RGB", (1600, 1200), (70, 60, 50))
-    table.paste(r.rotate(angle, expand=True, fillcolor=(70, 60, 50)), (500, 100))
-    return table
+def paper(color=(245, 245, 240)) -> Image.Image:
+    img = Image.new("RGB", PAPER, color)
+    d = ImageDraw.Draw(img)
+    for x0, y0, x1, y1 in LINES:
+        for x in range(x0, x1 - 4, 9):  # Striche wie Buchstaben
+            d.rectangle([x, y0, x + 4, y1], fill=(30, 30, 30))
+    return img
 
 
-def test_crop_and_deskew():
-    for angle in (0, 4, -7):
-        out = tidy.tidy(receipt_on_table(angle))
-        assert 480 <= out.width <= 560 and 870 <= out.height <= 960, (angle, out.size)
-        assert tidy._angle(np.asarray(out.convert("L"))) == 0.0
+def plain_table(size=(1200, 1600), color=(70, 60, 50)) -> np.ndarray:
+    return np.full((size[1], size[0], 3), color, np.uint8)
+
+
+def wooden_table(size=(1200, 1600)) -> np.ndarray:
+    """Holztisch wie auf echten Fotos: links oben im Licht fast so hell wie Papier, sonst dunkel, schräge Maserung."""
+    w, h = size
+    y, x = np.mgrid[:h, :w].astype(np.float32)
+    grain = np.sin((x * 0.17 + y) / 9) + 0.6 * np.sin((x * 0.17 + y) / 3.7 + 1)
+    light = np.clip(1.25 - (x / w + y / h), 0, 1)
+    rng = np.random.default_rng(1)
+    base = 60 + 125 * light + grain * 14 + rng.normal(0, 5, (h, w))
+    return np.clip(base[..., None] * np.array([1.0, 0.84, 0.66]), 0, 255).astype(np.uint8)
+
+
+def photo(table: np.ndarray, sheet: Image.Image | None = None, angle=0.0, tilt=0.0, at=(0.5, 0.5), scale=1.0):
+    """Beleg perspektivisch auf den Tisch gelegt: (Foto, Textzeilen als Vierecke, Ecken des Papiers)."""
+    sheet = sheet or paper()
+    h, w = table.shape[:2]
+    pw, ph = sheet.size
+    a = math.radians(angle)
+    corners = np.float32([[0, 0], [pw, 0], [pw, ph], [0, ph]])
+    p = (corners - [pw / 2, ph / 2]) * scale
+    p[:, 0] *= 1 + tilt * p[:, 1] / ph  # vom Handy weiter weg = schmäler
+    p = p @ np.array([[math.cos(a), math.sin(a)], [-math.sin(a), math.cos(a)]]) + [w * at[0], h * at[1]]
+    m = cv2.getPerspectiveTransform(corners, np.float32(p))
+    mask = cv2.warpPerspective(np.full((ph, pw), 255, np.uint8), m, (w, h))
+    out = np.where(mask[..., None] > 127, cv2.warpPerspective(np.asarray(sheet), m, (w, h)), table)
+    lines = np.float32([[[x0, y0], [x1, y0], [x1, y1], [x0, y1]] for x0, y0, x1, y1 in LINES])
+    texts = cv2.perspectiveTransform(lines.reshape(-1, 1, 2), m).reshape(-1, 4, 2)
+    return Image.fromarray(out), texts, p
+
+
+def table_share(img: Image.Image) -> float:
+    """Anteil der Fläche, der weder Papier noch Schrift ist (Holz ist bräunlich, der Beleg grau)."""
+    a = np.asarray(img.convert("RGB")).astype(int)
+    return float(((a[..., 0] - a[..., 2]) > 14).mean())
+
+
+def skew(img: Image.Image) -> float:
+    """Schräglage der gezeichneten Zeilen in Grad: Ober- und Unterkante der langen Balken."""
+    dark = (np.asarray(img.convert("L")) < 110).astype(np.uint8)
+    dark = cv2.morphologyEx(dark, cv2.MORPH_CLOSE, np.ones((1, img.width // 40), np.uint8))
+    angles = []
+    for c in cv2.findContours(dark, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0]:
+        x, y, w, h = cv2.boundingRect(c)
+        if w > 6 * h and w > 0.2 * img.width:
+            vx, vy, _, _ = cv2.fitLine(c, cv2.DIST_L2, 0, 0.01, 0.01).ravel()
+            angles.append(math.degrees(math.atan2(vy, vx)))
+    assert len(angles) >= 5, "zu wenige Zeilen gefunden"
+    return float(np.median(angles))
+
+
+def lines_left(img: Image.Image) -> int:
+    """Zahl der Zeilen im Ergebnis."""
+    dark = np.asarray(img.convert("L")) < 110
+    rows = dark[:, : img.width // 3].sum(axis=1) > img.width * 0.05
+    return int(np.count_nonzero(np.diff(rows.astype(int)) == 1))
+
+
+def assert_clean(out: Image.Image, sheet=PAPER, table=0.01):
+    assert table_share(out) <= table, f"Tisch im Bild: {table_share(out):.1%}"
+    assert abs(skew(out)) < 0.8
+    assert lines_left(out) == len(LINES)
+    assert abs(out.height / out.width / (sheet[1] / sheet[0]) - 1) < 0.08
+
+
+@pytest.mark.parametrize("angle, tilt", [(0, 0), (4, 0), (-7, 0.1), (20, -0.15), (-35, 0.1)])
+@pytest.mark.parametrize("table", [plain_table, wooden_table])
+def test_only_the_receipt_is_left_and_straight(table, angle, tilt):
+    img, texts, _ = photo(table(), angle=angle, tilt=tilt, at=(0.45, 0.5))
+    assert_clean(tidy.tidy(img, detect=lambda im: texts))
+
+
+def test_wooden_table_does_not_turn_the_photo():
+    """Fund vom 23.12.2026: helles Holz galt als Papier. Das Foto wurde nach der Maserung um 10° gedreht, in ein
+    größeres Bild mit einfarbigen Ecken gesetzt und gar nicht zugeschnitten."""
+    img, texts, _ = photo(wooden_table(), angle=1.5, at=(0.4, 0.45))
+    out = tidy.tidy(img, detect=lambda im: texts)
+    assert out.width < 0.6 * img.width and out.height < 0.7 * img.height
+    assert_clean(out)
+
+
+def test_receipt_cut_off_by_the_photo():
+    """Der Bon läuft unten aus dem Foto: seitlich zuschneiden, vorhandenen Text behalten."""
+    img, texts, _ = photo(wooden_table(), angle=-3, at=(0.5, 0.85), scale=1.2)
+    seen = np.array([t for t in texts if t[:, 1].max() < img.height])
+    out = tidy.tidy(img, detect=lambda im: seen)
+    assert table_share(out) < 0.02 and abs(skew(out)) < 0.8
+    assert lines_left(out) >= len(seen)
+
+
+def boxes_on(img: Image.Image, lines=LINES, size=PAPER) -> np.ndarray:
+    """Textzeilen eines Bildes, das genau den Beleg zeigt."""
+    lines = np.float32([[[x0, y0], [x1, y0], [x1, y1], [x0, y1]] for x0, y0, x1, y1 in lines])
+    return lines * [img.width / size[0], img.height / size[1]]
+
+
+@pytest.mark.parametrize("stored", [False, True])
+def test_tidying_twice_changes_nothing(stored):
+    img, texts, _ = photo(wooden_table(), angle=6)
+    once = tidy.tidy(img, detect=lambda im: texts)
+    assert once is not img
+    assert tidy.tidy(once, detect=lambda im: boxes_on(im), stored=stored) is once
+
+
+def test_stored_receipt_keeps_a_dark_footer():
+    """„Text neu“ bei einem längst zugeschnittenen Beleg: ein Balken im Beleg ist kein Tisch."""
+    sheet = paper()
+    lines = LINES[:20]
+    d = ImageDraw.Draw(sheet)
+    d.rectangle([0, 660, *PAPER], fill=(245, 245, 240))
+    d.rectangle([0, 780, *PAPER], fill=(90, 60, 40))
+    img = sheet.resize((1000, 1800))
+    assert tidy.tidy(img, detect=lambda im: boxes_on(im, lines), stored=True) is img
+
+
+def test_stored_photo_with_table_is_repaired():
+    img, texts, _ = photo(wooden_table(), angle=-10, at=(0.45, 0.5))
+    assert_clean(tidy.tidy(img, detect=lambda im: texts, stored=True))
 
 
 def test_leaves_unclear_photos_alone():
     page = Image.new("RGB", (1200, 1600), (250, 250, 250))
     ImageDraw.Draw(page).rectangle([100, 100, 300, 120], fill=0)
-    assert tidy.tidy(page).size == (1200, 1600)
     noise = Image.effect_noise((900, 900), 80).convert("RGB")
-    assert tidy.tidy(noise).size == (900, 900)
     dark = Image.new("RGB", (800, 600), (20, 20, 20))
-    assert tidy.tidy(dark).size == (800, 600)
+    for img in (page, noise, dark, Image.fromarray(wooden_table())):
+        for texts in (None, [], np.zeros((0, 4, 2))):
+            assert tidy.tidy(img, detect=lambda im: texts) is img
+        assert tidy.tidy(img) is img
 
 
-def test_upload_is_tidied():
-    buf = io.BytesIO()
-    receipt_on_table(5).save(buf, "JPEG", quality=90)
-    data, mime, thumb = normalize_upload(buf.getvalue(), "image/jpeg")
-    img = Image.open(io.BytesIO(data))
-    assert mime == "image/jpeg" and img.width < 700 and img.height < 1000
+def test_page_that_fills_the_photo_is_only_straightened():
+    sheet = paper().resize((1000, 1800))
+    img, _, corners = photo(plain_table((1000, 1800)), sheet, scale=1.1, angle=3)
+    m = cv2.getPerspectiveTransform(np.float32([[0, 0], [1000, 0], [1000, 1800], [0, 1800]]), np.float32(corners))
+    texts = cv2.perspectiveTransform(boxes_on(sheet).astype(np.float32).reshape(-1, 1, 2), m).reshape(-1, 4, 2)
+    texts = np.clip(texts, 0, [999, 1799])  # am Bildrand abgeschnittene Zeilen erkennt der Detektor auch
+    out = tidy.tidy(img, detect=lambda im: texts)
+    assert abs(skew(out)) < 0.8
+    assert out.width >= img.width and out.height >= img.height  # nichts abgeschnitten
 
 
 def test_small_images_unchanged():
@@ -49,16 +175,73 @@ def test_small_images_unchanged():
     assert tidy.tidy(img) is img
 
 
-def test_crop_keeps_detected_text():
-    """Text im Schatten (dunkler als die Otsu-Schwelle) darf beim Zuschneiden nicht wegfallen."""
-    img = receipt_on_table(0)
-    plain = tidy.tidy(img)
-    # ein Preis rechts neben dem erkannten Beleg, z. B. im Schatten
-    kept = tidy.tidy(img, detect=lambda im: [(1100, 500, 1180, 530)])
-    assert kept.width > plain.width + 100
-    # riesige „Boxen“ (Muster, Kanten) zählen nicht als Text
-    assert tidy.tidy(img, detect=lambda im: [(0, 0, 1500, 1100)]).size == plain.size
-    # Detektor-Fehler: lieber gar nicht zuschneiden
+def test_text_in_the_shadow_is_kept():
+    """Ein Schatten quer über dem Bon (dunkler als der helle Tisch) darf die Preisspalte nicht kosten."""
+    img, texts, _ = photo(plain_table(color=(120, 100, 80)), angle=2)
+    a = np.asarray(img).astype(np.float32)
+    y, x = np.mgrid[:a.shape[0], :a.shape[1]]
+    a[(x * 0.8 + y * 0.3) > 850] *= 0.42
+    out = tidy.tidy(Image.fromarray(a.astype(np.uint8)), detect=lambda im: texts)
+    lit = np.asarray(out.convert("L")).astype(np.float32)
+    assert out.height > 860 and out.width > 470
+    assert (lit[:, -out.width // 5:].mean() > 40)
+
+
+def test_detector_error_keeps_the_photo(monkeypatch):
     def broken(im):
         raise RuntimeError("kaputt")
-    assert tidy.tidy(img, detect=broken).size == img.size
+    monkeypatch.setattr(ocr, "text_boxes", broken)
+    monkeypatch.setattr(ocr, "orientation", lambda im: 0)
+    img, _, _ = photo(plain_table(), angle=4)
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=90)
+    assert Image.open(io.BytesIO(normalize_upload(buf.getvalue(), "image/jpeg")[0])).size == img.size
+
+
+def receipt_on_wood() -> bytes:
+    """Lesbarer Bon, schief auf dem Holztisch."""
+    buf = io.BytesIO()
+    photo(wooden_table((1500, 2000)), receipt(), angle=8, tilt=0.06, at=(0.45, 0.5))[0].save(buf, "JPEG", quality=92)
+    return buf.getvalue()
+
+
+def assert_only_receipt(img: Image.Image):
+    assert abs(img.height / img.width / (1200 / 800) - 1) < 0.08
+    assert table_share(img) < 0.01
+    text = "".join(ocr.rapid_text(img).split())
+    for line in ("Filiale1010", "3,02", "DebitMastercard"):
+        assert line in text
+    assert abs(paper_module.text_tilt(ocr.text_boxes(img))) < 1
+
+
+@needs_rapid
+def test_upload_keeps_only_the_receipt():
+    content, mime, thumb = normalize_upload(receipt_on_wood(), "image/jpeg")
+    assert mime == "image/jpeg"
+    assert_only_receipt(Image.open(io.BytesIO(content)))
+    assert table_share(Image.open(io.BytesIO(thumb))) < 0.02
+
+
+@needs_rapid
+def test_rerun_ocr_repairs_a_stored_photo(admin, app, monkeypatch):
+    """„Text neu“ schneidet auch Fotos zu, die eine ältere Version schief und mit Tisch gespeichert hat."""
+    monkeypatch.setattr(tidy, "tidy", lambda img, **_: img)
+    r = admin.client.post("/api/docs", data={"visibility": "private"},
+                          files=[("files", ("bon.jpg", receipt_on_wood(), "image/jpeg"))])
+    assert r.status_code == 200, r.text
+    url = f"/api/docs/{r.json()['id']}"
+    page = lambda **p: Image.open(io.BytesIO(admin.client.get(f"{url}/pages/1", params=p).content))  # noqa: E731
+    app.state.ctx.ocr.wait(120)
+    assert page().size == (1500, 2000)
+    monkeypatch.undo()
+
+    assert admin.client.post(f"{url}/ocr").status_code == 200
+    app.state.ctx.ocr.wait(120)
+    assert_only_receipt(page())
+    assert table_share(page(thumb=1)) < 0.02
+    before = admin.client.get(f"{url}/pages/1").content
+    assert admin.client.post(f"{url}/ocr").status_code == 200  # noch einmal: es gibt nichts mehr zu tun
+    app.state.ctx.ocr.wait(120)
+    assert admin.client.get(f"{url}/pages/1").content == before
+    d = admin.client.get(url).json()
+    assert d["ocr_status"] == "done" and "3,02" in d["text"]

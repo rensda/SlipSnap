@@ -186,6 +186,14 @@ def finish_page(data: bytes) -> tuple[bytes, bytes]:
 
 
 def _finish(img: Image.Image) -> tuple[bytes, str, bytes]:
+    img = _straighten(img)
+    if max(img.size) > STORE_MAX_SIDE:
+        img.thumbnail((STORE_MAX_SIDE, STORE_MAX_SIDE), Image.LANCZOS)
+    return _store(img)
+
+
+def _straighten(img: Image.Image, stored: bool = False) -> Image.Image:
+    """Foto aufrecht drehen, begradigen und auf den Beleg zuschneiden. Ist nichts zu tun, kommt dasselbe Bild zurück."""
     if img.mode not in ("RGB", "L"):
         img = img.convert("RGB")
     try:
@@ -198,12 +206,10 @@ def _finish(img: Image.Image) -> tuple[bytes, str, bytes]:
     try:
         from .ocr import text_boxes
 
-        img = tidy.tidy(img, detect=text_boxes)  # Bonfoto begradigen und zuschneiden, ohne Text abzuschneiden
+        img = tidy.tidy(img, detect=text_boxes, stored=stored)  # nur der Beleg, gerade und ohne Tisch
     except Exception:  # noqa: BLE001 – im Zweifel das Foto unverändert lassen
         log.exception("Begradigen fehlgeschlagen")
-    if max(img.size) > STORE_MAX_SIDE:
-        img.thumbnail((STORE_MAX_SIDE, STORE_MAX_SIDE), Image.LANCZOS)
-    return _store(img)
+    return img
 
 
 def _store(img: Image.Image, quality: int = STORE_QUALITY) -> tuple[bytes, str, bytes]:
@@ -220,17 +226,14 @@ def make_thumb(img: Image.Image) -> bytes:
     return out.getvalue()
 
 
-def turn_upright(data: bytes) -> tuple[bytes, bytes] | None:
-    """Gespeichertes Belegbild aufrecht drehen, wenn es quer oder kopfstehend liegt (für Belege,
-    die vor der automatischen Lage-Erkennung gespeichert wurden). (Bild, Vorschaubild) oder None,
-    wenn nichts zu drehen ist."""
-    from .ocr import orientation
-
+def straighten_page(data: bytes) -> tuple[bytes, bytes] | None:
+    """Gespeichertes Belegbild aufrecht drehen, begradigen und zuschneiden (für Belege, die eine ältere Version
+    gespeichert hat). (Bild, Vorschaubild) oder None, wenn nichts zu tun ist."""
     img = open_image(data)
-    angle = orientation(img)
-    if not angle:
+    done = _straighten(img, stored=True)
+    if done is img:
         return None
-    content, _, thumb = _store(img.rotate(angle, expand=True))
+    content, _, thumb = _store(done)
     return content, thumb
 
 
