@@ -687,7 +687,7 @@ const EN = {
   "Inhalt: {0}": "Contents: {0}",
   "Neu einlesen": "Read again",
   "Original sichern (.eml)": "Save original (.eml)",
-  "Jede neue E-Mail wird einmal geprüft, egal ob gelesen oder ungelesen. „Neu einlesen“ prüft eine E-Mail nochmals, z. B. nach einem Update.": "Every new email is checked once, whether read or unread. “Read again” checks an email once more, e.g. after an update.",
+  "Jede neue E-Mail wird einmal geprüft, egal ob gelesen oder ungelesen. „Neu einlesen“ prüft eine E-Mail nochmals, z. B. nach einem Update. „Löschen“ entfernt den Eintrag aus dieser Liste. Die E-Mail bleibt im Postfach, wird aber nicht nochmals versucht.": "Every new email is checked once, whether read or unread. “Read again” checks an email once more, e.g. after an update. “Delete” removes the entry from this list. The email stays in the mailbox but is not tried again.",
   "Postfach entfernen": "Remove mailbox",
   "Bereits übernommene Dokumente bleiben erhalten.": "Documents already added are kept.",
   "Wieder nicht übernommen, Grund siehe Liste": "Still not added, see the list for the reason",

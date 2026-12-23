@@ -1977,13 +1977,14 @@ async function viewMailImport(id) {
     ${isNew ? "" : `<div class="section-title">${tr("Letzter Abruf")}</div><div class="group">
       <div class="cell"><span class="grow">${lr ? (lr.ok ? tr("{0} übernommen, {1} nicht übernommen", lr.imported, lr.skipped) : esc(trMsg(lr.error) || tr("Fehler"))) : tr("Noch nie")}</span><span class="value">${esc(last)}</span></div>
       <button class="cell action" id="run">${tr("Jetzt abrufen")}</button></div>`}
-    ${cfg.skipped_log.length ? `<div class="section-title">${tr("Nicht übernommen")}</div><div class="group">${cfg.skipped_log.map((s, i) => `
-      <details class="cell stack"><summary><div class="grow"><div class="ellipsis">${esc(s.subject || tr("(ohne Betreff)"))}</div>
+    ${cfg.skipped_log.length ? `<div id="skipped"><div class="section-title">${tr("Nicht übernommen")}</div><div class="group">${cfg.skipped_log.map((s) => `
+      <details class="cell stack" data-key="${esc(s.key)}"><summary><div class="grow"><div class="ellipsis">${esc(s.subject || tr("(ohne Betreff)"))}</div>
         <div class="sub ellipsis">${esc(s.from || tr("unbekannt"))} · ${esc(fmtDate(s.at))}${s.folder ? ` · ${esc(s.folder)}` : ""}</div></div></summary>
         <div class="sub">${esc(trMsg(s.reason))}</div>${(s.parts || []).length ? `<div class="sub">${tr("Inhalt: {0}", esc(s.parts.map((p) => trMsg(p)).join(", ")))}</div>` : ""}
-        <div class="row-links"><button class="btn-link retry" data-i="${i}" data-at="${esc(s.at || "")}">${tr("Neu einlesen")}</button>
-        <button class="btn-link raw" data-i="${i}" data-at="${esc(s.at || "")}">${tr("Original sichern (.eml)")}</button></div></details>`).join("")}</div>
-      <div class="section-foot">${tr("Jede neue E-Mail wird einmal geprüft, egal ob gelesen oder ungelesen. „Neu einlesen“ prüft eine E-Mail nochmals, z. B. nach einem Update.")}</div>` : ""}
+        <div class="row-links"><button class="btn-link retry">${tr("Neu einlesen")}</button>
+        <button class="btn-link raw">${tr("Original sichern (.eml)")}</button>
+        <button class="btn-link destructive-text drop">${tr("Löschen")}</button></div></details>`).join("")}</div>
+      <div class="section-foot">${tr("Jede neue E-Mail wird einmal geprüft, egal ob gelesen oder ungelesen. „Neu einlesen“ prüft eine E-Mail nochmals, z. B. nach einem Update. „Löschen“ entfernt den Eintrag aus dieser Liste. Die E-Mail bleibt im Postfach, wird aber nicht nochmals versucht.")}</div></div>` : ""}
     ${isNew ? "" : `<div class="section-title"></div><div class="group"><button class="cell destructive" id="del">${tr("Postfach entfernen")}</button></div>
       <div class="section-foot">${tr("Bereits übernommene Dokumente bleiben erhalten.")}</div>`}</main>`);
   const body = () => ({ name: $("#nm").value.trim(), enabled: $("#en").checked, interval: Number($("#iv").value), host: $("#ho").value.trim(), security: $("#se").value,
@@ -2005,14 +2006,28 @@ async function viewMailImport(id) {
     const r = await api(`/api/mail-import/accounts/${encodeURIComponent(id)}/run`, { method: "POST" });
     toast(r.ok ? tr("{0} Dokument(e) übernommen", r.imported) : trMsg(r.error)); state.docs = null; viewMailImport(id);
   });
+  const key = (b) => b.closest("details").dataset.key;
   document.querySelectorAll("button.retry").forEach((b) => { b.onclick = (e) => busy(e.currentTarget, async () => {
-    const r = await api(`/api/mail-import/accounts/${encodeURIComponent(id)}/retry`, { method: "POST", json: { index: Number(b.dataset.i), at: b.dataset.at } });
+    const r = await api(`/api/mail-import/accounts/${encodeURIComponent(id)}/retry`, { method: "POST", json: { key: key(b) } });
     toast(!r.ok ? trMsg(r.error) : r.imported ? tr("Übernommen") : tr("Wieder nicht übernommen, Grund siehe Liste")); state.docs = null; viewMailImport(id);
   }); });
   document.querySelectorAll("button.raw").forEach((b) => { b.onclick = (e) => busy(e.currentTarget, async () => {
-    const f = await fetchFile(`/api/mail-import/accounts/${encodeURIComponent(id)}/raw?index=${Number(b.dataset.i)}&at=${encodeURIComponent(b.dataset.at)}`);
+    const f = await fetchFile(`/api/mail-import/accounts/${encodeURIComponent(id)}/raw?key=${key(b)}`);
     offerFile(new File([f], "mail.eml", { type: "message/rfc822" }), false, true);
   }); });
+  const skipped = $("#skipped");
+  document.querySelectorAll("button.drop").forEach((b) => { b.onclick = () => {
+    if (b.dataset.confirm !== "1") { b.dataset.confirm = "1"; b.textContent = tr("Wirklich?"); return; }
+    busy(b, async () => {
+      const { skipped_log: left } = await api(`/api/mail-import/accounts/${encodeURIComponent(id)}/skipped/${key(b)}`, { method: "DELETE" });
+      b.closest("details").remove(); // nur der Eintrag: Eingaben oben im Formular und die Stelle am Bildschirm bleiben
+      const shown = $$("details", skipped).map((d) => d.dataset.key);
+      if (!shown.length) skipped.remove();
+      // Hinweis auf der Startseite: rückt eine ältere E-Mail nach, die hier schon zu sehen war, gilt sie als gesehen
+      if (left.every((s) => shown.includes(s.key))) await refreshStatus().then(markNotices).catch(() => {});
+      else state.statusAt = 0;
+    });
+  }; });
   const del = $("#del");
   if (del) del.onclick = () => openSheet(`<main><p></p><div class="group"><div class="cell sub">${tr("Das Postfach wird nicht mehr abgerufen. Übernommene Dokumente bleiben.")}</div>
       <button class="cell destructive" id="go">${tr("Postfach entfernen")}</button></div><p></p><div class="group"><button class="cell action" data-close>${tr("Abbrechen")}</button></div></main>`,

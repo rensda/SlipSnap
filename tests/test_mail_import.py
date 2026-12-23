@@ -379,7 +379,7 @@ def test_oversized_message_is_skipped_with_reason(app, admin):
     assert e["reason"].startswith("Nachricht zu groß") and "höchstens 50 MB" in e["reason"]
     # auch „Original sichern (.eml)“ lädt die übergroße Nachricht nicht in den Speicher
     acc = first(admin)
-    r = admin.client.get(f"/api/mail-import/accounts/{acc['id']}/raw", params={"index": 0, "at": e["at"]})
+    r = admin.client.get(f"/api/mail-import/accounts/{acc['id']}/raw", params={"key": e["key"]})
     assert r.status_code == 404 and "zu groß" in r.json()["detail"]
     assert fetched == [b"2"]
 
@@ -766,11 +766,106 @@ def test_retry_skipped_mail_from_list(app, admin):
     assert entry["uid"] == 1 and entry["validity"] == "42"
     ctx.mail.save(body_pdf=True)
     url = f"/api/mail-import/accounts/{acc['id']}/retry"
-    assert admin.client.post(url, json={"index": 0, "at": "falsch"}).status_code == 409
-    r = admin.client.post(url, json={"index": 0, "at": entry["at"]}).json()
+    assert admin.client.post(url, json={"key": "falsch"}).status_code == 409
+    r = admin.client.post(url, json={"key": entry["key"]}).json()
     assert r["ok"] and r["imported"] == 1, r
     assert first(admin)["skipped_log"] == []
     assert len(admin.client.get("/api/docs").json()["documents"]) == 1
+
+
+def test_delete_entry_from_the_not_added_list(app, family):
+    """„Löschen“ entfernt genau diesen Eintrag samt Hinweis; die E-Mail bleibt im Postfach und kommt nicht wieder."""
+    admin, anna = family
+    fake, mail = mailbox(app, admin, {"INBOX": {b"1": message("Fwd: Rechnung A"), b"2": message("Fwd: Rechnung B")}})
+    assert mail.run()["skipped"] == 2
+    # Im selben Abruf abgelehnt: der Zeitpunkt unterscheidet die Einträge nicht
+    mail.update_account("1", skipped_log=[{**e, "at": "2099-01-01T10:00:00"} for e in mail.config()["skipped_log"]])
+    url = {e["subject"][-1]: f"/api/mail-import/accounts/1/skipped/{e['key']}" for e in first(admin)["skipped_log"]}
+    assert anna.client.delete(url["B"]).status_code == 403
+    assert [e["subject"] for e in admin.client.delete(url["B"]).json()["skipped_log"]] == ["Fwd: Rechnung A"]
+    assert [e["subject"] for e in first(admin)["skipped_log"]] == ["Fwd: Rechnung A"]
+    # Nochmals (Doppeltipp, zweites Gerät): trifft keinen anderen Eintrag, „Original sichern“ auch nicht
+    raw = [admin.client.get("/api/mail-import/accounts/1/raw", params={"key": k.rsplit("/", 1)[1]}) for k in url.values()]
+    assert {r.status_code: r.content for r in raw}[200] == fake.folders["INBOX"][b"1"] and {r.status_code for r in raw} == {200, 409}
+    r = admin.client.delete(url["B"])
+    assert r.status_code == 409 and r.json()["detail"] == "Liste hat sich geändert, bitte neu laden"
+    assert [e["subject"] for e in first(admin)["skipped_log"]] == ["Fwd: Rechnung A"]
+    assert admin.client.delete(url["A"]).status_code == 200
+    assert first(admin)["skipped_log"] == [] and mail.warnings() == []
+    assert mail.run()["skipped"] == 0 and first(admin)["skipped_log"] == []
+    assert set(fake.folders["INBOX"]) == {b"1", b"2"}
+    assert admin.client.delete("/api/mail-import/accounts/9/skipped/x").status_code == 404
+
+
+def test_deleted_entry_is_not_retried(app, admin):
+    """Wartet eine E-Mail auf den nächsten Versuch, stünde sie sonst nach jedem Abruf wieder in der Liste."""
+    from app import virusscan
+    pdf = lambda color: (pdf_bytes(color), "application", "pdf", "r.pdf", False)
+    fake, mail = mailbox(app, admin, {"INBOX": {b"1": message("A", parts=[pdf("red")]), b"2": message("B", parts=[pdf("blue")])}})
+
+    class Scanner:
+        down = True
+        def on(self, source):
+            return True
+        def blocker(self):
+            return None
+        def check(self, files, source="app"):
+            if self.down:
+                raise virusscan.Unavailable("Virenscan nicht erreichbar (clamav:3310)")
+    app.state.ctx.virus = Scanner()
+    assert mail.run()["skipped"] == 2 and uid_state(app)["retry"] == [1, 2]
+    entry = next(e for e in first(admin)["skipped_log"] if e["subject"] == "A")
+    assert admin.client.delete(f"/api/mail-import/accounts/1/skipped/{entry['key']}").status_code == 200
+    assert uid_state(app)["retry"] == [2]
+    assert mail.run()["skipped"] == 1
+    assert [e["subject"] for e in first(admin)["skipped_log"]] == ["B"]
+    Scanner.down = False
+    assert mail.run()["imported"] == 1 and first(admin)["skipped_log"] == []
+
+
+def test_deleted_entry_stays_away_after_an_aborted_fetch(app, admin):
+    """Bricht die Verbindung bei einer späteren Nachricht ab, sind die davor trotzdem erledigt."""
+    class Aborting(SocketLikeImap):
+        broken = True
+
+        def uid(self, cmd, *args):
+            if cmd == "FETCH" and args[0] == b"3" and self.broken:
+                raise imaplib.IMAP4.abort("socket error: EOF")
+            return super().uid(cmd, *args)
+
+    fake, mail = mailbox(app, admin, {"INBOX": {b"1": message("Newsletter 1")}})
+    mail.run()
+    fake = Aborting({"INBOX": {**fake.folders["INBOX"], b"2": message("Newsletter 2"), b"3": message("Newsletter 3"),
+                               b"4": message("Newsletter 4")}})
+    mail._connect = lambda _: fake
+    assert mail.run()["ok"] is False
+    entry = first(admin)["skipped_log"][0]
+    assert entry["subject"] == "Newsletter 2"
+    assert admin.client.delete(f"/api/mail-import/accounts/1/skipped/{entry['key']}").status_code == 200
+    mail.run()
+    assert [e["subject"] for e in first(admin)["skipped_log"]] == ["Newsletter 1"]
+    Aborting.broken = False  # die unterbrochene und die folgende gehen nicht verloren
+    assert mail.run()["ok"] is True
+    assert [e["subject"] for e in first(admin)["skipped_log"]] == ["Newsletter 4", "Newsletter 3", "Newsletter 1"]
+    assert uid_state(app) == {"validity": "42", "last": 4, "retry": []}
+
+
+def test_entry_cannot_be_deleted_while_mail_is_fetched(app, admin):
+    """Der laufende Abruf schreibt die Liste am Ende neu: der Eintrag käme zurück."""
+    fake, mail = mailbox(app, admin, {"INBOX": {b"1": message("Newsletter")}})
+    mail.run()
+    (entry,) = first(admin)["skipped_log"]
+    fake.folders["INBOX"][b"2"] = message("Newsletter 2")
+    answers = []
+
+    def during(cfg):
+        answers.append(admin.client.delete(f"/api/mail-import/accounts/1/skipped/{entry['key']}"))
+        return fake
+    mail._connect = during
+    mail.run()
+    (r,) = answers
+    assert r.status_code == 409 and r.json()["detail"] == "Abruf läuft gerade, bitte gleich nochmals versuchen"
+    assert [e["subject"] for e in first(admin)["skipped_log"]] == ["Newsletter 2", "Newsletter"]
 
 
 def test_retry_old_entry_without_uid_finds_mail_by_subject(app, admin):
@@ -785,7 +880,7 @@ def test_retry_old_entry_without_uid_finds_mail_by_subject(app, admin):
         "subject": "Fwd: Ihre Rechnung 100200 von Werksräder24 GmbH",
         "reason": "Kein PDF- oder Bild-Anhang, Mailtext sieht nicht nach Rechnung aus", "parts": []}])
     r = admin.client.post(f"/api/mail-import/accounts/{first(admin)['id']}/retry",
-                          json={"index": 0, "at": "2026-12-20T15:35:00"}).json()
+                          json={"key": first(admin)["skipped_log"][0]["key"]}).json()
     assert r["ok"] and r["imported"] == 1, r
     assert first(admin)["skipped_log"] == []
 
@@ -814,9 +909,9 @@ def test_raw_mail_download_and_html_attachment_counts(app, admin):
     ctx.mail.save(owner_id=me, host="imap.example.com", username="x", password="y")
     ctx.mail.run()
     acc = first(admin)
-    r = admin.client.get(f"/api/mail-import/accounts/{acc['id']}/raw", params={"index": 0, "at": acc["skipped_log"][0]["at"]})
+    r = admin.client.get(f"/api/mail-import/accounts/{acc['id']}/raw", params={"key": acc["skipped_log"][0]["key"]})
     assert r.status_code == 200 and r.content == fake.msgs[b"3"] and r.headers["content-type"].startswith("message/rfc822")
-    assert admin.client.get(f"/api/mail-import/accounts/{acc['id']}/raw", params={"index": 5}).status_code == 409
+    assert admin.client.get(f"/api/mail-import/accounts/{acc['id']}/raw", params={"key": "x"}).status_code == 409
 
 
 def test_iphone_forward_single_html_and_wide_table():
