@@ -258,7 +258,7 @@ function prfFirst(cred) {
 function deviceName() {
   const ua = navigator.userAgent;
   if (/iPhone/.test(ua)) return "iPhone";
-  if (/iPad|Macintosh.*Mobile/.test(ua)) return "iPad";
+  if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return "iPad"; // Safari am iPad gibt sich als Mac aus
   if (/Android/.test(ua)) return "Android";
   if (/Mac/.test(ua)) return "Mac";
   if (/Windows/.test(ua)) return "Windows";
@@ -430,15 +430,13 @@ function showRecoveryCode(code) {
       <p class="section-foot">${tr("Bewahre diesen Schlüssel sicher auf, z.&nbsp;B. ausgedruckt oder im Passwort-Manager. Ohne ihn sind deine privaten Dokumente verloren, wenn du alle Passkeys verlierst. Niemand – auch kein Admin – kann sie sonst wiederherstellen.")}</p>
       <div class="section-title">${tr("Dein Schlüssel")}</div>
       <div class="group"><div class="code">${esc(code)}</div></div>
-      <div class="stack-gap"><p></p><button class="btn secondary" id="rccopy">${icon("share")} ${tr("Kopieren / Teilen")}</button>
+      <div class="stack-gap"><p></p><button class="btn secondary" id="rccopy">${tr("Kopieren")}</button>
+      ${navigator.share ? `<button class="btn secondary" id="rcshare">${icon("share")} ${tr("Teilen")}</button>` : ""}
       <button class="btn" id="rcok" disabled>${tr("Ich habe ihn gesichert")}</button></div></main>`, (el, close) => {
-      $("#rccopy", el).onclick = async () => {
-        try {
-          if (navigator.share) await navigator.share({ title: tr("SlipSnap Wiederherstellungsschlüssel"), text: code });
-          else { await navigator.clipboard.writeText(code); toast(tr("Kopiert")); }
-        } catch (e) { /* abgebrochen */ }
-        $("#rcok", el).disabled = false;
-      };
+      const saved = () => { $("#rcok", el).disabled = false; };
+      $("#rccopy", el).onclick = () => navigator.clipboard.writeText(code).then(() => { toast(tr("Kopiert")); saved(); }, () => toast(tr("Kopieren nicht möglich")));
+      const sh = $("#rcshare", el);
+      if (sh) sh.onclick = () => navigator.share({ title: tr("SlipSnap Wiederherstellungsschlüssel"), text: code }).then(saved, () => { /* abgebrochen */ });
       setTimeout(() => { const b = $("#rcok", el); if (b) b.disabled = false; }, 4000);
       $("#rcok", el).onclick = () => { close(); resolve(); };
       el.dataset.keep = "1"; // wird nur einmal angezeigt: bleibt auch bei „Zurück“ oder einem Klick daneben offen
@@ -2431,10 +2429,12 @@ async function fetchFile(url) {
   return new File([blob], fileNameFrom(res, url.split("/").pop().split("?")[0]), { type: blob.type || "application/octet-stream" });
 }
 
+const touch = () => matchMedia("(pointer: coarse)").matches;
+
 function saveFile(file) {
   // Desktop: direkt herunterladen. Handy/Tablet: Blatt mit „In Dateien sichern“ und „Herunterladen“,
   // weil iOS/Android einen Download nur nach einem eigenen Tippen zuverlässig erlauben.
-  if (matchMedia("(pointer: coarse)").matches) return offerFile(file, false, true);
+  if (touch()) return offerFile(file, false, true);
   const url = URL.createObjectURL(file);
   const a = document.createElement("a");
   a.href = url; a.download = file.name; a.classList.add("hidden");
@@ -2443,25 +2443,29 @@ function saveFile(file) {
   toast(tr("{0} gespeichert", file.name));
 }
 
+/** Fertige Datei anbieten. „Herunterladen“ steht immer da: canShare sagt in Chrome und Edge auch bei ZIP und Backup ja,
+ *  das Teilen selbst lehnen sie dann ab. Am Mac und unter Windows ist es dort deshalb der Hauptknopf. */
 function offerFile(file, print, save = false) {
   const canShare = !!(navigator.canShare && navigator.canShare({ files: [file] }));
-  const url = URL.createObjectURL(file);
+  const url = URL.createObjectURL(file), pdf = file.type === "application/pdf";
   const size = file.size > 1048576 ? `${fmtNum(file.size / 1048576, 1)} MB` : `${Math.max(1, Math.round(file.size / 1024))} KB`;
+  const share = canShare ? `<button class="btn" id="fshare">${icon(save ? "download" : "share")} ${save ? tr("In Dateien sichern") : print ? tr("Teilen / Sichern / Drucken") : tr("Teilen / Sichern")}</button>` : "";
+  const open = print && !canShare ? `<button class="btn" id="fopen">${icon("printer")} ${tr("Öffnen und drucken")}</button>` : "";
+  const load = `<a class="btn" id="fdl" href="${url}" download="${esc(file.name)}">${icon("download")} ${tr("Herunterladen")}</a>`;
+  const buttons = (touch() || pdf ? [share, open, load] : [load, share]).filter(Boolean);
   const close = openSheet(`${sheetNav(tr("Datei bereit"), tr("Fertig"))}<main>
-    <div class="section-title"></div><div class="group"><div class="cell"><span class="badge-ico bg-gray">${icon(file.type === "application/pdf" ? "pdf" : "archive")}</span>
+    <div class="section-title"></div><div class="group"><div class="cell"><span class="badge-ico bg-gray">${icon(pdf ? "pdf" : "archive")}</span>
       <div class="grow"><div class="ellipsis">${esc(file.name)}</div><div class="sub">${esc(size)}</div></div></div></div>
-    <div class="section-foot">${canShare ? (save ? tr("„In Dateien sichern“ öffnet das Teilen-Menü – dort „In Dateien sichern“ wählen.") : print ? tr("Im Teilen-Menü: „In Dateien sichern“, „Drucken“ oder an eine App senden.") : tr("Im Teilen-Menü: „In Dateien sichern“ oder an eine App senden.")) : ""}</div>
-    <div class="stack-gap"><p></p>
-      ${canShare ? `<button class="btn" id="fshare">${icon(save ? "download" : "share")} ${save ? tr("In Dateien sichern") : print ? tr("Teilen / Sichern / Drucken") : tr("Teilen / Sichern")}</button>` : ""}
-      ${!canShare && print ? `<button class="btn" id="fopen">${icon("printer")} ${tr("Öffnen und drucken")}</button>` : ""}
-      ${!canShare || save ? `<a class="btn ${print || (save && canShare) ? "secondary" : ""}" id="fdl" href="${url}" download="${esc(file.name)}">${icon("download")} ${tr("Herunterladen")}</a>` : ""}
-    </div></main>`, (el) => {
+    <div class="section-foot">${canShare && touch() ? (save ? tr("„In Dateien sichern“ öffnet das Teilen-Menü – dort „In Dateien sichern“ wählen.") : print ? tr("Im Teilen-Menü: „In Dateien sichern“, „Drucken“ oder an eine App senden.") : tr("Im Teilen-Menü: „In Dateien sichern“ oder an eine App senden.")) : ""}</div>
+    <div class="stack-gap"><p></p>${buttons.map((b, i) => (i ? b.replace('class="btn"', 'class="btn secondary"') : b)).join("")}</div></main>`, (el) => {
     const sh = $("#fshare", el);
-    if (sh) sh.onclick = async () => { try { await navigator.share({ files: [file], title: file.name }); } catch (e) { if (e.name !== "AbortError") toast(e.message); } };
+    if (sh) sh.onclick = async () => {
+      try { await navigator.share({ files: [file], title: file.name }); }
+      catch (e) { if (e.name !== "AbortError") toast(tr("Teilen ist mit dieser Datei hier nicht möglich. Bitte „Herunterladen“ verwenden.")); }
+    };
     const op = $("#fopen", el);
     if (op) op.onclick = () => window.open(url, "_blank", "noopener");
-    new MutationObserver((_, obs) => { if (!el.isConnected) { obs.disconnect(); setTimeout(() => URL.revokeObjectURL(url), 60000); } })
-      .observe($("#sheet-root"), { childList: true });
+    onSheetGone(el, () => setTimeout(() => URL.revokeObjectURL(url), 60000));
   });
   return close;
 }
@@ -2470,6 +2474,8 @@ document.addEventListener("click", (e) => {
   const a = e.target.closest("a[data-file]");
   if (!a) return;
   e.preventDefault();
+  // Mit der Maus: gleich in einem neuen Tab, dort druckt der Browser. Das Teilen-Menü am Mac und unter Windows kann das nicht
+  if (a.dataset.file === "print" && !touch()) return window.open(a.href, "_blank", "noopener");
   if (a.dataset.busy) return;
   a.dataset.busy = "1";
   a.classList.add("loading");

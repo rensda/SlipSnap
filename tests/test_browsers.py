@@ -1,10 +1,12 @@
-"""Die Oberfläche in echten Browsern: WebKit (Engine von Safari), Firefox, Edge und Chrome.
+"""Die Oberfläche in echten Browsern: Safari am Mac und am iPhone (Simulator), Firefox, Edge und Chrome.
 
-Läuft nur, wenn SLIPSNAP_BROWSERS gesetzt ist (z. B. „webkit,firefox“), siehe .github/workflows/browser.yml.
+Läuft nur, wenn SLIPSNAP_BROWSERS gesetzt ist (z. B. „firefox,edge“), siehe .github/workflows/browser.yml. Ohne Mac
+kommt „webkit“ Safari am nächsten: dieselbe Engine unter Linux (Pakete webkit2gtk-driver und xvfb, mit xvfb-run starten).
 Passkeys kann kein Browser ohne Gerät: navigator.credentials wird durch einen Schlüssel im Browser ersetzt, dessen
 Antworten der echte Server prüft. So lässt sich auch nachstellen, was Safari macht: gar nicht antworten."""
 from __future__ import annotations
 
+import json
 import os
 import socket
 import subprocess
@@ -79,6 +81,14 @@ def start(name: str):
         o.set_capability("browserName", "MiniBrowser")
         o.set_capability("acceptInsecureCerts", True)
         return webdriver.WebKitGTK(options=o, service=Service(os.environ.get("WEBKIT_DRIVER", "/usr/bin/WebKitWebDriver")))
+    if name in ("safari", "iphone"):
+        o = webdriver.SafariOptions()
+        o.set_capability("acceptInsecureCerts", True)
+        if name == "iphone":
+            o.set_capability("platformName", "iOS")
+            o.set_capability("safari:useSimulator", True)
+            o.set_capability("safari:deviceType", "iPhone")
+        return webdriver.Safari(options=o)
     kind = {"firefox": "Firefox", "edge": "Edge", "chrome": "Chrome"}[name]
     module = getattr(webdriver, name)
     o = getattr(webdriver, f"{kind}Options")()
@@ -91,10 +101,17 @@ def start(name: str):
     return getattr(webdriver, kind)(options=o, service=module.service.Service(path) if path else None)
 
 
+def resize(d, width):
+    if not d.phone:
+        d.set_window_size(width, 800)
+
+
 @pytest.fixture(scope="module", params=BROWSERS)
 def driver(request):
     d = start(request.param)
-    d.set_window_size(1100, 800)
+    d.phone = request.param == "iphone"  # Fenstergröße steht fest, bedient wird mit dem Finger
+    resize(d, 1100)
+    print(request.param, d.capabilities.get("browserVersion"), d.execute_script("return navigator.userAgent"))
     yield d
     d.quit()
 
@@ -110,19 +127,25 @@ def tls(tmp_path_factory):
 class Page:
     """Die App in einem Browser, angemeldet als erster Benutzer (Admin) mit zwei Passkeys."""
 
-    def __init__(self, driver, origin):
-        self.d, self.origin = driver, origin
+    def __init__(self, driver, origin, ocr):
+        self.d, self.origin, self.ocr = driver, origin, ocr
         self.api = httpx.Client(base_url=origin, headers={"Origin": origin}, verify=False, trust_env=False, timeout=30)
         self.auth = SoftAuthenticator("localhost", origin)
         self.code = self.register("/api/setup/begin", username="anna", display_name="Anna")["recovery_code"]
         self.register("/api/passkeys/begin")
 
-    def register(self, path, **json):
-        r = self.api.post(path, json=json or None).json()
+    def register(self, path, **body):
+        r = self.api.post(path, json=body or None).json()
         cred, cid = self.auth.create(r["options"])
         r = self.api.post("/api/register/finish", json={"credential": cred, "prf_output": self.auth.prf_output(cid, r["prf_salt"])})
         assert r.status_code == 200, r.text
         return r.json()
+
+    def add_doc(self) -> str:
+        r = self.api.post("/api/docs", files={"files": ("bon.jpg", jpeg_bytes(unique=True), "image/jpeg")}, data={"visibility": "shared"})
+        assert r.status_code == 200, r.text
+        self.ocr.wait(60)  # sonst bremst die Texterkennung den Browser
+        return r.json()["id"]
 
     def passkeys(self):
         return len(self.api.get("/api/passkeys").json()["passkeys"])
@@ -147,12 +170,12 @@ class Page:
         return WebDriverWait(self.d, seconds, 0.05).until(lambda d: d.execute_script(code), code)
 
     def click(self, css):
-        self.wait(f"const b = document.querySelector('{css}'); return b && !b.disabled")
+        self.wait(f"const b = document.querySelector({json.dumps(css)}); return b && !b.disabled")
         self.d.find_element(By.CSS_SELECTOR, css).click()
 
     def free(self, css):
         """Der Knopf dreht sich nicht mehr"""
-        return self.wait(f"const b = document.querySelector('{css}'); return b && !b.disabled && !b.querySelector('.spinner')")
+        return self.wait(f"const b = document.querySelector({json.dumps(css)}); return b && !b.disabled && !b.querySelector('.spinner')")
 
     def title(self, text):
         return self.wait(f"const t = document.querySelector('#app .title-inline, #app h1'); return t && t.textContent.includes('{text}')")
@@ -173,7 +196,7 @@ def page(driver, tls, tmp_path):
     while not server.started:
         assert thread.is_alive()
         time.sleep(0.02)
-    yield Page(driver, origin)
+    yield Page(driver, origin, app.state.ctx.ocr)
     driver.get("about:blank")
     server.should_exit = True
     thread.join(20)
@@ -281,3 +304,75 @@ def test_sign_in_and_cancelled_unlock(page):
     page.mode("ok")
     page.click("#login")
     page.title("Passkeys")  # dort, wo man abgemeldet wurde
+
+
+# ---------------------------------------------------------------- Dateien
+# Chrome und Edge am Mac und unter Windows: canShare sagt immer ja, bei ZIP und Backup lehnt share() dann ab
+SHARE = """
+Object.defineProperty(navigator, "canShare", { configurable: true, value: () => true });
+Object.defineProperty(navigator, "share", { configurable: true, value: async ({ files }) => {
+  if (files && !files[0].name.endsWith(".pdf")) throw new DOMException("Permission denied", "NotAllowedError"); window.shared = files ? files[0].name : "text"; } });
+window.open = (url) => { window.opened = url; return null; };
+"""
+
+
+def test_zip_can_be_downloaded_where_sharing_is_refused(page):
+    page.add_doc()
+    page.open("#/", login=True)
+    page.js(SHARE)
+    page.click("a[href*='export.zip']")
+    page.wait("return !!document.querySelector('#fdl')")
+    assert page.js("return document.querySelector('.sheet .btn').id") == ("fshare" if page.d.phone else "fdl")
+    assert page.js("return document.querySelector('#fdl').download").endswith(".zip")
+    page.click("#fshare")
+    page.wait("return document.querySelector('#toast').textContent.includes('Herunterladen')")
+
+
+def test_print_opens_the_pdf(page):
+    page.open(f"#/dokument/{page.add_doc()}", login=True)
+    page.js(SHARE)
+    if not page.d.phone:  # am Handy druckt das Teilen-Menü
+        page.click("a[data-file=print]")
+        path = page.wait("return window.opened").removeprefix(page.origin)
+        r = page.api.get(path)
+        assert r.headers["content-type"] == "application/pdf" and r.headers["content-disposition"].startswith("inline")
+    page.click("a[data-file='']")  # Teilen
+    page.click("#fshare")
+    page.wait("return (window.shared || '').endsWith('.pdf')")
+
+
+def test_recovery_key_is_shown_until_confirmed(page):
+    page.open("#/", login=True)
+    page.js(SHARE)
+    page.js("Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t) => { window.copied = t; } } });"
+            "showRecoveryCode('ABCD-EFGH').then(() => { window.confirmed = true; })")
+    page.js("document.querySelector('.backdrop').click()")  # Klick neben das Blatt
+    page.click("#rccopy")
+    page.wait("return window.copied === 'ABCD-EFGH'")
+    page.click("#rcok")
+    page.wait("return window.confirmed && !document.querySelector('.sheet')")
+
+
+# ---------------------------------------------------------------- Alle Ansichten
+VIEWS = ["", "erfassen", "uebersicht", "trends", "kategorien", "arten", "papierkorb", "protokoll", "einstellungen", "benutzer",
+         "passkeys", "teilen", "email-import", "ki-erkennung", "virenscan", "backup"]
+
+
+@pytest.mark.parametrize("width", [390, 1100])
+def test_every_view_works(page, width):
+    """Jede Ansicht erscheint ohne Skriptfehler, und nichts ragt seitlich hinaus"""
+    page.add_doc()
+    doc = page.add_doc()
+    resize(page.d, width)
+    try:
+        page.open("#/", login=True)
+        page.js("window.errors = []")
+        for view in [*VIEWS, f"dokument/{doc}"]:
+            page.js("document.querySelector('#app').innerHTML = ''; location.hash = arguments[0]", f"#/{view}")
+            if view == "":
+                page.js("route()")
+            page.wait("const a = document.querySelector('#app'); return a.innerHTML && !a.querySelector('#retry') && !a.querySelector('.spinner')")
+            assert not page.js("return window.errors"), view
+            assert page.js("return document.documentElement.scrollWidth - window.innerWidth") <= 0, view
+    finally:
+        resize(page.d, 1100)
