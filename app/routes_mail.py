@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from . import textsafe
 from .context import AppContext
 from .deps import CurrentUser, admin_user, ctx
-from .mail_import import INTERVALS
+from .mail_import import INTERVALS, entry_key
 
 router = APIRouter(prefix="/api/mail-import")
 
@@ -25,7 +25,8 @@ def _public(acc: dict) -> dict:
         "body_pdf": bool(acc.get("body_pdf", True)),
         "owner_id": acc.get("owner_id"), "interval": acc.get("interval", 15),
         "last_run": acc.get("last_run"), "last_result": acc.get("last_result"),
-        "skipped_log": textsafe.clean_all(acc.get("skipped_log") or []),  # Betreff und Dateinamen fremder Absender
+        # Betreff und Dateinamen fremder Absender
+        "skipped_log": textsafe.clean_all([{**e, "key": entry_key(e)} for e in acc.get("skipped_log") or []]),
     }
 
 
@@ -98,28 +99,40 @@ def run_account(account_id: str, c: AppContext = Depends(ctx), _: CurrentUser = 
     return c.mail.run(account_id)
 
 
+def _index(c: AppContext, account_id: str, key: str) -> int:
+    """Stelle eines Eintrags in „Nicht übernommen“."""
+    for i, entry in enumerate(_get(c, account_id).get("skipped_log") or []):
+        if entry_key(entry) == key:
+            return i
+    raise HTTPException(409, "Liste hat sich geändert, bitte neu laden")
+
+
 class RetryBody(BaseModel):
-    index: int = Field(ge=0, lt=1000)
-    at: str = Field(default="", max_length=40)  # Zeitpunkt des Eintrags: schützt vor Verwechslung
+    key: str = Field(max_length=40)
 
 
 @router.post("/accounts/{account_id}/retry")
 def retry_message(account_id: str, body: RetryBody, c: AppContext = Depends(ctx),
                   _: CurrentUser = Depends(admin_user)):
     """Eine nicht übernommene E-Mail neu einlesen, egal ob sie im Postfach gelesen oder ungelesen ist."""
-    entries = _get(c, account_id).get("skipped_log") or []
-    if body.index >= len(entries) or (body.at and entries[body.index].get("at") != body.at):
-        raise HTTPException(409, "Liste hat sich geändert, bitte neu laden")
-    return c.mail.retry(account_id, body.index)
+    return c.mail.retry(account_id, _index(c, account_id, body.key))
+
+
+@router.delete("/accounts/{account_id}/skipped/{key}")
+def delete_skipped(account_id: str, key: str, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+    """Eintrag aus „Nicht übernommen“ löschen; die E-Mail selbst bleibt im Postfach."""
+    _get(c, account_id)
+    try:
+        return _public(c.mail.dismiss(account_id, key))
+    except (LookupError, RuntimeError) as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.get("/accounts/{account_id}/raw")
-def raw_message(account_id: str, index: int = Query(ge=0, lt=1000), at: str = Query(default="", max_length=40),
-                c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+def raw_message(account_id: str, key: str = Query(max_length=40), c: AppContext = Depends(ctx),
+                _: CurrentUser = Depends(admin_user)):
     """Original einer nicht übernommenen E-Mail als .eml (zur Fehlersuche)."""
-    entries = _get(c, account_id).get("skipped_log") or []
-    if index >= len(entries) or (at and entries[index].get("at") != at):
-        raise HTTPException(409, "Liste hat sich geändert, bitte neu laden")
+    index = _index(c, account_id, key)
     try:
         data = c.mail.raw(account_id, index)
     except LookupError as exc:

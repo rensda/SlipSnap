@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import base64
 import email
+import hashlib
 import imaplib
 import io
 import itertools
+import json
 import logging
 import re
 import ssl
@@ -592,17 +594,23 @@ class MailImporter:
             run_now = todo[:budget]
             budget -= min(budget, len(todo) - len(again))
             retry = []
-            for uid in run_now:
+
+            def save(done):
+                """Nach jeder Nachricht, damit sie auch erledigt ist, wenn die Verbindung bei einer späteren abbricht.
+                Was noch nicht dran kam: neuere über „last“, ältere über die Wiederholliste."""
+                last = max([start_last] + run_now[:done])
+                state[folder] = {"validity": validity, "last": last,
+                                 "retry": [u for u in todo[done:] if u <= last] + retry}
+
+            save(0)
+            for done, uid in enumerate(run_now, 1):
                 begin(uid, validity, folder)
                 outcome = self._one(conn, str(uid).encode(), folder, owner, result, note_skip,
                                     junk=folder in self._junk, skip_extras=cfg.get("skip_extras", True),
                                     body_pdf=cfg.get("body_pdf", True))
                 if outcome == "retry":
                     retry.append(uid)
-            # Was wegen der Höchstzahl je Abruf nicht dran kam: neuere über „last“, ältere über die Wiederholliste
-            left = [u for u in todo[len(run_now):] if u <= start_last]
-            state[folder] = {"validity": validity, "last": max([start_last] + run_now),
-                             "retry": left + retry}
+                save(done)
             if budget <= 0:
                 break
         if missing:
@@ -658,6 +666,25 @@ class MailImporter:
                     conn.logout()
                 except Exception:  # noqa: BLE001
                     pass
+        finally:
+            self._lock.release()
+
+    def dismiss(self, account_id: str, key: str) -> dict:
+        """Einen Eintrag aus „Nicht übernommen“ löschen. Die E-Mail bleibt im Postfach, wird aber nicht nochmals
+        versucht: sonst stünde sie nach dem nächsten Abruf wieder da."""
+        if not self._lock.acquire(blocking=False):  # ein laufender Abruf schreibt die Liste am Ende neu
+            raise RuntimeError("Abruf läuft gerade, bitte gleich nochmals versuchen")
+        try:
+            acc = self.account(account_id) or {}
+            entries = acc.get("skipped_log") or []
+            entry = next((e for e in entries if entry_key(e) == key), None)
+            if entry is None:
+                raise LookupError("Liste hat sich geändert, bitte neu laden")
+            state = dict(acc.get("uid_state") or {})
+            st = state.get(entry.get("folder"))
+            if st and st.get("validity") == entry.get("validity"):
+                state[entry["folder"]] = {**st, "retry": [u for u in st.get("retry") or [] if u != entry.get("uid")]}
+            return self.update_account(account_id, skipped_log=[e for e in entries if e is not entry], uid_state=state)
         finally:
             self._lock.release()
 
@@ -950,6 +977,12 @@ def _find(conn, entry: dict) -> int | None:
                 and _sender(head)[:200] == entry.get("from", "")):
             return uid
     return None
+
+
+def entry_key(entry: dict) -> str:
+    """Kennung eines Eintrags in „Nicht übernommen“. Stelle und Zeitpunkt reichen nicht: nach dem Löschen rücken die
+    übrigen nach, und Einträge aus demselben Abruf haben oft denselben Zeitpunkt."""
+    return hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def _worth_a_hint(entry: dict) -> bool:
