@@ -592,6 +592,8 @@ const EN = {
   "Die Datei ist byte-gleich zweimal gespeichert (gleicher Hash). Lösche eines der beiden. Neue Kopien legt SlipSnap nicht mehr an.": "The same file is stored twice, identical down to the last byte (same hash). Delete one of the two. SlipSnap no longer creates new copies.",
   "Als PDF": "PDF",
   "Text neu": "Re-read",
+  "Läuft…": "Running…",
+  "Text erkannt": "Text read",
   "Zuschneiden": "Crop",
   "Zugeschnitten": "Cropped",
   "Rückgängig": "Undo",
