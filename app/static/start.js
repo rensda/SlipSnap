@@ -131,7 +131,8 @@ function drawHome() {
   if (more) more.onclick = () => { editHome(true); if (!board.list.length) widgetGallery(); };
   $$(".w-cell", main).forEach(readyCell);
   fitGrid();
-  drawHome.watch = drawHome.watch || (window.ResizeObserver ? new ResizeObserver(() => { if (!$(".w-cell.dragging")) fitGrid(); }) : null);
+  // erst im nächsten Bild anordnen, sonst meldet der Browser eine Schleife im ResizeObserver
+  drawHome.watch = drawHome.watch || (window.ResizeObserver ? new ResizeObserver(() => requestAnimationFrame(() => { if (!$(".w-cell.dragging")) fitGrid(); })) : null);
   if (drawHome.watch) { drawHome.watch.disconnect(); $$(".w-in", main).forEach((x) => drawHome.watch.observe(x)); }
   if (board.y != null) { scrollTo(0, board.y); board.y = null; }
 }

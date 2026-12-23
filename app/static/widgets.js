@@ -147,7 +147,7 @@ const WIDGETS = (() => {
     if (typeof ResizeObserver === "undefined") return;
     let last = el.clientWidth;
     if (watching.has(el)) watching.get(el).disconnect();
-    const watch = new ResizeObserver(() => { if (el.clientWidth !== last) { last = el.clientWidth; fitCurve(el, h); } });
+    const watch = new ResizeObserver(() => { if (el.clientWidth !== last) { last = el.clientWidth; requestAnimationFrame(() => fitCurve(el, h)); } });
     watch.observe(el);
     watching.set(el, watch);
   }
