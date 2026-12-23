@@ -31,8 +31,9 @@
 <rect x="320" y="105" width="700" height="575" rx="6" fill="#d5e8d4" stroke="#82b366"/>
 <text x="332" y="127" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="bold" fill="#1a1a1a">SlipSnap container · ghcr.io/rensda/slipsnap · Python 3.14 · runs as 99:100 · read-only</text>
 <rect x="340" y="145" width="660" height="50" rx="8" fill="#d5e8d4" stroke="#82b366"/>
-<text x="670.0" y="166.6" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Uvicorn + FastAPI · HTTPS :8443</text>
-<text x="670.0" y="180.7" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">CSP · origin check on write requests · sessions in memory only · notices for admins (certificate, backup, disk)</text>
+<text x="670.0" y="159.7" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Uvicorn + FastAPI · HTTPS :8443</text>
+<text x="670.0" y="173.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">CSP · origin check on write requests · sessions in memory only · notices for admins (certificate, backup,</text>
+<text x="670.0" y="187.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">malware, disk)</text>
 <rect x="340" y="215" width="206" height="115" rx="8" fill="#d5e8d4" stroke="#82b366"/>
 <text x="443.0" y="262.2" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Sign-in</text>
 <text x="443.0" y="276.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Passkeys, users and admin,</text>
@@ -62,13 +63,14 @@
 <text x="670.0" y="453.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">category · RKSV code (zxing-cpp)</text>
 <text x="670.0" y="466.9" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">· optional AI</text>
 <rect x="794" y="350" width="206" height="130" rx="8" fill="#d5e8d4" stroke="#82b366"/>
-<text x="897.0" y="377.2" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Background services</text>
-<text x="897.0" y="391.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Email import (IMAP): skip T&amp;Cs</text>
-<text x="897.0" y="405.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">etc., invoice in mail body → PDF</text>
-<text x="897.0" y="418.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">(WeasyPrint, loads nothing</text>
-<text x="897.0" y="432.5" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">remote) · scheduled backups with</text>
-<text x="897.0" y="446.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">catch-up and receipt check ·</text>
-<text x="897.0" y="460.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">trash (30 days)</text>
+<text x="897.0" y="370.3" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Background services</text>
+<text x="897.0" y="384.4" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Email import (IMAP): skip T&amp;Cs</text>
+<text x="897.0" y="398.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">etc., invoice in mail body → PDF</text>
+<text x="897.0" y="411.9" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">(WeasyPrint, loads nothing</text>
+<text x="897.0" y="425.7" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">remote) · scheduled backups with</text>
+<text x="897.0" y="439.4" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">catch-up and receipt check ·</text>
+<text x="897.0" y="453.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">scheduled virus scan · trash (30</text>
+<text x="897.0" y="466.9" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">days)</text>
 <rect x="340" y="500" width="660" height="136" rx="8" fill="#ffe6cc" stroke="#d79b00"/>
 <text x="670.0" y="519.0" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Encryption (AES-256-GCM · HKDF · Argon2id)</text>
 <text x="354.0" y="541.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="start" fill="#1a1a1a">• Master key (/keys) → database key (SQLCipher) and family key</text>

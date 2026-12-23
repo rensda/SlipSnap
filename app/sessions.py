@@ -81,6 +81,11 @@ class SessionStore:
         self.delete(old.sid)
         return new
 
+    def keys(self) -> dict[int, bytes]:
+        """Schlüssel der Benutzer, die gerade angemeldet sind."""
+        with self._lock:
+            return {s.user_id: s.user_key for s in self._items.values() if s.authenticated and s.expires_at >= time.time()}
+
     def delete(self, sid: str) -> None:
         with self._lock:
             self._items.pop(sid, None)

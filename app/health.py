@@ -10,7 +10,7 @@ import os
 import shutil
 from datetime import date, datetime
 
-from . import backup
+from . import backup, virusscan
 from .backup_service import SERVER, all_ids, last_ok
 from .server import CERT_DAYS, EXPIRES
 
@@ -21,7 +21,7 @@ MIN_FREE = 2 * backup.GIB
 
 def warnings(c) -> list[dict]:
     out: list[dict] = []
-    for part in (_certificate, _damaged, _backups, _disk, _mail):
+    for part in (_certificate, _damaged, _backups, _virus, _disk, _mail):
         try:
             out += part(c)
         except Exception:  # noqa: BLE001 – ein Hinweis darf nie die Anmeldung verhindern
@@ -80,6 +80,28 @@ def _backups(c) -> list[dict]:
     if not scheduled and (cfg.get("key") or target):
         out.append({"id": "backup-unscheduled", "title": "Backups laufen nicht automatisch", "href": "#/backup",
                     "text": "Es ist kein Zeitplan eingeschaltet.", "once": True})
+    return out
+
+
+def _virus(c) -> list[dict]:
+    out, results = [], c.virus.results()
+    ids = {f["id"] for r in results.values() for f in r["found"]}
+    if which := backup.which_documents(c, ids):
+        with c.db.connect() as conn:
+            private = any(r["id"] in ids for r in conn.execute("SELECT id FROM documents WHERE visibility='private'"))
+        text = f"{which}."
+        if private:
+            text += " Private Dokumente sieht und löscht nur ihr Besitzer, unter Einstellungen → Virenscan."
+        out.append({"id": "virus-found", "title": "Virenscan: Schadsoftware gefunden", "text": text, "href": "#/virenscan"})
+    sched = c.virus.schedule()
+    if not c.virus.enabled or not sched["enabled"]:
+        return out
+    last = results.get(virusscan.SHARED) or {}
+    good = last.get("started") and virusscan.local_time(last["started"]).isoformat()
+    since = max(filter(None, (good, c.virus.config().get("schedule_since"))), default=None)
+    if since and _days_ago(since) >= OVERDUE[sched["freq"]]:
+        out.append({"id": "virus-overdue", "title": f"Seit {_days_ago(good or since)} Tagen kein Virenscan",
+                    "text": last.get("error") or "Die automatische Prüfung ist nicht gelaufen.", "href": "#/virenscan"})
     return out
 
 

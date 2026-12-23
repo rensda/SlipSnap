@@ -92,7 +92,7 @@ def test_translations_fit():
 # in dem, was diese Funktionen zurückgeben
 TEXT_KEYS = {"detail", "error", "reason", "title", "text", "label", "placeholder", "note", "message"}
 TEXT_ARGS = {"note_skip": 1, "_check": 1}
-TEXT_FUNCTIONS = {"_message", "blocker", "damaged_text", "left_out_text"}
+TEXT_FUNCTIONS = {"_message", "blocker", "which_documents", "left_out_text"}
 # Meldungen, die nie in der App ankommen („7“ steht für wechselnde Teile), und warum
 NOT_SHOWN = {
     "Bild nicht in der Mail": "mail_pdf: nur im Log",

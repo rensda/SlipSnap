@@ -20,6 +20,7 @@ class AppContext:
     ocr: "object" = None
     settings_store: "object" = None
     backup: "object" = None
+    virus: "object" = None
     mail: "object" = None
     trash: "object" = None
     started: bool = False  # Hintergrunddienste laufen (in Tests ausgeschaltet)
@@ -58,12 +59,13 @@ class AppContext:
         return ctx
 
     def start(self, trash_delay: float = 0) -> None:
-        """Hintergrunddienste starten: Backup-Zeitplan, E-Mail-Import, Papierkorb."""
+        """Hintergrunddienste starten: Zeitpläne für Backup und Virenscan, E-Mail-Import, Papierkorb."""
         self.started = True
         self.backup.start_scheduler()
+        self.virus.start()
         self.mail.start()
         self.trash.start(trash_delay)
 
     def stop(self) -> None:
-        for service in (self.backup, self.mail, self.trash):
+        for service in (self.backup, self.virus, self.mail, self.trash):
             service.stop()
