@@ -238,6 +238,34 @@ def test_coloured_header_on_any_table(table, parts):
     assert abs(out.width / 920 - 1) < 0.04 and abs(out.height / 1272 - 1) < 0.03
 
 
+@pytest.mark.parametrize("angle", [0, -5, 8])
+@pytest.mark.parametrize("parts", [["head"], ["logo"], ["fade"]])
+def test_header_cut_off_by_the_photo_stays(parts, angle):
+    """Der farbige Kopf ist am Bildrand angeschnitten, seine Oberkante also nicht zu sehen."""
+    sheet, lines, _ = invoice(*parts)
+    img, texts, corners = photo(plain_table((1400, 1800), (200, 170, 130)), sheet, angle=angle, lines=lines)
+    cut = round(corners[:2, 1].mean() + 60)
+    img = img.crop((0, cut, *img.size))
+    texts = np.array([t - [0, cut] for t in texts if t[:, 1].min() > cut])
+    out = np.asarray(tidy.tidy(img, detect=lambda im: texts).convert("RGB")).astype(int)
+    colored = np.ptp(out, axis=2) > 60
+    assert abs(out.shape[1] / 920 - 1) < 0.04
+    assert colored[: len(out) // 40].mean() > 0.4 and colored[len(out) // 5 :].mean() < 0.01
+
+
+def test_sidebar_in_the_color_of_the_table_stays():
+    """Blaue Leiste auf blauem Tisch: Dazwischen liegt eine Kante, also ist die Leiste kein Tischrest."""
+    sheet, lines, _ = invoice("side")
+    rng = np.random.default_rng(1)
+    table = np.clip(plain_table((1400, 1800), (38, 76, 134)) + rng.normal(0, 4, (1800, 1400, 1)), 0, 255).astype(np.uint8)
+    img, texts, corners = photo(table, sheet, angle=-4, lines=lines)
+    cut = round(corners[:2, 1].mean() + 30)
+    img = img.crop((0, cut, *img.size))
+    out = np.asarray(tidy.tidy(img, detect=lambda im: texts - [0, cut]).convert("RGB")).astype(int)
+    assert abs(out.shape[1] / 920 - 1) < 0.04
+    assert (np.ptp(out[:, int(out.shape[1] * 0.8) : -20], axis=2) > 60).mean() > 0.8
+
+
 def test_black_bar_across_the_receipt():
     """Unter dem schwarzen Balken steht nur noch eine Zeile: Der Bon geht dort trotzdem weiter."""
     sheet = paper()

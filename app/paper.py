@@ -274,24 +274,44 @@ class _Sides:
         v = self.at(self.valid, i, s, p) > 0
         return v.mean() > .6 and self.firm(i, s, p)[v].mean() > .85
 
+    def alike(self, m, out):
+        """Wie viel von out rund um die Fläche m hat deren Farbe?"""
+        rim = (cv2.dilate(m.astype(np.uint8), np.ones((21, 21), np.uint8)) > 0) & out
+        rim = rim if rim.sum() > 20 else out
+        return (np.abs(self.g[rim] - np.median(self.g[m > 0], 0))[:, :3] < [.35, .08, .08]).all(1).mean() if rim.any() and m.any() else 0.
+
     def extend(self, L, i):
         """Farbige Kopf- oder Fußzeile, Zahlschein, Seitenleiste: Laufen beide Nachbarseiten über Seite i hinaus als
-        klare Kanten weiter, reicht der Beleg bis zu der Kante quer dazu, an der sie enden. Sonst None."""
+        klare Kanten weiter, reicht der Beleg bis zu der Kante quer dazu, an der sie enden, oder bis zum Bildrand.
+        Sonst None."""
         corners, k = self.corners(L), np.arange(1, max(self.mask.shape))      # k = Abstand von Seite i nach außen
-        on, ends = (k >= 6) & (k < (.7 if i % 2 == 0 else .35) * np.ptp(corners[:, 1 - i % 2])), []
+        most = (.7 if i % 2 == 0 else .35) * np.ptp(corners[:, 1 - i % 2])
+        on, ends, rim = (k >= 6) & (k < most), [], []
         for j, c in zip((LEFT, RIGHT) if i % 2 == 0 else (TOP, BOTTOM), ENDS[i]):
             s = corners[c][1 - i % 2] + OUT[i] * k
             p = L[j][0] + L[j][1] * s
             v = self.at(self.valid, j, s, p) > 0
-            n = np.cumsum(v)
-            on &= (n > .6 * k) & (np.cumsum(self.firm(j, s, p) & v) > .85 * n)
+            n, firm = np.cumsum(v), self.firm(j, s, p) & v
+            good = (n > .6 * k) & (np.cumsum(firm) > .85 * n)
+            last = int(np.flatnonzero(v).max(initial=-1))             # letzter Punkt vor dem Bildrand
+            on &= np.where(k > last + 1, last < 12 or good[last], good)
             ends.append(p * OUT[j])
+            rim.append(last + 1 if last < 12 or good[last] and firm[last - 11:last + 1].mean() > .7 else np.inf)
+        if max(rim) == 0:
+            return None
+        if 12 < max(rim) < most:                         # angeschnitten: parallel zu Seite i durch den äußersten Punkt
+            a, b = L[i]
+            far = self.area([(a + max(rim), b) if j == i else line for j, line in enumerate(L)])
+            if self.alike(far & (1 - self.area(L)), (far == 0) & (self.valid > 0)) < .1:   # sonst ist es Maserung
+                p = np.stack(np.nonzero(far))[::-1]
+                return float((OUT[i] * p[1 - i % 2] - b * p[i % 2]).max()), b
         t, turn = np.linspace(.04, .96, 60), np.linspace(-.06, .06, 13)[:, None]
         for n in np.flatnonzero(on)[::-1]:
             s = ends[0][n] * (1 - t) + ends[1][n] * t
             old = L[i][0] + L[i][1] * s
             p = old + k[n] + turn * (s - s.mean())
-            if self.firm(i, s, p).mean(1).max() > .8:
+            v = self.at(self.valid, i, s, p) > 0
+            if np.where(v.mean(1) > .4, (self.firm(i, s, p) & v).sum(1) / np.maximum(1, v.sum(1)), 0).max() > .8:
                 # Die Kante spricht schon daneben an, und außen am Papier liegt oft noch ein Schatten: stärkste Stelle
                 near = np.arange(-14, 4)
                 e = np.array([self.at(self.edge[i % 2], i, s, p + d).mean(1) for d in near])
@@ -493,18 +513,22 @@ def _quad(S):
 
 
 def _own(S, q):
-    """Flächen im Viereck in fremder Farbe, die sich außerhalb nicht fortsetzen: Logo oder Stempel am Rand, kein Tisch."""
+    """Flächen im Viereck in fremder Farbe, die sich außerhalb nicht fortsetzen oder dort an einer klaren Kante enden:
+    Logo, Stempel oder Leiste am Rand, kein Tisch."""
     page = cv2.fillPoly(np.zeros_like(S.mask), [np.round(q).astype(np.int32)], 1)
+    edge = np.zeros_like(S.mask)                     # Rand des Vierecks: 1 ohne, 2 mit klarer Kante
+    for i, c in enumerate(ENDS):
+        z = np.rint(np.linspace(q[c[0]], q[c[1]], 2 * max(edge.shape))).astype(int)
+        z = z[((z >= 0) & (z < edge.shape[::-1])).all(1)]
+        edge[z[:, 1], z[:, 0]] = 1 + S.firm(i, z[:, i % 2], OUT[i] * z[:, 1 - i % 2])
     out, own = (page == 0) & (S.valid > 0), np.zeros_like(S.mask)
     n, cc, st, _ = cv2.connectedComponentsWithStats(page & S.valid & (1 - (S.mask | S.parts)), connectivity=4)
     for j in range(1, n):
         if min(st[j, 2:]) < 6:                       # schmale Splitter sind immer Tisch oder Schatten
             continue
         m = cc == j
-        rim = (cv2.dilate(m.astype(np.uint8), np.ones((21, 21), np.uint8)) > 0) & out
-        rim = rim if rim.sum() > 20 else out
-        same = (np.abs(S.g[rim] - np.median(S.g[m], 0))[:, :3] < [.35, .08, .08]).all(1)
-        if not rim.any() or same.mean() < .03:
+        ends = edge[(cv2.dilate(m.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0) & (edge > 0) & (S.valid > 0)]
+        if S.alike(m, out) < .03 or 20 < len(ends) < m.sum() / 10 and (ends == 2).mean() > .7:
             own[m] = 1
     return own
 
