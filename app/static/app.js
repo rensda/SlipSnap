@@ -678,7 +678,9 @@ function viewNewPasskey() {
     <div class="auth-actions"><button class="btn" id="newpk">${icon("key")} ${tr("Passkey erstellen")}</button>
     <button class="linkbtn" id="later">${tr("Später")}</button></div>`);
   // erst zum Schluss: sonst sähe der neue Benutzer bei „Zurück“ die offenen Belege des vorigen
-  const done = async () => { await refreshStatus(); signedIn(); };
+  const back = () => done().catch((e) => toast(e.message)); // „Zurück“ statt „Später“
+  const done = async () => { removeEventListener("hashchange", back); await refreshStatus(); signedIn(); };
+  addEventListener("hashchange", back);
   $("#newpk").onclick = (e) => busy(e.currentTarget, async () => {
     await registerPasskey(addPasskey); toast(tr("Neuer Passkey gespeichert")); await done();
   });

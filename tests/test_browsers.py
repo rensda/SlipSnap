@@ -279,6 +279,17 @@ def test_recovery_key_signs_in_whatever_the_passkey_does(page, mode):
     assert page.passkeys() == (3 if mode == "ok" else 2)
 
 
+def test_going_back_after_the_recovery_key_shows_the_documents(page):
+    """Angemeldet ist man ab dem Schlüssel, auch wenn man den Schritt mit dem neuen Passkey mit „Zurück“ verlässt"""
+    page.open()
+    page.click("a[href='#/wiederherstellen']")
+    page.js("document.querySelector('#un').value = 'anna'; document.querySelector('#rc').value = arguments[0]", page.code)
+    page.click("#go")
+    page.wait("return !!document.querySelector('#newpk')")
+    page.js("history.back()")
+    page.title("Dokumente")
+
+
 def test_prf_only_after_a_second_answer(page):
     """Manche Geräte liefern den Schlüssel erst beim Anmelden. Bleibt das aus, geht es mit der Passphrase weiter."""
     page.open("#/passkeys", login=True)
