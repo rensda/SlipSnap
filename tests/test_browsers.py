@@ -279,6 +279,7 @@ def test_going_back_after_the_recovery_key_shows_the_documents(page):
     """Angemeldet ist man ab dem Schlüssel, auch wenn man den Schritt mit dem neuen Passkey mit „Zurück“ verlässt"""
     page.open()
     page.click("a[href='#/wiederherstellen']")
+    page.wait("return !!document.querySelector('#rc')")  # die Seite wechselt erst nach dem Klick
     page.js("document.querySelector('#un').value = 'anna'; document.querySelector('#rc').value = arguments[0]", page.code)
     page.click("#go")
     page.wait("return !!document.querySelector('#newpk')")
