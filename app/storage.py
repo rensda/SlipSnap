@@ -223,11 +223,12 @@ def make_thumb(img: Image.Image) -> bytes:
     return out.getvalue()
 
 
-def straighten_page(data: bytes) -> tuple[bytes, bytes] | None:
+def straighten_page(data: bytes, stored: bool = True) -> tuple[bytes, bytes] | None:
     """Gespeichertes Belegbild aufrecht drehen, begradigen und zuschneiden (für Belege, die eine ältere Version
-    gespeichert hat). (Bild, Vorschaubild) oder None, wenn nichts zu tun ist."""
+    gespeichert hat). (Bild, Vorschaubild) oder None, wenn nichts zu tun ist.
+    stored=False: auf ausdrücklichen Wunsch so zuschneiden wie ein neues Foto, siehe tidy.tidy."""
     img = open_image(data)
-    done = _straighten(img, stored=True)
+    done = _straighten(img, stored=stored)
     if done is img:
         return None
     content, _, thumb = _store(done)

@@ -39,6 +39,7 @@ const ICONS = {
   pencil: '<path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M14 6l4 4"/>',
   star: '<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/>',
   undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
+  crop: '<path d="M7 2v13a2 2 0 0 0 2 2h13"/><path d="M2 7h13a2 2 0 0 1 2 2v13"/>',
   sparkle: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z"/>',
   up: '<path d="M6 15l6-6 6 6"/>',
   down: '<path d="M6 9l6 6 6-6"/>',
@@ -1424,7 +1425,8 @@ async function viewDoc(id) {
       <a href="${esc(pdfUrl(id, "download=true"))}" data-file>${icon("share")}<span>${tr("Teilen")}</span></a>
       <a href="${esc(pdfUrl(id))}" data-file="print">${icon("printer")}<span>${tr("Drucken")}</span></a>
       <a href="${esc(pdfUrl(id, "download=true"))}" data-file="save">${icon("download")}<span>${tr("Als PDF")}</span></a>
-      <button id="reocr"${d.ocr_status === "pending" ? ' class="hidden"' : ""}>${icon("search")}<span>${tr("Text neu")}</span></button>
+      <button id="reocr"${d.ocr_status === "pending" ? ' class="off"' : ""}>${icon("search")}<span>${tr("Text neu")}</span></button>
+      ${d.pages.some((p) => p.mime !== "application/pdf") ? `<button id="crop"${d.ocr_status === "pending" ? ' class="off"' : ""}>${icon("crop")}<span>${tr("Zuschneiden")}</span></button>` : ""}
       ${d.is_owner || state.user.is_admin ? `<button id="del" class="danger">${icon("trash")}<span>${tr("Löschen")}</span></button>` : ""}
     </div>
     <div class="group">
@@ -1488,6 +1490,25 @@ async function viewDoc(id) {
     if (location.hash === `#/dokument/${id}`) { state.flash = id; location.hash = "#/"; } else if ($("#list")) loadDocs();
   });
   $("#reocr").onclick = (e) => busy(e.currentTarget, async () => { await api(`${url}/ocr`, { method: "POST" }); await refresh(true); });
+  // „Zuschneiden“ (nur bei Fotos). Danach holt derselbe Knopf das alte Foto zurück, solange die Ansicht offen ist
+  const crop = $("#crop");
+  let cropped = [];
+  if (crop) crop.onclick = async () => {
+    const undo = cropped;
+    await busy(crop, async () => {
+      cropped = [];
+      const post = (no, what) => api(`${url}/pages/${no}/${what}`, { method: "POST", wait: 60000 });
+      try {
+        for (const no of undo) await post(no, "uncrop");
+        if (!undo.length) for (const p of d.pages) if (p.mime !== "application/pdf" && (await post(p.page_no, "crop")).changed) cropped.push(p.page_no);
+      } finally { await refresh(true).catch(() => {}); }
+      if (!view.isConnected) return;
+      if (undo.length) hud(tr("Altes Foto ist zurück"));
+      else if (cropped.length) hud(tr("Zugeschnitten"));
+      else toast(tr("Nichts geändert: schon zugeschnitten oder Papierrand nicht klar erkennbar"));
+    });
+    crop.innerHTML = cropped.length ? `${icon("undo")}<span>${tr("Rückgängig")}</span>` : `${icon("crop")}<span>${tr("Zuschneiden")}</span>`;
+  };
   const wireSuggestions = () => $$("[data-apply]").forEach((b) => (b.onclick = () => {
     const [field, value] = [b.dataset.apply, b.dataset.value];
     if (field === "title") $("#t").value = value;
@@ -1530,7 +1551,7 @@ async function viewDoc(id) {
     steady(() => {
       $(".doc-nav .title-inline").textContent = docTitle(d);
       $("#t").placeholder = trName(d.meta.doc_type);
-      $("#reocr").classList.toggle("hidden", d.ocr_status === "pending");
+      for (const b of [$("#reocr"), $("#crop")]) if (b) b.classList.toggle("off", d.ocr_status === "pending");
       needOption($("#ty"), d.meta.doc_type, trName(d.meta.doc_type));
       for (const c of [d.meta.currency, (d.meta.extracted || {}).currency]) needOption($("#cu"), c, c);
       if (d.category) needOption($("#ca"), d.category.id, trName(d.category.name));

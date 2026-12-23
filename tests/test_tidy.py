@@ -7,9 +7,10 @@ import numpy as np
 import pytest
 from PIL import Image, ImageDraw
 
-from app import ocr, storage, tidy
+from app import ocr, ocr_worker, storage, tidy
 from app import paper as paper_module
-from app.storage import normalize_upload
+from app.storage import normalize_upload, straighten_page
+from conftest import jpeg_bytes
 from test_orientation import needs_rapid, receipt
 
 PAPER = (500, 900)
@@ -395,6 +396,17 @@ def assert_only_receipt(img: Image.Image):
     assert abs(paper_module.text_tilt(ocr.text_boxes(img))) < 1
 
 
+def upload_untidied(admin, app, monkeypatch, content: bytes, visibility="private") -> str:
+    """Beleg, den eine ältere Version schief und mit Tisch gespeichert hat: Adresse."""
+    with monkeypatch.context() as m:
+        m.setattr(tidy, "tidy", lambda img, **_: img)
+        r = admin.client.post("/api/docs", data={"visibility": visibility},
+                              files=[("files", ("bon.jpg", content, "image/jpeg"))])
+        assert r.status_code == 200, r.text
+        app.state.ctx.ocr.wait(120)
+    return f"/api/docs/{r.json()['id']}"
+
+
 @needs_rapid
 def test_upload_keeps_only_the_receipt():
     content, mime, thumb = normalize_upload(receipt_on_wood(), "image/jpeg")
@@ -406,15 +418,9 @@ def test_upload_keeps_only_the_receipt():
 @needs_rapid
 def test_rerun_ocr_repairs_a_stored_photo(admin, app, monkeypatch):
     """„Text neu“ schneidet auch Fotos zu, die eine ältere Version schief und mit Tisch gespeichert hat."""
-    monkeypatch.setattr(tidy, "tidy", lambda img, **_: img)
-    r = admin.client.post("/api/docs", data={"visibility": "private"},
-                          files=[("files", ("bon.jpg", receipt_on_wood(), "image/jpeg"))])
-    assert r.status_code == 200, r.text
-    url = f"/api/docs/{r.json()['id']}"
+    url = upload_untidied(admin, app, monkeypatch, receipt_on_wood())
     page = lambda **p: Image.open(io.BytesIO(admin.client.get(f"{url}/pages/1", params=p).content))  # noqa: E731
-    app.state.ctx.ocr.wait(120)
     assert page().size == (1500, 2000)
-    monkeypatch.undo()
 
     assert admin.client.post(f"{url}/ocr").status_code == 200
     app.state.ctx.ocr.wait(120)
@@ -426,3 +432,105 @@ def test_rerun_ocr_repairs_a_stored_photo(admin, app, monkeypatch):
     assert admin.client.get(f"{url}/pages/1").content == before
     d = admin.client.get(url).json()
     assert d["ocr_status"] == "done" and "3,02" in d["text"]
+
+
+@needs_rapid
+def test_crop_button_repairs_the_photo_and_leaves_the_text_alone(admin, app, monkeypatch):
+    url = upload_untidied(admin, app, monkeypatch, receipt_on_wood())
+    assert admin.client.patch(url, json={"title": "Mein Titel"}).status_code == 200
+    page = lambda **p: Image.open(io.BytesIO(admin.client.get(f"{url}/pages/1", params=p).content))  # noqa: E731
+    before = admin.client.get(url).json()
+    assert page().size == (1500, 2000)
+
+    monkeypatch.setattr(ocr, "recognize", lambda *_, **__: pytest.fail("Text darf nicht neu gelesen werden"))
+    old = admin.client.get(f"{url}/pages/1").content
+    r = admin.client.post(f"{url}/pages/1/crop")
+    assert r.status_code == 200 and r.json() == {"changed": True}
+    assert_only_receipt(page())
+    assert table_share(page(thumb=1)) < 0.02
+    after = admin.client.get(url).json()
+    assert after["ocr_status"] == "done"
+    assert (after["text"], after["meta"]) == (before["text"], before["meta"])
+    assert after["pages"][0]["size"] != before["pages"][0]["size"]  # sonst zeigt die App weiter das alte Bild
+
+    data = admin.client.get(f"{url}/pages/1").content
+    assert admin.client.post(f"{url}/pages/1/crop").json() == {"changed": False}
+    assert admin.client.get(f"{url}/pages/1").content == data
+
+    assert admin.client.post(f"{url}/pages/1/uncrop").status_code == 200  # Rückgängig
+    assert admin.client.get(f"{url}/pages/1").content == old
+    assert table_share(page(thumb=1)) > 0.3
+    assert admin.client.get(url).json()["pages"][0]["size"] == before["pages"][0]["size"]
+    assert admin.client.post(f"{url}/pages/1/uncrop").status_code == 404  # geht nur einmal
+
+
+def test_crop_button_is_bolder_than_reading_the_text_again(monkeypatch):
+    """Ein Streifen Tisch an nur einer Seite: „Text neu“ lässt gespeicherte Fotos dann in Ruhe, der Knopf nicht."""
+    img, texts, corners = photo(wooden_table())
+    x0, y0, x1, y1 = *corners[0], *corners[2]
+    box = [round(v) for v in (x0, y0, x1 + 90, y1)]
+    img, texts = img.crop(box), texts - [box[0], box[1]]
+    monkeypatch.setattr(ocr, "text_boxes", lambda im: texts)
+    monkeypatch.setattr(ocr, "orientation", lambda im: 0)
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=95)
+    assert straighten_page(buf.getvalue()) is None
+    content, _ = straighten_page(buf.getvalue(), stored=False)
+    assert abs(Image.open(io.BytesIO(content)).width - PAPER[0]) < 15
+
+
+def crop_by_half(monkeypatch):
+    """Statt der echten Erkennung: jedes Foto verliert die rechte Hälfte."""
+    monkeypatch.setattr(ocr, "orientation", lambda im: 0)
+    monkeypatch.setattr(tidy, "tidy", lambda im, **_: im.crop((0, 0, im.width // 2, im.height)))
+
+
+def test_crop_button_only_for_own_and_finished_receipts(family, app, monkeypatch):
+    admin, anna = family
+    url = upload_untidied(admin, app, monkeypatch, jpeg_bytes(unique=True))
+    crop = f"{url}/pages/1/crop"
+    crop_by_half(monkeypatch)
+    assert anna.client.post(crop).status_code == anna.client.post(f"{url}/pages/1/uncrop").status_code == 404
+    with app.state.ctx.db.transaction() as conn:
+        conn.execute("UPDATE documents SET ocr_status='pending'")
+    assert admin.client.post(crop).status_code == 409
+    with app.state.ctx.db.transaction() as conn:
+        conn.execute("UPDATE documents SET ocr_status='done'")
+    assert admin.client.post(f"{url}/pages/2/crop").json() == {"changed": False}
+    assert admin.client.post(crop).json() == {"changed": True}
+    assert admin.client.delete(url).status_code == 200
+    assert admin.client.post(crop).status_code == admin.client.post(f"{url}/pages/1/uncrop").status_code == 404
+
+
+def test_crop_of_a_shared_receipt_is_logged(family, app, monkeypatch):
+    admin, anna = family
+    url = upload_untidied(admin, app, monkeypatch, jpeg_bytes(unique=True), visibility="shared")
+    crop_by_half(monkeypatch)
+    assert anna.client.post(f"{url}/pages/1/crop").json() == {"changed": True}
+    entry = admin.client.get("/api/audit").json()["entries"][0]
+    assert (entry["action"], entry["user"], entry["detail"]) == ("update", "Anna", {"fields": ["Foto"]})
+
+
+def test_crop_while_the_receipt_gets_a_new_key(admin, app, monkeypatch):
+    """Während des Zuschneidens auf „nur für mich“ gestellt: keine falsche Meldung, das Foto bleibt heil."""
+    url = upload_untidied(admin, app, monkeypatch, jpeg_bytes(unique=True), visibility="shared")
+    old = admin.client.get(f"{url}/pages/1").content
+    crop_by_half(monkeypatch)
+    cut = tidy.tidy
+
+    def meanwhile(im, **k):
+        assert admin.client.patch(url, json={"visibility": "private"}).status_code == 200
+        return cut(im, **k)
+    monkeypatch.setattr(tidy, "tidy", meanwhile)
+    assert admin.client.post(f"{url}/pages/1/crop").status_code == 409
+    assert admin.client.get(f"{url}/pages/1").content == old
+    assert admin.client.post(f"{url}/pages/1/uncrop").status_code == 404
+
+
+def test_old_photos_do_not_fill_the_memory(admin, app, monkeypatch):
+    urls = [upload_untidied(admin, app, monkeypatch, jpeg_bytes(unique=True)) for _ in range(3)]
+    crop_by_half(monkeypatch)
+    monkeypatch.setattr(ocr_worker, "KEEP_BYTES", 1)
+    for url in urls:
+        assert admin.client.post(f"{url}/pages/1/crop").json() == {"changed": True}
+    assert [admin.client.post(f"{url}/pages/1/uncrop").status_code for url in urls] == [404, 404, 200]
