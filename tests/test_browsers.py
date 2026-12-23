@@ -89,6 +89,8 @@ def start(name: str):
             o.set_capability("platformName", "iOS")
             o.set_capability("safari:useSimulator", True)
             o.set_capability("safari:deviceType", "iPhone")
+            if os.environ.get("IPHONE_UDID"):
+                o.set_capability("safari:deviceUDID", os.environ["IPHONE_UDID"])
         return webdriver.Safari(options=o)
     kind = {"firefox": "Firefox", "edge": "Edge", "chrome": "Chrome"}[name]
     module = getattr(webdriver, name)
