@@ -92,6 +92,8 @@ def test_slip_with_all_fields():
     ("Markt Muster\nPfandbon\n3,25\n04.12.2026 17.45", "3.25"),
     ("Lidl\nPfandbon\n0,25\nPET 1,50 l", "0.25"),
     ("Markt Muster\nLeergutbon\n12,60\nSumme Flaschen 6,60\nSumme Kisten 6,00", "12.60"),
+    # … auch wenn dabei der Name in die Nachbarzeile rutscht
+    (SHIFTED.replace("1x 3.00 Bierkiste 20-er\n1x 3.00 Bierkiste 20-er   3,00\n", "1x 3.00\nBierkiste 20-er\n1x 3.00   3,00\nBierkiste 20-er\n"), "12.60"),
     # Summe mit anderem Namen oder Stückzahl, Zusätze neben der Überschrift, Hinweise
     *[("Markt Muster\nPfandbon\nPET Einweg 9 x 0,25 2,25\nDosen Einweg 4 x 0,25 1,00\n" + total, "3.25") for total in (
         "Gesamtpfand 3,25 €", "Pfand 3,25 €", "Leergutwert 3,25 €", "Bonbetrag 3,25 €", "Sie erhalten 3,25 €")],
@@ -150,6 +152,8 @@ def test_title_is_no_merchant(text, want):
     ("REWE\nEUR\nLEERGUTBON\n0,85 A *\nMILCH 1,59 B *\nBROT 2,09 B *\nSUMME EUR 2,83", "2.83"),
     ("SPAR\nLeergutbon\nKäse 3,00 € A\nBrot 3,00 € A\nSUMME 4,80 €", "4.80"),
     ("SPAR\nKäse 3,00 € A\nBrot 3,00 € A\nLeergutbon\nSUMME 4,80 €", "4.80"),
+    ("SPAR\nPfandbon\nKäse\n2x 6,50 13,00\nSUMME 13,00", "13.00"),
+    ("SPAR\nPfandbon\n2x 6,50\nKäse 13,00\nSUMME 13,00", "13.00"),
     # neben oder unter dem Namen steht ein anderer Betrag als die Summe
     ("SPAR\nLeergutbon\n4,20 E\nSUMME EUR 19,43", "19.43"),
     ("SPAR\nMilch\nLeergutbon -0,75 €\nSUMME EUR 0,74", "0.74"),

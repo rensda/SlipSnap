@@ -347,9 +347,11 @@ def _listed(items: list[dict]) -> Decimal:
 
 
 def _counted(lines: list[str]) -> list[dict]:
-    """Posten aus Menge mal Pfand je Stück. In schiefen Scans und manchen PDFs rutscht die Betragsspalte in die Nachbarzeile."""
-    found = [m for l in lines if (m := ITEM_QTY_FIRST.match(l.strip()))]
-    return [{"name": re.sub(rf"\s+{_P}\W*$", "", m[3])[:80], "qty": float(m[1]), "price": f"{int(m[1]) * _dec(m[2]):.2f}"} for m in found]
+    """Posten aus Menge mal Pfand je Stück. In schiefen Scans und manchen PDFs rutscht die Betragsspalte in die Nachbarzeile,
+    manchmal auch der Name."""
+    found = [m for l in lines if (m := ITEM_QTY_FIRST.match(l.strip()) or QTY_ALONE.match(l.strip()))]
+    return [{"name": re.sub(rf"\s+{_P}\W*$", "", m[3] or NAMELESS)[:80], "qty": float(m[1]), "price": f"{int(m[1]) * _dec(m[2]):.2f}"}
+            for m in found]
 
 
 def _sum_line(line: str) -> bool:
@@ -408,8 +410,11 @@ def read_slip(text: str) -> dict | None:
     named = set().union(*(amounts[i] for i in sums if i < end and TOTAL_WORDS.search(lines[i])))
     printed = set().union(*amounts[:end])
     counted = _counted(lines[:end]) if title is not None else []
+    nameless = any(i["name"] == NAMELESS for i in counted)
+    # Der Gesamtbetrag kann neben irgendetwas gerutscht sein. Fehlt bei einem Posten der Name, darf das nur die Handelskette sein
     if counted and named <= {total := _listed(counted)} == {max(printed, default=None)} and all(
-            _is_container(i) or Decimal(i["price"]) == total for i in items):
+            _is_container(i) or Decimal(i["price"]) == total and (not nameless or _CHAIN.fullmatch(i["name"].lower())) for i in items) and (
+            not nameless or _explained(lines[:end], amounts, counted, total)):
         items, totals = counted, {total}  # die Rechnung geht auf, auch wenn die Beträge rechts verrutscht sind
     elif title is not None:
         grand = set().union(*(amounts[i] for i in sums if _grand(lines[i])))
@@ -862,6 +867,8 @@ ITEM_QTY_NO_X = re.compile(rf"^\s*(\d{{1,5}}(?:,\d{{1,5}})?)\s+({_P})\s+({_P})\s
 ITEM_QTY_FIRST = re.compile(rf"^(\d{{1,5}})\s*(?:stk?\.?\s*)?[x×*]\s*({_P})\s+(.*[A-Za-zÄÖÜäöüß].*)$", re.I)
 # Menge/Einzelpreis am Ende des Namens: „4x 0,39“, „0,85 x 3“, „x 0,59“, oder nur der Einzelpreis
 NAME_QTY_END = re.compile(rf"\s+(?:(\d+(?:,\d+)?)\s*(?:kg|l|stk?)?\s*[x×*]\s*|[x×*]\s*)?({_P}\d?)(?:\s*[x×*]\s*(\d+))?$", re.I)
+QTY_ALONE = re.compile(rf"^(\d{{1,4}})\s*[x×*]\s*({_P})(?:\s+{_P})?()$", re.I)  # „1x 3.00“, der Name steht in der Nachbarzeile
+NAMELESS = "Leergut"
 PRICE_ONLY = re.compile(rf"^({_P})\s*[A-Z*]?$")
 MAX_ITEMS = 150
 MAX_QTY = 100_000
