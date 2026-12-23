@@ -126,12 +126,26 @@ class OcrWorker:
 
         self._apply(doc_id, dek, text, found, receipt, ai_meta)
 
-    def _turn(self, doc_id: str, dek: bytes, gen: int, page_no: int, mime: str, data: bytes) -> tuple[str, bytes]:
+    def crop(self, doc_id: str, dek: bytes) -> int:
+        """Knopf „Zuschneiden“: Fotos sofort neu drehen, begradigen und zuschneiden, ohne den Text neu zu lesen.
+        Gibt die Zahl der geänderten Seiten zurück."""
+        with self.ctx.db.connect() as conn:
+            pages = conn.execute("SELECT p.page_no, p.mime, d.file_gen FROM document_pages p JOIN documents d "
+                                 "ON d.id=p.document_id WHERE d.id=? ORDER BY p.page_no", (doc_id,)).fetchall()
+        changed = 0
+        for p in pages:
+            if p["mime"] != "application/pdf":
+                data = self.ctx.files.read_page(doc_id, p["page_no"], dek, gen=p["file_gen"])
+                changed += self._turn(doc_id, dek, p["file_gen"], p["page_no"], p["mime"], data, stored=False)[1] is not data
+        return changed
+
+    def _turn(self, doc_id: str, dek: bytes, gen: int, page_no: int, mime: str, data: bytes,
+              stored: bool = True) -> tuple[str, bytes]:
         """Seite neu speichern, wenn sie quer, kopfstehend oder schief liegt oder noch Tisch zu sehen ist."""
         if mime == "application/pdf":
             return mime, data
         try:
-            turned = storage.straighten_page(data)
+            turned = storage.straighten_page(data, stored)
         except Exception:  # noqa: BLE001 – im Zweifel das Bild unverändert lassen
             log.exception("Begradigen von %s/%s fehlgeschlagen", doc_id, page_no)
             return mime, data

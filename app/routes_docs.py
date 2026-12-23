@@ -1264,6 +1264,16 @@ def rerun_ocr(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = Dep
     return {"ok": True}
 
 
+@router.post("/{doc_id}/crop")
+async def crop_photos(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
+    """Fotos des Belegs neu zuschneiden und gerade richten. Text und Felder bleiben, wie sie sind."""
+    with c.db.connect() as conn:
+        row, dek = _load(c, user, conn, doc_id)
+    if row["ocr_status"] == "pending":  # die Texterkennung schneidet gerade selbst zu
+        raise HTTPException(409, "Der Beleg wird gerade noch verarbeitet. Bitte gleich nochmals versuchen.")
+    return {"changed": await _in_upload_slot(c.ocr.crop, doc_id, dek)}
+
+
 @router.post("/{doc_id}/rksv", max_body_size=OWN_BODY)
 async def add_rksv(doc_id: str, request: Request, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     """QR-Code der Registrierkasse nachträglich ergänzen (z. B. wenn er auf dem Bonfoto fehlt).

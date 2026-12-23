@@ -36,7 +36,7 @@ Editable in [draw.io](https://app.diagrams.net): [`docs/architektur.drawio`](doc
 * **"Everyone":** Document key wrapped with the family key (derived from the master key).
 * **Recovery key:** Every user receives one at registration. Without it, private documents can no longer be read if all passkeys are lost.
 * **Devices without PRF support:** In this case, you choose a passphrase during setup (Argon2id).
-* Images are stripped of metadata (e.g. GPS) when they are saved, then rotated, straightened and cropped to the receipt automatically.
+* Images are stripped of metadata (e.g. GPS) when they are saved, then rotated, straightened and cropped to the receipt automatically. For a receipt that is already saved, the “Crop” button (“Zuschneiden”) does this again without reading the text again.
 * **No root:** The server drops root privileges at startup and runs as `99:100` (nobody:users, as is usual on Unraid). For this, ownership of `/data` and `/keys` is assigned to that user at startup. Use `SLIPSNAP_UID`/`SLIPSNAP_GID` for other IDs.
 * **Uploads:** Images over 50 megapixels are rejected (HEIC even before decoding) to protect against "decompression bombs". PDF pages are limited to a maximum of 3600 pixels for text recognition.
 * **Checks on every build:** `pip-audit` (Python packages) and Trivy (operating system packages in the image). If `pip-audit` finds a known vulnerability or Trivy finds a fixable one rated HIGH/CRITICAL, the build fails and no image is published. Exceptions are listed in `.github/workflows/docker.yml`.
