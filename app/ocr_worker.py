@@ -9,11 +9,18 @@ from __future__ import annotations
 import json
 import logging
 import threading
+from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
 
 from . import ai_vision, crypto, docmeta, extract, ocr, rksv, storage
 
 log = logging.getLogger("slipsnap.ocr")
+
+KEEP_BYTES = 64 * 1024 * 1024  # so viel belegen Fotos vor dem Zuschneiden im Arbeitsspeicher höchstens (für „Rückgängig“)
+
+
+class Outdated(Exception):
+    """Der Beleg wurde inzwischen gelöscht oder neu verschlüsselt."""
 
 
 def _aad(doc_id: str, what: str) -> str:
@@ -27,6 +34,7 @@ class OcrWorker:
         self._lock = threading.Lock()
         # mit Belegschlüssel: nach dem Umschlüsseln wartet der neue Auftrag hinter dem alten, der dann abbricht
         self._queued: dict[tuple[str, bytes], Future] = {}
+        self._uncropped: OrderedDict[tuple[str, int], tuple[int, str, bytes]] = OrderedDict()
         self.ai_transport = None  # für Tests: httpx-Transport der KI-Erkennung
         ai_vision.set_usage_store(ctx.settings_store)
 
@@ -126,18 +134,46 @@ class OcrWorker:
 
         self._apply(doc_id, dek, text, found, receipt, ai_meta)
 
-    def crop(self, doc_id: str, dek: bytes) -> int:
-        """Knopf „Zuschneiden“: Fotos sofort neu drehen, begradigen und zuschneiden, ohne den Text neu zu lesen.
-        Gibt die Zahl der geänderten Seiten zurück."""
-        with self.ctx.db.connect() as conn:
-            pages = conn.execute("SELECT p.page_no, p.mime, d.file_gen FROM document_pages p JOIN documents d "
-                                 "ON d.id=p.document_id WHERE d.id=? ORDER BY p.page_no", (doc_id,)).fetchall()
-        changed = 0
-        for p in pages:
-            if p["mime"] != "application/pdf":
-                data = self.ctx.files.read_page(doc_id, p["page_no"], dek, gen=p["file_gen"])
-                changed += self._turn(doc_id, dek, p["file_gen"], p["page_no"], p["mime"], data, stored=False)[1] is not data
-        return changed
+    def crop(self, doc_id: str, dek: bytes, page_no: int) -> bool:
+        """Knopf „Zuschneiden“: ein Foto sofort neu drehen, begradigen und zuschneiden, ohne den Text neu zu lesen.
+        False, wenn nichts zu tun ist. Das alte Bild bleibt für uncrop() im Arbeitsspeicher, mit dem Belegschlüssel
+        verschlüsselt."""
+        done = False
+        try:
+            with self.ctx.db.connect() as conn:
+                page = conn.execute("SELECT p.mime, d.file_gen FROM document_pages p JOIN documents d ON d.id=p.document_id "
+                                    "WHERE d.id=? AND p.page_no=?", (doc_id, page_no)).fetchone()
+            if page and page["mime"] != "application/pdf":
+                gen = page["file_gen"]
+                data = self.ctx.files.read_page(doc_id, page_no, dek, gen=gen)
+                done = self._turn(doc_id, dek, gen, page_no, page["mime"], data, stored=False)[1] is not data
+                if done:
+                    self._keep((doc_id, page_no), gen, page["mime"], crypto.encrypt(dek, data, _aad(doc_id, "uncropped")))
+        except Exception:
+            if not self._outdated(doc_id, dek):
+                raise
+        if not done and self._outdated(doc_id, dek):
+            raise Outdated
+        return done
+
+    def _keep(self, key: tuple[str, int], gen: int, mime: str, data: bytes) -> None:
+        with self._lock:
+            self._uncropped.pop(key, None)
+            self._uncropped[key] = gen, mime, data
+            while len(self._uncropped) > 1 and sum(len(d) for _, _, d in self._uncropped.values()) > KEEP_BYTES:
+                self._uncropped.popitem(last=False)
+
+    def uncrop(self, doc_id: str, dek: bytes, page_no: int) -> bool:
+        """crop() zurücknehmen; False, wenn das alte Bild nicht mehr da ist (Neustart, neuer Belegschlüssel, Platz)."""
+        with self._lock:
+            gen, mime, sealed = self._uncropped.pop((doc_id, page_no), (None, None, None))
+        if sealed is None:
+            return False
+        try:
+            data = crypto.decrypt(dek, sealed, _aad(doc_id, "uncropped"))
+        except crypto.DecryptionError:
+            return False
+        return self._replace(doc_id, dek, gen, page_no, data, storage.make_thumb(storage.open_image(data)), mime)
 
     def _turn(self, doc_id: str, dek: bytes, gen: int, page_no: int, mime: str, data: bytes,
               stored: bool = True) -> tuple[str, bytes]:
@@ -168,15 +204,16 @@ class OcrWorker:
             return data
         return content if self._replace(doc_id, dek, gen, page["page_no"], content, thumb) else data
 
-    def _replace(self, doc_id: str, dek: bytes, gen: int, page_no: int, content: bytes, thumb: bytes) -> bool:
+    def _replace(self, doc_id: str, dek: bytes, gen: int, page_no: int, content: bytes, thumb: bytes,
+                 mime: str = "image/jpeg") -> bool:
         """Bearbeitetes Bild speichern; False, wenn das Dokument inzwischen umgeschlüsselt oder gelöscht ist."""
         with self.ctx.db.transaction() as conn:
             now = conn.execute("SELECT file_gen, meta FROM documents WHERE id=?", (doc_id,)).fetchone()
             if now is None or now["file_gen"] != gen:
                 return False  # nichts überschreiben
             self.ctx.files.write_page(doc_id, page_no, dek, content, thumb, gen)
-            conn.execute("UPDATE document_pages SET mime='image/jpeg', has_thumb=1, size=? WHERE document_id=? AND page_no=?",
-                         (len(content), doc_id, page_no))
+            conn.execute("UPDATE document_pages SET mime=?, has_thumb=1, size=? WHERE document_id=? AND page_no=?",
+                         (mime, len(content), doc_id, page_no))
             meta = docmeta.load(now["meta"], dek, doc_id)
             if todo := [n for n in meta.pop("unfinished", []) if n != page_no]:
                 meta["unfinished"] = todo

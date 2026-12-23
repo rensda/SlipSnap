@@ -1490,13 +1490,25 @@ async function viewDoc(id) {
     if (location.hash === `#/dokument/${id}`) { state.flash = id; location.hash = "#/"; } else if ($("#list")) loadDocs();
   });
   $("#reocr").onclick = (e) => busy(e.currentTarget, async () => { await api(`${url}/ocr`, { method: "POST" }); await refresh(true); });
-  const crop = $("#crop"); // nur bei Fotos
-  if (crop) crop.onclick = () => busy(crop, async () => {
-    const { changed } = await api(`${url}/crop`, { method: "POST", wait: 120000 });
-    if (!changed) return toast(tr("Nichts geändert: schon zugeschnitten oder Papierrand nicht klar erkennbar"));
-    hud(tr("Zugeschnitten"));
-    await refresh(true);
-  });
+  // „Zuschneiden“ (nur bei Fotos). Danach holt derselbe Knopf das alte Foto zurück, solange die Ansicht offen ist
+  const crop = $("#crop");
+  let cropped = [];
+  if (crop) crop.onclick = async () => {
+    const undo = cropped;
+    await busy(crop, async () => {
+      cropped = [];
+      const post = (no, what) => api(`${url}/pages/${no}/${what}`, { method: "POST", wait: 60000 });
+      try {
+        for (const no of undo) await post(no, "uncrop");
+        if (!undo.length) for (const p of d.pages) if (p.mime !== "application/pdf" && (await post(p.page_no, "crop")).changed) cropped.push(p.page_no);
+      } finally { await refresh(true).catch(() => {}); }
+      if (!view.isConnected) return;
+      if (undo.length) hud(tr("Altes Foto ist zurück"));
+      else if (cropped.length) hud(tr("Zugeschnitten"));
+      else toast(tr("Nichts geändert: schon zugeschnitten oder Papierrand nicht klar erkennbar"));
+    });
+    crop.innerHTML = cropped.length ? `${icon("undo")}<span>${tr("Rückgängig")}</span>` : `${icon("crop")}<span>${tr("Zuschneiden")}</span>`;
+  };
   const wireSuggestions = () => $$("[data-apply]").forEach((b) => (b.onclick = () => {
     const [field, value] = [b.dataset.apply, b.dataset.value];
     if (field === "title") $("#t").value = value;

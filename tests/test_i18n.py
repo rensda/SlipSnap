@@ -173,7 +173,7 @@ def server_texts() -> set[str]:
     def called(node):
         return getattr(node.func, "id", None) or getattr(node.func, "attr", None)
     raised = {called(n.exc) for t in trees for n in ast.walk(t) if isinstance(n, ast.Raise) and isinstance(n.exc, ast.Call)}
-    out = {unquote(t) for s in sources for t in re.findall(r"[?]fehler=([\w%]+)", s)} | {"abgebrochen", "Herkunft", "QR-Code"}
+    out = {unquote(t) for s in sources for t in re.findall(r"[?]fehler=([\w%]+)", s)} | {"abgebrochen", "Herkunft", "QR-Code", "Foto"}
     out |= {*audit.FIELDS.values(), *rksv.VAT_FIELDS, *(p["name"] for p in ai_vision.PRESETS)}
     out |= {t.name for t in (*targets.TARGETS.values(), *cloud.PROVIDERS.values())}
     out |= {f"7 ({label})" for _, label in mail_import.EXTRA_LABELS}

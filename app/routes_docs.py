@@ -23,7 +23,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import FormData, UploadFile as StarletteUploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
-from . import ai_vision, crypto, docmeta, english, export, extract, ocr, rksv
+from . import ai_vision, crypto, docmeta, english, export, extract, ocr, ocr_worker, rksv
 from . import audit, pdfsafe, smart_search, textsafe, virusscan
 from . import trash as trash_mod
 from . import routes_doc_types as dt
@@ -1264,14 +1264,37 @@ def rerun_ocr(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = Dep
     return {"ok": True}
 
 
-@router.post("/{doc_id}/crop")
-async def crop_photos(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
-    """Fotos des Belegs neu zuschneiden und gerade richten. Text und Felder bleiben, wie sie sind."""
+@router.post("/{doc_id}/pages/{page_no}/crop")
+async def crop_page(doc_id: str, page_no: int, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
+    """Foto neu zuschneiden und gerade richten. Text und Felder bleiben, wie sie sind."""
     with c.db.connect() as conn:
         row, dek = _load(c, user, conn, doc_id)
+    busy = HTTPException(409, "Der Beleg wird gerade noch verarbeitet. Bitte gleich nochmals versuchen.")
     if row["ocr_status"] == "pending":  # die Texterkennung schneidet gerade selbst zu
-        raise HTTPException(409, "Der Beleg wird gerade noch verarbeitet. Bitte gleich nochmals versuchen.")
-    return {"changed": await _in_upload_slot(c.ocr.crop, doc_id, dek)}
+        raise busy
+    try:
+        changed = await _in_upload_slot(c.ocr.crop, doc_id, dek, page_no)
+    except ocr_worker.Outdated:
+        raise busy from None
+    if changed:
+        _log_photo(c, user, row)
+    return {"changed": changed}
+
+
+@router.post("/{doc_id}/pages/{page_no}/uncrop")
+async def uncrop_page(doc_id: str, page_no: int, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
+    """Zuschneiden rückgängig machen."""
+    with c.db.connect() as conn:
+        row, dek = _load(c, user, conn, doc_id)
+    if not await _in_upload_slot(c.ocr.uncrop, doc_id, dek, page_no):
+        raise HTTPException(404, "Das alte Foto ist nicht mehr gespeichert")
+    _log_photo(c, user, row)
+    return {"ok": True}
+
+
+def _log_photo(c: AppContext, user: CurrentUser, row) -> None:
+    with c.db.transaction() as conn:
+        audit.log(conn, user.id, "update", row["id"], row["visibility"], row["owner_id"], fields=["Foto"])
 
 
 @router.post("/{doc_id}/rksv", max_body_size=OWN_BODY)
