@@ -466,14 +466,14 @@ def _domain_name(domain: str) -> str:
 # Mindestens ein Wort aus drei Buchstaben – Reste wie „oo ar“ aus Schatten oder Knicken sind kein Name
 WORD = re.compile(r"[A-Za-zÄÖÜäöüß]{3}")
 LEGAL_FORM = re.compile(r"\b(KG|GmbH|GesmbH|Ges\.m\.b\.H\.|AG|OG|e\.U\.|SE|OHG|UG)\b\.?$")
-# Texterkennung liest die Rechtsform am Zeilenende oft falsch („JakoB K6“, „JakoB Kb“)
+# Texterkennung liest die Rechtsform am Zeilenende oft falsch („TandlB K6“, „TandlB Kb“)
 LEGAL_MISREAD = re.compile(r"(?<=[A-Za-zäöüß] )K[6b]$")
 
 
 def _strip_noise(line: str) -> str:
-    """Rahmen- und Störzeichen am Zeilenrand entfernen („| JakoB KG ©“ → „JakoB KG“)."""
+    """Rahmen- und Störzeichen am Zeilenrand entfernen („| TandlB KG ©“ → „TandlB KG“)."""
     line = re.sub(r"^[^\wÄÖÜäöü]+|[^\wÄÖÜäöü)]+$", "", line.strip())
-    return re.sub(r"(?:\s+\S)+$", "", line)  # einzelne Zeichen am Ende („JakoB KG 5“)
+    return re.sub(r"(?:\s+\S)+$", "", line)  # einzelne Zeichen am Ende („TandlB KG 5“)
 
 
 # Überschrift des Empfängerblocks: die folgenden Zeilen sind Kunde/Adresse, nie der Händler
