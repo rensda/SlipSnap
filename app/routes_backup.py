@@ -22,6 +22,7 @@ from . import backup, backup_crypto, cloud
 from .backup_service import SERVER, all_ids
 from .context import AppContext
 from .deps import CurrentUser, TempFileResponse, admin_user, ctx
+from .limits import OWN_BODY
 from .sessions import COOKIE
 
 router = APIRouter(prefix="/api/backup")
@@ -287,7 +288,7 @@ async def _limited(stream, cap: int):
         yield chunk
 
 
-@router.post("/restore")
+@router.post("/restore", max_body_size=OWN_BODY)
 async def restore_upload(request: Request, c: AppContext = Depends(ctx)):
     # Formular selbst lesen: erst Berechtigung prüfen, dann den Upload mit Größenlimit annehmen
     # (FastAPI würde die Datei sonst schon vorher ungebremst zwischenspeichern).

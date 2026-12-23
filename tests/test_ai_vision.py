@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import shutil
 import threading
+import time
 from datetime import date
 
 import httpx
@@ -188,7 +189,7 @@ OCR_FOUND = {"merchant": "BlLLA", "date": "2026-11-03", "amount": "28.45", "curr
 @pytest.fixture
 def fake_ocr(monkeypatch):
     """Lokale Erkennung festlegen (schnell, unabhängig von Tesseract)."""
-    monkeypatch.setattr(ocr, "recognize", lambda contents: "BlLLA\nSUMME 28,45")
+    monkeypatch.setattr(ocr, "recognize", lambda contents, **_: "BlLLA\nSUMME 28,45")
     monkeypatch.setattr(extract, "extract", lambda text, people=(): dict(OCR_FOUND, items=[]))
     monkeypatch.setattr(rksv, "scan", lambda contents: None)
 
@@ -255,7 +256,7 @@ def test_change_during_ocr_is_not_sent(app, admin, fake_ocr, monkeypatch, change
     """Während der Texterkennung auf „nur für mich“ gestellt oder gelöscht: nichts geht an den Anbieter."""
     started, changed = threading.Event(), threading.Event()
 
-    def slow(contents):
+    def slow(contents, **_):
         started.set()
         assert changed.wait(30)
         return "BlLLA\nSUMME 28,45"
@@ -499,3 +500,58 @@ def test_list_models_keeps_ocr_model():
                      {"id": "mistral-embed", "capabilities": {"completion_chat": False}}]}
     models = ai_vision.list_models({"base_url": "https://x/v1"}, httpx.MockTransport(lambda r: httpx.Response(200, json=data)))
     assert [m["id"] for m in models] == ["mistral-ocr-latest"]
+
+
+# ---------------------------------------------------------------- bösartige Antworten
+@pytest.mark.parametrize("content", [
+    "{" * 800_000, "x" + " " * 200_000 + "x", "```" + " " * 200_000 + "x",
+    '{"total": "' + "1" * 100_000 + 'x"}', 'x {"total": "' + "1" * 100_000 + 'x"}'])
+def test_malicious_reply_does_not_block_text_recognition(content):
+    """Es gibt nur einen Thread für die Texterkennung: die Auswertung darf nicht quadratisch dauern."""
+    start = time.monotonic()
+    rec = Recorder(lambda model, url, body: reply(content))
+    ai_vision.recognize([jpeg_bytes()], config(), transport=rec.transport)
+    assert time.monotonic() - start < 5
+
+
+def test_json_after_text_with_braces_is_still_found():
+    assert ai_vision._json_object('Felder {a} und {b}:\n```json\n{"total": "1.00"}\n```') == {"total": "1.00"}
+    assert ai_vision._json_object('```json\n{"total": "1.00"}\n```\n') == {"total": "1.00"}
+
+
+def _ask_with(response) -> str:
+    with httpx.Client(transport=Recorder(lambda model, url, body: response).transport) as http:
+        return ai_vision._ask(http, config()["providers"][0], "m", [b"x"], "p")
+
+
+def test_reply_is_limited_in_size_and_time(monkeypatch):
+    def endless():
+        for _ in range(200):
+            yield b" " * 65536
+        raise AssertionError("liest ohne Grenze weiter")
+
+    with pytest.raises(ai_vision.AiError, match="Unerwartete Antwort"):
+        _ask_with(httpx.Response(200, content=endless()))
+    monkeypatch.setattr(ai_vision, "MAX_REPLY_TIME", -1)
+    with pytest.raises(ai_vision.AiError, match="Zeitüberschreitung"):
+        _ask_with(httpx.Response(200, content=iter([b" ", b"{}"])))
+
+
+def test_compressed_reply_is_refused_without_unpacking():
+    """Wenige KB blähen sich zu vielen GB auf."""
+    import gzip
+    read = []
+
+    def body():
+        read.append(1)
+        yield gzip.compress(json.dumps({"choices": [{"message": {"content": "{}"}}]}).encode())
+
+    with pytest.raises(ai_vision.AiError, match="Unerwartete Antwort"):
+        _ask_with(httpx.Response(200, headers={"Content-Encoding": "gzip"}, content=body()))
+    assert not read
+
+
+def test_too_large_reply_tries_the_next_provider():
+    big = httpx.Response(200, content=b" " * (ai_vision.MAX_REPLY + 1))
+    rec = Recorder(lambda model, url, body: big if "ovh" in url else reply(GOOD))
+    assert ai_vision.recognize([jpeg_bytes()], config(), transport=rec.transport)["provider"] == "Mistral AI"

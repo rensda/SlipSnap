@@ -334,13 +334,13 @@ def test_duplicate_keys_cannot_hide_actions():
     w.write(buf)
     pdf = buf.getvalue().replace(b"/Namex", b"/Names")  # gleich lang: die Objektadressen bleiben gültig
     clean, found = pdfsafe.sanitize(pdf)
-    assert found == ["Doppelte Einträge"]
+    assert found == ["Doppelte Einträge", "JavaScript"]
     assert b"/JavaScript" not in clean and pdfsafe.inspect(clean) == set()
 
     pdf = pdf_with_annotation(lambda add: {"/A": action("/URI"), "/X": action("/Launch")})
     pdf = pdf.replace(b"/X ", b"/A ")
     clean, found = pdfsafe.sanitize(pdf)
-    assert found == ["Doppelte Einträge"]
+    assert found == ["Doppelte Einträge", "Programmstart"]
     assert b"/Launch" not in clean and pdfsafe.inspect(clean) == set()
 
 
@@ -348,3 +348,96 @@ def test_harmless_duplicate_keys_stay():
     pdf = pdf_with_annotation(lambda add: {"/CA": NumberObject(1), "/CB": NumberObject(1)}).replace(b"/CB", b"/CA")
     clean, found = pdfsafe.sanitize(pdf)
     assert clean is pdf and found == []
+
+
+JS = "<</S/JavaScript/JS(app.alert\\(1\\))>>"
+PLAIN = {1: "<</Type/Catalog/Pages 2 0 R>>", 2: "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+         3: "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>"}
+PAGE_JS = f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/AA<</O {JS}>>>>"
+
+
+def raw_pdf(*objects, table=None, trailer="/Root 1 0 R", tail=b"", free=0):
+    """PDF aus (Nummer, Text oder Bytes) in Dateireihenfolge; table ändert Adressen im Verzeichnis (None = frei)."""
+    out, offsets = b"%PDF-1.7\n", {}
+    for number, text in objects:
+        offsets[number] = len(out)
+        out += b"%d 0 obj\n" % number + (text if isinstance(text, bytes) else text.encode()) + b"\nendobj\n"
+    offsets = {n: o for n, o in {**offsets, **(table(offsets) if table else {})}.items() if o is not None}
+    size = max(n for n, _ in objects) + 1
+    start = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % size
+    out += b"".join(b"%010d 00000 n \n" % offsets[n] if n in offsets else b"0000000000 %05d f \n" % free for n in range(1, size))
+    return out + tail + b"trailer\n<</Size %d%s>>\nstartxref\n%d\n%%%%EOF\n" % (size, trailer.encode(), start)
+
+
+def packed(*objects, first=True):
+    """Objektstrom mit (Nummer, Text)."""
+    import zlib
+
+    head, body = "", ""
+    for number, text in objects:
+        head += f"{number} {len(body)} "
+        body += text + " "
+    data = zlib.compress((head + body).encode())
+    return b"<</Type/ObjStm/N %d/First %d/Filter/FlateDecode/Length %d>>stream\n" % (
+        len(objects), len(head), len(data)) + data + b"\nendstream"
+
+
+def changed(**more):
+    return [(n, more.get(f"o{n}", text)) for n, text in PLAIN.items()]
+
+
+HIDDEN = {
+    "doppelt /Kids": raw_pdf(*changed(o2="<</Type/Pages/Kids[3 0 R]/Kids[4 0 R]/Count 1>>"), (4, PAGE_JS)),
+    "doppelt /Pages": raw_pdf(*changed(o1="<</Type/Catalog/Pages 2 0 R/Pages 5 0 R>>"), (4, PAGE_JS),
+                              (5, "<</Type/Pages/Kids[4 0 R]/Count 1>>")),
+    "doppelt /Annots": raw_pdf(*changed(o3="<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Annots[]/Annots[<</Subtype/Link/A "
+                                           + JS + ">>]>>")),
+    "doppelt /Root": raw_pdf(*changed(), (4, f"<</Type/Catalog/Pages 2 0 R/OpenAction {JS}>>"), trailer="/Root 1 0 R/Root 4 0 R"),
+    "falsche Adresse": raw_pdf(*changed(), (3, PAGE_JS), table=lambda o: {3: o[2] + 3}),
+    "im Verzeichnis frei": raw_pdf(*changed(o3="<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/AA 4 0 R>>".replace("/AA", "/Annots")),
+                                   (4, f"[<</Subtype/Link/A {JS}>>]"), table=lambda o: {4: None}),
+    "in gepacktem Objekt": raw_pdf(*changed(), (4, packed((5, "<<>>"), (3, PAGE_JS)))),
+    "Name mit #": raw_pdf(*changed(), (3, PAGE_JS.replace("/S/JavaScript/JS", "/S/J#61vaScript/#4aS").replace("/AA", "/#41A")),
+                          table=lambda o: {3: o[2] + 3}),
+    "Aktion verteilt": raw_pdf(*changed(o3="<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Annots[]/Annots[<</Subtype/Link/A "
+                                            "<</S 4 0 R/F(alert)>>>>]>>"), (4, "/Launch")),
+    "nicht lesbar": raw_pdf(*changed(), (4, f"<</T ( obj 5 )/AA<</O {JS}>>>>")),
+}
+
+
+@pytest.mark.parametrize("pdf", HIDDEN.values(), ids=HIDDEN)
+def test_content_only_other_viewers_see_is_removed(pdf):
+    """pypdf und die PDF-Betrachter lösen ein mehrdeutiges Objektverzeichnis verschieden auf."""
+    clean, found = pdfsafe.sanitize(pdf)
+    assert {"JavaScript", "Aktive Aktion", "Programmstart"} & set(found)
+    assert pdfsafe.inspect(clean) == set() and b"alert" not in clean
+    assert len(PdfReader(io.BytesIO(clean)).pages) == 1
+
+
+def test_damaged_but_harmless_pdf_stays():
+    page = PLAIN[3]
+    image = b"<</Length 60>>stream\n" + b"\0/JS \0/AA<\0/Launch\0".ljust(60) + b"\nendstream"  # Bilddaten, zufällig wie Namen
+    for pdf in (raw_pdf(*changed(), (3, page), table=lambda o: {3: o[2] + 3}),
+                raw_pdf(*changed(), (4, image)),
+                raw_pdf(*changed(), (4, packed((5, "<</BM/Screen>>"))), (6, "<</Title(/JS)/First 5 0 R>>"), table=lambda o: {4: None})):
+        clean, found = pdfsafe.sanitize(pdf)
+        assert clean is pdf and found == []
+
+
+def test_unreadable_packed_objects_are_refused(monkeypatch):
+    broken = packed((3, PAGE_JS)).replace(b"/FlateDecode", b"/FlateDecodx")
+    with pytest.raises(pdfsafe.Unreadable):
+        pdfsafe.sanitize(raw_pdf(*changed(), (4, broken)))
+    monkeypatch.setattr(pdfsafe, "MAX_STREAMS", 100)
+    with pytest.raises(pdfsafe.Unreadable):
+        pdfsafe.sanitize(raw_pdf(*changed(), (4, packed((5, "(" + "x" * 200 + ")")))))
+
+
+def test_failed_rewrite_is_a_clear_refusal(monkeypatch):
+    def fail(**kwargs):
+        raise KeyError("/Pages")
+
+    monkeypatch.setattr(pdfsafe, "PdfWriter", fail)
+    with pytest.raises(pdfsafe.Unreadable):
+        pdfsafe.sanitize(evil_pdf())

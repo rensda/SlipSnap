@@ -125,7 +125,7 @@ def test_qr_fills_amount_hidden_as_impossible(app, admin, monkeypatch):
 
     amount = {"amount": "12345678901234.00", "currency": "EUR"}
     doc = store_raw(app, {**amount, "extracted": dict(amount)})
-    monkeypatch.setattr(ocr, "recognize", lambda pages: "kein Betrag")
+    monkeypatch.setattr(ocr, "recognize", lambda pages, **_: "kein Betrag")
     monkeypatch.setattr(rksv, "scan", lambda contents: None)
     admin.client.post(f"/api/docs/{doc}/ocr")
     app.state.ctx.ocr.wait(30)

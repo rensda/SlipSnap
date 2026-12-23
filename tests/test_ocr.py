@@ -4,12 +4,14 @@ import shutil
 import subprocess
 import zlib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image, ImageDraw, ImageFont
-from pypdf import PdfReader
+from pypdf import PdfReader, PdfWriter
 
 from app import export, limits, ocr
+from conftest import jpeg_bytes
 
 needs_tesseract = pytest.mark.skipif(not shutil.which("tesseract"), reason="Tesseract fehlt")
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
@@ -301,3 +303,41 @@ def test_slow_preview_does_not_fail_document(admin, app, monkeypatch):
     assert d["ocr_status"] == "done" and d["meta"]["amount"] == "99.90"
     assert d["pages"][0]["has_thumb"] is False
     assert ocr.render_pdf_page(pdf, 1) is None
+
+
+@needs_poppler
+def test_one_document_cannot_block_text_recognition(monkeypatch):
+    """Alle Belege warten auf denselben Auftrag: Viele langsame Seiten dürfen ihn nicht stundenlang aufhalten."""
+    clock, read = [0.0], []
+
+    def slow(data, quick=False):
+        clock[0] += 400
+        read.append(quick)
+        return f"Seite {len(read)}"
+
+    monkeypatch.setattr(ocr, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(ocr, "ocr_image", slow)
+    writer = PdfWriter()
+    for _ in range(8):
+        writer.add_blank_page(100, 100)
+    pdf = io.BytesIO()
+    writer.write(pdf)
+    text = ocr.recognize([("application/pdf", pdf.getvalue()), ("image/jpeg", b""), ("application/pdf", pdf.getvalue())])
+    assert read == [False, False, True, True, True]  # ab 10 Minuten nur noch schnell, ab 30 gar nicht mehr
+    assert "Seite 5" in text and text.endswith("\f\n\n\f\n")  # je Foto bleibt ein Abschnitt (Export)
+
+
+def test_deleted_document_ends_text_recognition(admin, app, monkeypatch):
+    read = []
+
+    def delete_while_reading(data, quick=False):
+        read.append(data)
+        with app.state.ctx.db.transaction() as conn:
+            conn.execute("DELETE FROM documents")
+        return "SPAR"
+
+    monkeypatch.setattr(ocr, "ocr_image", delete_while_reading)
+    files = [("files", (f"{i}.jpg", jpeg_bytes(unique=True), "image/jpeg")) for i in range(3)]
+    assert admin.client.post("/api/docs", data={"visibility": "private"}, files=files).status_code == 200
+    app.state.ctx.ocr.wait(60)
+    assert len(read) == 1

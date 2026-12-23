@@ -381,7 +381,7 @@ def test_infinite_quantity_does_not_break_the_list(app, family, monkeypatch):
 
     doc_id = store_raw(app, {"items": [{"name": "Milch", "qty": float("inf"), "price": "5.00"}]})
     assert assert_everything_loads(family, doc_id)["items"] == [{"name": "Milch", "qty": 1, "price": "5.00"}]
-    monkeypatch.setattr(ocr, "recognize", lambda pages: f"BILLA\nBrot 2,00\nMilch\n{'9' * 400} x 1,00 5,00\nSUMME 7,00")
+    monkeypatch.setattr(ocr, "recognize", lambda pages, **_: f"BILLA\nBrot 2,00\nMilch\n{'9' * 400} x 1,00 5,00\nSUMME 7,00")
     doc_id = store_raw(app, {}, "neu.png")
     meta = family[0].client.get(f"/api/docs/{doc_id}").json()["meta"]
     assert meta["amount"] == "7.00" and meta["items"][0]["name"] == "Brot"

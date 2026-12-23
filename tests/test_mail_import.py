@@ -1,6 +1,7 @@
 """E-Mail-Import mit einem nachgebauten IMAP-Server."""
 import imaplib
 import io
+import time
 from email.message import EmailMessage
 
 import pytest
@@ -522,6 +523,8 @@ def test_invoice_in_mail_text_becomes_pdf(app, admin):
 def test_mail_pdf_loads_nothing_from_outside(monkeypatch):
     import email
 
+    from PIL import Image
+
     from app import mail_pdf
     from app.mail_import import _text
     calls = []
@@ -530,6 +533,7 @@ def test_mail_pdf_loads_nothing_from_outside(monkeypatch):
     msg = email.message_from_bytes(html_mail("Rechnung", '<link rel="stylesheet" href="https://x.example/a.css">'
                                              '<img src="https://x.example/p.gif"><img src="file:///etc/passwd">Summe 5,00 €'))
     kind, content = mail_pdf.body(msg)
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", Image.MAX_IMAGE_PIXELS)  # _render ändert es, danach zurücksetzen
     # im selben Prozess umwandeln, damit der Fallen-Opener greift (to_pdf nutzt einen eigenen Prozess)
     assert mail_pdf._render(mail_pdf._job(msg, kind, content, _text))[:5] == b"%PDF-"
     assert calls == []
@@ -1232,6 +1236,19 @@ def test_broken_subject_from_an_older_version_does_not_block_the_app(app, admin)
     assert "Fwd: Rechnung ?: Kein PDF- oder Bild-Anhang" in [w["text"] for w in r.json()["user"]["warnings"]]
 
 
+def test_long_file_names_do_not_flood_the_hint(app, admin):
+    """Der Grund steht als Hinweis auf der Startseite und wird dort übersetzt: Überlange Namen hielten den Browser minutenlang an."""
+    name = "AGB " + ": . Letztes gutes Backup am " * 40
+    parts = [(text_pdf(f"AGB {i}"), "application", "pdf", f"{name}{i}.pdf", False) for i in range(8)]
+    _, mail = mailbox(app, admin, {"INBOX": {b"1": message("Ihre Rechnung", parts=parts)}})
+    assert mail.run()["skipped"] == 1
+    (entry,) = mail.config()["skipped_log"]
+    assert entry["reason"].startswith("Nur Beilagen, keine Rechnung: AGB") and len(entry["reason"]) == 500
+    assert max(map(len, entry["parts"])) < 250
+    mail.update_account("1", skipped_log=[{**entry, "reason": "x" * 60_000}])  # Eintrag einer älteren Version
+    assert len(mail.warnings()[0]["text"]) < 800
+
+
 def test_long_address_does_not_shrink_the_pdf():
     import email
 
@@ -1640,7 +1657,7 @@ def test_lone_surrogates_in_mail_headers(app, family, monkeypatch):
     """Kaputte Kopfzeilen (utf-7) ergeben einzelne Surrogate, die sich nicht als JSON ausliefern lassen."""
     from app import ocr
 
-    monkeypatch.setattr(ocr, "recognize", lambda pages: "")
+    monkeypatch.setattr(ocr, "recognize", lambda pages, **_: "")
     admin, anna = family
     subject = (b"Subject: BETREFF", b"Subject: =?utf-7?Q?Rechnung_+2AA-?=")
     pdf = (pdf_bytes(), "application", "pdf", "r.pdf", False)
@@ -1702,3 +1719,87 @@ def test_locked_database_while_checking_attachments_is_retried(app, admin, monke
         r = start_import(app, admin, fake)
         assert (r["ok"], r["imported"], r["skipped"]) == (False, 0, 0) and not fake.seen
     assert app.state.ctx.mail.run()["imported"] == 1
+
+
+HEAD = b"From: evil@x.example\r\nSubject: Rechnung\r\nMIME-Version: 1.0\r\n"
+MIXED = b"Content-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\n"
+
+
+@pytest.mark.parametrize("raw", [
+    HEAD + MIXED + b"Content-Type: text/plain\r\n" + b":\r\n" * 1_100_000 + b"\r\nx\r\n",  # viele Zeilen
+    HEAD + b"\r\n" + b"\r" * 1_100_000,
+    HEAD + MIXED + b"\r\n--x\r\n" * 2000,  # viele Teile
+    HEAD + b"Content-Type: message/delivery-status\r\n\r\n" + b"a: b\n\n" * 2000,
+    nested_mail(200) + b"\r\n" * 900_000,  # jede Zeile gegen jeden offenen Trenner
+], ids=["Zeilen", "CR", "Teile", "Zustellbericht", "verschachtelt"])
+def test_mail_bombs_are_refused_and_do_not_block_the_mailbox(app, admin, raw):
+    good = message("Rechnung", parts=[(pdf_bytes(), "application", "pdf", "r.pdf", False)])
+    fake = FakeImap({b"1": raw, b"2": good})
+    t = time.monotonic()
+    r = start_import(app, admin, fake)
+    assert time.monotonic() - t < 10
+    assert (r["ok"], r["imported"], r["skipped"]) == (True, 1, 1), r
+    (entry,) = first(admin)["skipped_log"]
+    assert entry["reason"] == "Nachricht konnte nicht gelesen werden" and b"1" in fake.seen
+
+
+def test_defects_do_not_pile_up():
+    from app.mail_import import attachments, parse
+    msg = parse(HEAD + MIXED + b"Content-Type: text/plain\r\n" + b":\r\n" * 1000 + b"\r\nx\r\n")
+    assert [p.defects for p in msg.walk()] == [[], []]
+    big = message("Rechnung", parts=[(b"%PDF-" + b"x" * 20_000_000, "application", "pdf", "r.pdf", False)])
+    assert len(attachments(parse(big))[0][0]) == 20_000_005  # große, normale Mail
+
+
+def imap_server(answer):
+    """IMAP-Server für genau eine Verbindung; answer(cmd) liefert die Zeilen vor dem abschließenden OK."""
+    import socket
+    import threading
+    srv = socket.create_server(("127.0.0.1", 0))
+
+    def serve():
+        with srv, srv.accept()[0] as conn, conn.makefile("rb") as lines:
+            conn.sendall(b"* OK hallo\r\n")
+            try:
+                for line in lines:
+                    tag, cmd = line.split(b" ", 1)
+                    if cmd.startswith(b"CAPABILITY"):
+                        conn.sendall(b"* CAPABILITY IMAP4REV1\r\n")
+                    for part in answer(cmd):
+                        conn.sendall(part)
+                    conn.sendall(tag + b" OK fertig\r\n")
+            except OSError:
+                pass  # der Client hat aufgelegt
+
+    threading.Thread(target=serve, daemon=True).start()
+    return srv.getsockname()[1]
+
+
+@pytest.mark.parametrize("flood", [
+    lambda: iter([b"* 1 FETCH (UID 1 BODY[] {3000000}\r\n"] + [b"x" * 100_000] * 30 + [b")\r\n"]),
+    lambda: iter([b"* 1 FETCH (UID 1 BODY[] {600000}\r\n" + b"x" * 600_000 + b")\r\n"] * 5),
+    lambda: iter([b"* 1 EXISTS\r\n" * 1000] * 100)], ids=["ein Stück", "viele Stücke", "viele Zeilen"])
+def test_mail_server_cannot_send_more_than_the_limit(monkeypatch, flood):
+    """Die Größe, die der Server vorher nennt, kann falsch sein."""
+    import imaplib
+
+    from app import mail_import
+    monkeypatch.setattr(mail_import, "MAX_ANSWER", 1024 * 1024)
+    ok = b"* 1 FETCH (UID 1 BODY[] {900000}\r\n" + b"y" * 900_000 + b")\r\n"
+    port = imap_server(lambda cmd: flood() if b"FETCH 2" in cmd else iter([ok]) if b"FETCH" in cmd else iter([]))
+    conn = mail_import._Imap("127.0.0.1", port, timeout=10)
+    conn.login("x", "y")
+    conn.state = "SELECTED"
+    for _ in range(3):  # die Grenze gilt je Befehl
+        assert len(conn.uid("FETCH", b"1", "(BODY.PEEK[])")[1][0][1]) == 900_000
+    with pytest.raises(imaplib.IMAP4.abort, match="zu groß"):
+        conn.uid("FETCH", b"2", "(BODY.PEEK[])")
+    conn.shutdown()
+
+
+def test_message_larger_than_announced_is_refused(app, admin, monkeypatch):
+    from app import mail_import
+    monkeypatch.setattr(mail_import, "MAX_MESSAGE", 5000)
+    monkeypatch.setattr(mail_import, "_size_and_header", lambda conn, uid: (1000, None))
+    r = start_import(app, admin, FakeImap({b"1": message("Rechnung") + b"x" * 5000}))
+    assert (r["ok"], r["imported"], r["skipped"]) == (True, 0, 1), r

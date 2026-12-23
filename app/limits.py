@@ -11,6 +11,11 @@ import subprocess
 MEMORY = 2 * 1024 ** 3
 FILE = 1024 ** 3  # /tmp liegt auf Unraid im Arbeitsspeicher (2 GB)
 
+# Größe einer Anfrage. FastAPI liest und zerlegt JSON, bevor die Anmeldung geprüft wird, und belegt dabei rund das
+# Fünfzigfache an Speicher: ohne Grenze legt eine einzige Anfrage den Server lahm.
+BODY = 256 * 1024
+OWN_BODY = 1024 ** 4  # Uploads zählen selbst mit (_read_upload_form, restore_upload)
+
 
 def run(cmd: list[str], timeout: float, memory: int = MEMORY, file: int = FILE,
         check: bool = False) -> subprocess.CompletedProcess:

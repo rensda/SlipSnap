@@ -526,18 +526,19 @@ def _slug(name: str) -> str:
 
 
 # Rechnung als Mailtext: mail_pdf setzt „Von/Datum/Betreff“ darüber; aus Outlook weitergeleitet folgt ein zweiter Kopf
-MAIL_FROM = re.compile(r"\s*Von:?\s+(.*?)\s*<?([^<>\s@]+)@([\w-]+(?:\.[\w-]+)+)>?\s*")
+# Leerraum hier und beim Händler mit „*+“/„++“ (ohne Zurückgehen), sonst dauert eine Zeile voller Leerzeichen Sekunden
+MAIL_FROM = re.compile(r"\s*+Von:?\s++(.*?)\s*+<?([^<>\s@]+)@([\w-]+(?:\.[\w-]+)+)>?\s*")
 MAIL_HEAD = re.compile(r"\s*(?:Von|Datum|Gesendet|An|Betreff)\b")
 MAIL_ROLE = re.compile(r"(?:^|[\s_-]+)(?:support|kunden(?:service|dienst)|rechnung(?:en)?|tickets|team|billing|no-?reply|newsletter)$|"
                        r"\.(?:at|de|com|eu|ch)$", re.I)
 FREEMAIL = {"gmail", "googlemail", "gmx", "yahoo", "outlook", "hotmail", "icloud", "live", "aon", "chello", "web", "me"}
 
 
-def _mail_merchant(lines: list[str], people: tuple[str, ...]) -> str | None:
+def _mail_merchant(lines: list[str], people: tuple[str, ...], depth: int) -> str | None:
     """Absender der Mail – hat sie jemand aus der Familie weitergeleitet, zählt nur der Inhalt darunter."""
     head = [l for l in lines[:14] if MAIL_HEAD.match(l)]
     body = "\n".join([l for l in lines[:14] if not MAIL_HEAD.match(l)] + lines[14:])
-    label = re.search(r"^[ \t]*Händler[ \t]*:?[ \t]+(\S.{2,59}?)[ \t]*$", body, re.I | re.M)  # Zahlungsdienst nennt den Händler
+    label = re.search(r"^[ \t]*+Händler[ \t]*+:?[ \t]*+(?<=[ \t])(\S.{1,58}\S)[ \t]*+$", body, re.I | re.M)  # Zahlungsdienst nennt den Händler
     if label and WORD.search(label[1]) and not _is_person(label[1], people) and not re.search(r"^(?:nr|id|nummer)\b|\s{3}", label[1], re.I):
         return label[1]
     private = None
@@ -555,17 +556,18 @@ def _mail_merchant(lines: list[str], people: tuple[str, ...]) -> str | None:
         if len(domain) > 1 and domain[-1] in ("co", "or", "gv", "ac"):
             domain.pop()
         return shop or (name if WORD.search(name) else _domain_name(domain[-1]))[:60]
-    return find_merchant(body, people) or private
+    return find_merchant(body, people, depth + 1) or private
 
 
-def find_merchant(text: str, people: tuple[str, ...] = ()) -> str | None:
+def find_merchant(text: str, people: tuple[str, ...] = (), depth: int = 0) -> str | None:
+    """depth: wie oft die Mail schon als weitergeleitet erkannt wurde"""
     all_lines = [l for l in text.splitlines() if l.strip()]
     words = {name for name in SHOP_WORDS if just_a_word(name, text)}
     if any(map(ADDRESS.search, all_lines[1:2])):
         words.discard(all_lines[0].strip().upper())  # ganz oben, gleich darunter die Anschrift: der Laden selbst
     all_lines = [l for l in all_lines if l.strip().upper() not in words]
-    if all_lines and MAIL_FROM.fullmatch(all_lines[0]):
-        return _mail_merchant(all_lines, people)
+    if all_lines and depth < 5 and MAIL_FROM.fullmatch(all_lines[0]):
+        return _mail_merchant(all_lines, people, depth)
     head = all_lines[:8]  # Händler steht oben
     found = known_merchant(head[:4])
     if found:

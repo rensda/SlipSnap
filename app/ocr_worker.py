@@ -108,7 +108,7 @@ class OcrWorker:
                         conn.execute("UPDATE document_pages SET has_thumb=1 WHERE document_id=? AND page_no=?",
                                      (doc_id, p["page_no"]))
 
-        text = ocr.recognize(contents)
+        text = ocr.recognize(contents, cancelled=lambda: self._outdated(doc_id, dek))
         found = extract.extract(text, self._people())
         if self._outdated(doc_id, dek):
             return  # inzwischen „nur für mich“: nicht mehr als „für alle“ an die KI senden; der neue Auftrag macht weiter

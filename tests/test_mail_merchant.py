@@ -1,4 +1,6 @@
 """Händler von Rechnungen aus dem Mailtext (SlipSnap setzt „Von/Datum/Betreff“ darüber) und das Wort „netto“."""
+import time
+
 import pytest
 from PIL import Image
 
@@ -82,3 +84,25 @@ def test_netto_column_is_no_logo(monkeypatch, tmp_path):
     monkeypatch.setattr(ocr, "_tesseract", lambda src, psm: "Netto\nUSt\n")
     assert ocr._inverted_logo(img, tmp_path, "Muster Handel\nBetrag netto 20,00") is None
     assert ocr._inverted_logo(img, tmp_path, "Filiale 12\nMilch 1,19") == "NETTO"
+
+
+@pytest.mark.parametrize("lines", [
+    ["Von:" + " " * 490 + "x"] * 13,
+    ["Händler" + " " * 240 + "x" + " " * 245 + "y"] * 385,
+    ["Händler" + "\t" * 200 + "x" + "\t " * 145 + "y"] * 385,
+    ["Von: a@gmail.com"] * 11_000,
+], ids=["absender", "händler", "händler-tabs", "nur-absender"])
+def test_long_gaps_do_not_freeze_the_server(lines):
+    """Ein regulärer Ausdruck hält alle anderen Anfragen auf, solange er sucht."""
+    start = time.monotonic()
+    extract.find_merchant(extract.bounded("\n".join(["Von: x@gmail.com", *lines])), PEOPLE)
+    assert time.monotonic() - start < 1
+
+
+@pytest.mark.parametrize("line, name", [
+    ("Händler Muster Shop GmbH", "Muster Shop GmbH"),
+    ("  Händler:   Muster Shop GmbH   ", "Muster Shop GmbH"),
+    ("Händler\t:\tMuster Shop", "Muster Shop"),
+])
+def test_payment_service_names_the_merchant(line, name):
+    assert extract.find_merchant(f"Von: Zahlfix <beleg@zahlfix.example>\n\n{line}\nBetrag 12,00 €", PEOPLE) == name

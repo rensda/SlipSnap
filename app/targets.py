@@ -15,6 +15,7 @@ import os
 import posixpath
 import shutil
 import socket
+import threading
 import time
 from pathlib import Path
 
@@ -23,10 +24,20 @@ from .cloud import CloudError
 
 PREFIX = "SlipSnap-Backup-"
 SUFFIX = ".slipsnap"
+LIST_MAX, LIST_TIME = 100_000, 300  # Einträge und Sekunden je Verzeichnisliste
 
 
 def _is_backup(name: str) -> bool:
     return name.startswith(PREFIX) and name.endswith(SUFFIX)
+
+
+def _bounded(entries):
+    """Verzeichnisliste mit Obergrenze: Ein Server, der endlos Einträge liefert, hielte sonst alle Backups auf."""
+    end = time.monotonic() + LIST_TIME
+    for n, entry in enumerate(entries):
+        if n >= LIST_MAX or time.monotonic() > end:
+            raise CloudError("Zu viele Dateien im Backup-Ordner")
+        yield entry
 
 
 def _is_secret(f: dict) -> bool:
@@ -288,8 +299,13 @@ class SftpTarget(Target):
     def _dir(self) -> str:
         return self.config()["path"].rstrip("/") or "/"
 
-    def _with(self, fn):
+    def _with(self, fn, limit: float = 0):
+        """fn mit einer Verbindung ausführen; mit limit wird sie nach so vielen Sekunden getrennt."""
         t, sftp = self._connect()
+        timer = threading.Timer(limit, t.close)
+        timer.daemon = True
+        if limit:
+            timer.start()
         try:
             return fn(sftp)
         except CloudError:
@@ -297,12 +313,15 @@ class SftpTarget(Target):
         except Exception as exc:  # noqa: BLE001
             raise CloudError(f"SFTP-Fehler: {exc}") from exc
         finally:
+            timer.cancel()
             sftp.close()
             t.close()
 
     def _list_raw(self) -> list[dict]:
+        # listdir_iter statt listdir_attr: das glaubt dem Server jede Anzahl. „.“ überspringt es, dafür die Zeitgrenze
         return self._with(lambda s: [{"id": a.filename, "name": a.filename, "size": a.st_size or 0, "created": None}
-                                     for a in s.listdir_attr(self._dir())])
+                                     for a in _bounded(s.listdir_iter(self._dir(), read_aheads=1))
+                                     if a.filename.startswith(PREFIX)], LIST_TIME)
 
     def _put_bytes(self, name: str, data: bytes) -> None:
         self._with(lambda s: s.putfo(io.BytesIO(data), posixpath.join(self._dir(), name), confirm=True))
@@ -388,8 +407,8 @@ class SmbTarget(Target):
     def _list_raw(self) -> list[dict]:
         def go(smb):
             out = []
-            for e in smb.scandir(self._unc()):
-                if e.is_file():
+            for e in _bounded(smb.scandir(self._unc())):
+                if e.name.startswith(PREFIX) and e.is_file():
                     out.append({"id": e.name, "name": e.name, "size": e.stat().st_size, "created": None})
             return out
         return self._with(go)

@@ -14,6 +14,7 @@ from . import (routes_admin, routes_ai, routes_audit, routes_auth, routes_backup
 from .backup import cleanup as cleanup_backups
 from .config import Settings, load_settings
 from .context import AppContext
+from .limits import BODY
 
 STATIC = Path(__file__).parent / "static"
 UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
@@ -26,7 +27,8 @@ CSP = (
 
 def create_app(settings: Settings | None = None, start_scheduler: bool = True) -> FastAPI:
     settings = settings or load_settings()
-    app = FastAPI(title="SlipSnap", version=settings.version, docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="SlipSnap", version=settings.version, docs_url=None, redoc_url=None, openapi_url=None,
+                  max_body_size=BODY)
     cleanup_backups(settings)  # vor dem Öffnen der Datenbank: das gelingt auf einer vollen Platte nicht
     app.state.ctx = AppContext.create(settings)
     if start_scheduler:

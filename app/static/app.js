@@ -103,6 +103,8 @@ function trMsg(text, part = false) {
   if (typeof hit === "string") return hit;
   if (/^\d\d\.(0[1-9]|1[0-2])\.\d{4}$/.test(text)) return fmtDate(text.split(".").reverse().join("-"));
   if (/^\d+,\d+$/.test(text)) return text.replace(",", ".");
+  // Muster mit drei Lücken brauchen bei langem Text (Dateinamen aus Mails) Minuten, so lange steht die ganze App
+  if (text.length > 1000) return text;
   trMsg.patterns = trMsg.patterns || Object.entries(EN.server).filter(([k]) => k.includes("{0}"))
     .sort(([a], [b]) => b.length - a.length)
     .map(([k, v]) => [new RegExp(`^${k.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(/\{\d\}/g, "([^]+?)")
@@ -438,10 +440,11 @@ function sessionLost() {
   closeSheets(); route();
 }
 
-function signedIn() {
+async function signedIn() {
+  await loadShared(); // Geteiltes gleich abholen: im Cache fände es sonst der nächste Benutzer
   const other = state.last && state.last !== state.user.id;
   const open = state.capture.length || state.shared.length || state.uploads.length || state.draft;
-  const back = (!other && state.back) || "#/";
+  const back = (!other && (state.back || (state.shared.length && "#/erfassen"))) || "#/";
   state.back = "";
   if (other || (state.build !== state.version && !open)) {
     // Ganz neu laden: Jemand anderer soll nichts vom Vorigen vorfinden (Fotos, Eingaben, Suche), und nach einem
