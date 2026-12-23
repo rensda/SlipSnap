@@ -254,9 +254,13 @@ def _remember(ctx, checks: dict) -> None:
 
 
 def damaged_text(ctx) -> str | None:
-    """Welche Belege fehlen oder beschädigt sind, für Administratoren: Titel nur von Dokumenten „für alle“, von
-    privaten nur die Anzahl je Besitzer."""
-    ids = backup_config(ctx).get("damaged") or {}
+    """Welche Belege fehlen oder beschädigt sind, für Administratoren."""
+    return which_documents(ctx, backup_config(ctx).get("damaged") or {})
+
+
+def which_documents(ctx, ids) -> str | None:
+    """Dokumente für einen Hinweis an Administratoren aufzählen: Titel nur von Dokumenten „für alle“, von privaten nur
+    die Anzahl je Besitzer. None, wenn es keines davon mehr gibt."""
     if not ids:
         return None
     with ctx.db.connect() as conn:

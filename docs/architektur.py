@@ -98,13 +98,13 @@ box(40,505,200,105,"iCloud Drive","Download the backup on the phone and save it 
 
 group(300,70,740,880,"Unraid server (home network)","ext")
 cont=group(320,105,700,575,"SlipSnap container · ghcr.io/rensda/slipsnap · Python 3.14 · runs as 99:100 · read-only","app")
-uv=box(340,145,660,50,"Uvicorn + FastAPI · HTTPS :8443","CSP · origin check on write requests · sessions in memory only · notices for admins (certificate, backup, disk)")
+uv=box(340,145,660,50,"Uvicorn + FastAPI · HTTPS :8443","CSP · origin check on write requests · sessions in memory only · notices for admins (certificate, backup, malware, disk)")
 box(340,215,206,115,"Sign-in","Passkeys, users and admin, recovery key, upload key")
 box(567,215,206,115,"Documents","Capture, categories, types, year/month, smart search, favorites, trends, trash, audit log")
 box(794,215,206,115,"Export","PDF (searchable), print, ZIP with PDFs + CSV overview")
 prep=box(340,350,206,130,"Processing on capture","Disarm PDFs · decode image, strip EXIF/GPS · duplicates via SHA-256 · stored encrypted right away")
 ocrw=box(567,350,206,130,"OCR worker","Rotate, deskew and crop photo to the paper (OpenCV) without losing text, max. 3000 px · RapidOCR (ONNX) + Tesseract, Poppler · merchant, date, amount, type, category · RKSV code (zxing-cpp) · optional AI")
-bg=box(794,350,206,130,"Background services","Email import (IMAP): skip T&Cs etc., invoice in mail body → PDF (WeasyPrint, loads nothing remote) · scheduled backups with catch-up and receipt check · trash (30 days)")
+bg=box(794,350,206,130,"Background services","Email import (IMAP): skip T&Cs etc., invoice in mail body → PDF (WeasyPrint, loads nothing remote) · scheduled backups with catch-up and receipt check · scheduled virus scan · trash (30 days)")
 cr=box(340,500,660,136,"Encryption (AES-256-GCM · HKDF · Argon2id)",col="crypto",lines=[
  "• Master key (/keys) → database key (SQLCipher) and family key",
  "• User key per person, in memory only: via passkey, passphrase, recovery key or upload key",

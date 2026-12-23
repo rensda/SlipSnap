@@ -79,12 +79,15 @@ def set_passphrase(body: Passphrase, c: AppContext = Depends(ctx), _: CurrentUse
     return {"ok": True}
 
 
-class Schedule(BaseModel):
+class Timing(BaseModel):
     enabled: bool
     freq: Literal["daily", "weekly", "monthly"] = "daily"
     weekday: int = Field(default=0, ge=0, le=6)
     day: int = Field(default=1, ge=1, le=28)
     hour: int = Field(ge=0, le=23)
+
+
+class Schedule(Timing):
     keep: int = Field(ge=1, le=365)
 
 
