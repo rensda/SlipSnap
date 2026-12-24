@@ -211,3 +211,14 @@ def test_export_before_processing_is_upright(admin, app, slow, held, monkeypatch
     monkeypatch.setattr(export, "_image_pdf", lambda data: seen.append(Image.open(io.BytesIO(data)).size))
     assert admin.client.get(f"/api/docs/{doc_id}/export.pdf").status_code == 200
     assert seen == [(800, 1200)]
+
+
+@pytest.mark.parametrize("fmt, size", [("JPEG", 40), ("GIF", 40), ("GIF", 70_000)])
+def test_comment_in_the_photo_is_not_kept(admin, fmt, size):
+    """Der Kommentar einer Bilddatei kann z. B. einen Ort enthalten. Ein sehr langer führte zum Fehler 500."""
+    buf = io.BytesIO()
+    Image.new("RGB", (300, 400), (120, 90, 60)).save(buf, fmt, comment=b"GEHEIM" + b"x" * size)
+    assert b"GEHEIM" in buf.getvalue()
+    url = f"/api/docs/{_save(admin, (f'a.{fmt.lower()}', buf.getvalue(), f'image/{fmt.lower()}'))}"
+    for thumb in (0, 1):
+        assert b"GEHEIM" not in admin.client.get(f"{url}/pages/1", params={"thumb": thumb}).content

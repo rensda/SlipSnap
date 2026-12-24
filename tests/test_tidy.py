@@ -534,3 +534,16 @@ def test_old_photos_do_not_fill_the_memory(admin, app, monkeypatch):
     for url in urls:
         assert admin.client.post(f"{url}/pages/1/crop").json() == {"changed": True}
     assert [admin.client.post(f"{url}/pages/1/uncrop").status_code for url in urls] == [404, 404, 200]
+
+
+def test_only_who_cropped_gets_the_old_photo_back(family, app, monkeypatch):
+    """Erst zugeschnitten, dann für alle freigegeben: Was weggeschnitten ist, sehen die anderen nicht."""
+    admin, anna = family
+    url = upload_untidied(admin, app, monkeypatch, jpeg_bytes(unique=True))
+    crop_by_half(monkeypatch)
+    assert admin.client.post(f"{url}/pages/1/crop").json() == {"changed": True}
+    assert admin.client.patch(url, json={"visibility": "shared"}).status_code == 200
+    cut = anna.client.get(f"{url}/pages/1").content
+    assert anna.client.post(f"{url}/pages/1/uncrop").status_code == 404
+    assert anna.client.get(f"{url}/pages/1").content == cut
+    assert admin.client.post(f"{url}/pages/1/uncrop").status_code == 200  # der Besitzer kann es weiterhin

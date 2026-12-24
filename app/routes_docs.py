@@ -1281,7 +1281,7 @@ async def crop_page(doc_id: str, page_no: int, c: AppContext = Depends(ctx), use
     if row["ocr_status"] == "pending":  # die Texterkennung schneidet gerade selbst zu
         raise busy
     try:
-        changed = await _in_upload_slot(c.ocr.crop, doc_id, dek, page_no)
+        changed = await _in_upload_slot(c.ocr.crop, doc_id, dek, page_no, user.id)
     except ocr_worker.Outdated:
         raise busy from None
     if changed:
@@ -1294,7 +1294,7 @@ async def uncrop_page(doc_id: str, page_no: int, c: AppContext = Depends(ctx), u
     """Zuschneiden rückgängig machen."""
     with c.db.connect() as conn:
         row, dek = _load(c, user, conn, doc_id)
-    if not await _in_upload_slot(c.ocr.uncrop, doc_id, dek, page_no):
+    if not await _in_upload_slot(c.ocr.uncrop, doc_id, dek, page_no, user.id):
         raise HTTPException(404, "Das alte Foto ist nicht mehr gespeichert")
     _log_photo(c, user, row)
     return {"ok": True}

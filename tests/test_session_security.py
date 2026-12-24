@@ -1,4 +1,5 @@
 """Sitzungen: andere Geräte abmelden, kurze Lebensdauer nicht angemeldeter Sitzungen."""
+import threading
 import time
 
 import pytest
@@ -6,8 +7,9 @@ from webauthn.helpers import bytes_to_base64url
 
 from conftest import new_client
 
+from app import keys
 from app import sessions as sessions_mod
-from app.sessions import SessionStore
+from app.sessions import COOKIE, SessionStore
 
 
 def _second_device(app, person):
@@ -117,3 +119,74 @@ def test_unlock_fails_after_passkey_was_deleted(app, prf_added):
     assert thief.client.get("/api/docs").status_code == 401
     # der Vorgang ist beendet, nicht nur dieser Versuch
     assert thief.client.post("/api/unlock", json={"passphrase": "sehr-geheim-123"}).status_code == 400
+
+
+@pytest.mark.parametrize("path, body", [
+    ("/api/upload-token", None), ("/api/recovery-code", None), ("/api/passphrase", {"passphrase": "vom-dieb-gesetzt"})])
+def test_waiting_request_of_a_revoked_session_changes_nothing(app, admin, path, body):
+    """Gestohlenes Handy: Seine Anfrage wartet auf die Datenbank, während das andere Gerät es abmeldet."""
+    c = app.state.ctx
+    thief = _second_device(app, admin)
+
+    def wraps():
+        with c.db.connect() as conn:
+            return [tuple(r) for r in conn.execute("SELECT kind, wrapped FROM key_wraps ORDER BY kind")]
+    before = wraps()
+    answer = []
+    with c.db.transaction():
+        t = threading.Thread(target=lambda: answer.append(thief.post(path, json=body)))
+        t.start()
+        time.sleep(0.5)  # angemeldet war die Sitzung noch, jetzt wartet die Anfrage
+        assert t.is_alive()
+        c.sessions.delete_user(1, keep=admin.client.cookies.get(COOKIE))
+    t.join(20)
+    assert answer[0].status_code == 401
+    assert wraps() == before
+    assert admin.client.get("/api/docs").status_code == 200
+
+
+def test_other_devices_are_signed_out_before_the_change_is_visible(app, admin, monkeypatch):
+    """Sonst käme zwischen Commit und Abmelden noch eine wartende Anfrage der alten Sitzung dran."""
+    c = app.state.ctx
+    assert admin._register(admin.client.post("/api/passkeys/begin")).status_code == 200
+    first, second = [p["id"] for p in admin.client.get("/api/passkeys").json()["passkeys"]]
+    real, inside = c.sessions.delete_user, []
+
+    def delete_user(*args, **kwargs):
+        with c.db.connect() as conn:
+            conn.execute("PRAGMA busy_timeout=0")
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute("ROLLBACK")
+                inside.append(False)
+            except Exception as exc:  # noqa: BLE001
+                inside.append("locked" in str(exc))
+        real(*args, **kwargs)
+    monkeypatch.setattr(c.sessions, "delete_user", delete_user)
+    assert admin.client.post("/api/passphrase", json={"passphrase": "neu-und-geheim-1"}).status_code == 200
+    assert admin.client.post("/api/recovery-code").status_code == 200
+    assert admin.client.delete(f"/api/passkeys/{first}").status_code == 200
+    assert admin._register(admin.client.post("/api/passkeys/begin"), "noch-eine-passphrase").status_code == 200
+    assert admin.client.delete(f"/api/users/1/passkeys/{second}").status_code == 200
+    assert inside == [True] * 5
+
+
+def test_old_recovery_code_fails_when_renewed_meanwhile(app, admin, monkeypatch):
+    real, renewed = keys.unwrap, []
+
+    def unwrap(conn, user_id, kind, *args):
+        found = real(conn, user_id, kind, *args)
+        if kind == "recovery" and not renewed:  # gleich nach der ersten Prüfung
+            renewed.append(admin.client.post("/api/recovery-code").status_code)
+        return found
+    monkeypatch.setattr(keys, "unwrap", unwrap)
+    other = new_client(app)
+    r = other.post("/api/recover", json={"username": "rene", "recovery_code": admin.recovery_code})
+    assert renewed == [200] and r.status_code == 401
+    assert other.get("/api/docs").status_code == 401
+
+
+@pytest.mark.parametrize("number", ["9" * 30, "²", "-1", ""])
+def test_impossible_upload_keys_are_401(app, number):
+    r = new_client(app).post("/api/inbox", headers={"Authorization": f"Bearer ss1_{number}_x".encode()})
+    assert r.status_code == 401
