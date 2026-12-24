@@ -152,6 +152,15 @@ def _amounts(line: str) -> list[Decimal]:
     return [a for a in (_to_decimal(*m.groups()) for m in AMOUNT.finditer(line)) if a is not None]
 
 
+# einmal übersetzt: find_amount fragt das für jede Zeile
+_STRONG_TOTAL = re.compile(r"zu\s*zahlen|zahlungsbetrag|gesamtbetrag|rechnungsbetrag|endbetrag|gesamtsumme", re.I)
+_INCLUDED = re.compile(r"\bin(k|c)l", re.I)
+_PART_WORD = re.compile(r"\b(bar(?:zahlung)?|karte|\w*karten(?:preis)?|gegeben|rückgeld|retour|mwst|ust|netto)\b", re.I)
+_SUBTOTAL = re.compile(r"zwischensumme|subtotal", re.I)
+_PREPAID = re.compile(r"auftragssumme|bereits\s*bezahlt", re.I)
+_TIP = re.compile(r"\b(trinkgeld|tip)\b", re.I)
+
+
 def find_amount(text: str) -> Decimal | None:
     lines = [_fix_total_words(l) for l in tidy_numbers(text).splitlines() if l.strip()]
     candidates: list[tuple[int, Decimal]] = []  # (Gewicht des Begriffs, Betrag)
@@ -180,19 +189,17 @@ def find_amount(text: str) -> Decimal | None:
             weight = 1
         else:
             # stärkere Begriffe zuerst
-            weight = 3 if re.search(r"zu\s*zahlen|zahlungsbetrag|gesamtbetrag|rechnungsbetrag|endbetrag|gesamtsumme", line, re.I) \
-                and not skonto else 2
-            if weight < 3 and not re.search(r"\bin(k|c)l", line, re.I) and re.search(
-                    r"\b(bar(?:zahlung)?|karte|\w*karten(?:preis)?|gegeben|rückgeld|retour|mwst|ust|netto)\b", line, re.I):
+            weight = 3 if _STRONG_TOTAL.search(line) and not skonto else 2
+            if weight < 3 and not _INCLUDED.search(line) and _PART_WORD.search(line):
                 weight = 1
-            if re.search(r"zwischensumme|subtotal", line, re.I):
+            if _SUBTOTAL.search(line):
                 weight = 1  # danach kommen noch Rabatte
             if all(w.lower() == "brutto" for w in TOTAL_WORDS.findall(line)):
                 if GROSS.match(line):
                     gross.append((2, max(amounts)))
                     continue
                 weight = 0
-        if re.search(r"auftragssumme|bereits\s*bezahlt", line, re.I):
+        if _PREPAID.search(line):
             weight = max(weight - 1, 1)  # nur, wenn sonst keine gleich starke Summe da ist
         if weight == 4 and "restbetrag" in line.lower():
             rests.append(max(amounts))
@@ -209,7 +216,7 @@ def find_amount(text: str) -> Decimal | None:
     if any(w for w, _ in candidates):
         # Gasthaus: Bankomat 80,00 = Gesamt 74,80 + Trinkgeld 5,20 -> bezahlt wurden 80,00
         paid = {a for l in lines if PAYMENT_WORDS.search(l) for a in _amounts(l)}
-        tips = [a for l in lines if re.search(r"\b(trinkgeld|tip)\b", l, re.I) for a in _amounts(l)][:20]
+        tips = [a for l in lines if _TIP.search(l) for a in _amounts(l)][:20]
         candidates += [(4, a + t) for _, a in candidates for t in tips if t and a + t in paid]
         best = max(w for w, _ in candidates)
         totals = [a for w, a in candidates if w == best]
@@ -317,6 +324,8 @@ def _names_slip(cell: str) -> bool:
     if len(cell) > 80:
         return False
     core = re.sub(r"[\W_]+", "", AMOUNT.sub("", cell).lower())
+    if len(core) < len("pfandbon") - 1:
+        return False
     core = re.sub(r"(?:nr|vom|datum|uhr|eur|automat|filiale|terminal|stück|stk|wert|betrag|\d)+$", "", core).replace("0", "o")
     chain = _CHAIN.match(core)
     # „Pfandbons“ (Werbetext) und „Leergutbox“ (Ware) sind keine Lesefehler
@@ -387,12 +396,13 @@ def read_slip(text: str) -> dict | None:
     sich selbst so oder listet nur Rückgaben, und kein Posten und kein Betrag spricht dagegen."""
     text = tidy_numbers(text)
     lines = [_fix_total_words(l) for l in text.splitlines() if l.strip()]
-    if not lines or _sold(text) or MAIL_FROM.fullmatch(lines[0]):
+    if not lines or MAIL_FROM.fullmatch(lines[0]):
         return None
-    amounts = [set(_amounts(NO_MONEY.sub(" ", l))) for l in lines]
+    amounts: list[set[Decimal]] = []
     above: set[Decimal] = set()  # über der Überschrift steht höchstens der Gesamtbetrag, nie ein Artikel
     title = None
     for i, line in enumerate(lines):
+        amounts.append(set(_amounts(NO_MONEY.sub(" ", line))))
         if any(map(_names_slip, _cells(line))):
             title = i
             break
@@ -401,6 +411,9 @@ def read_slip(text: str) -> dict | None:
             break
     if title is None and not re.search(r"leerg|pfand", text, re.I) or title is not None and _signed(lines[title]):
         return None  # „Leergutbon -4,20“ zieht eine Kassa ab, der Automat druckt neben den Namen kein Minus
+    if _sold(text):
+        return None
+    amounts += [set(_amounts(NO_MONEY.sub(" ", l))) for l in lines[len(amounts):]]  # erst jetzt: Die meisten Texte sind kein Pfandbon
     sums = [i for i, l in enumerate(lines) if amounts[i] and (i == title or _sum_line(l))]
     # Nach der Summe kommt höchstens Werbung
     end = max((i for i in sums if TOTAL_WORDS.search(lines[i])), default=len(lines) - 1) + 1
