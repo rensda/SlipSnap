@@ -536,3 +536,18 @@ def test_a_typed_amount_is_not_turned_around(app, admin):
 def test_stored_choice_stays(app, admin):
     m = _refreshed(app, admin, SLIP, kind="Rechnung", doc_type_set=True)
     assert (m["doc_type"], m["amount"]) == ("Rechnung", "12.60")
+
+
+def test_no_endless_reading():
+    """„×“ zählt für \\W mit: Eine Reihe davon ließ sich auf unzählige Arten zerlegen und hielt den ganzen Server an."""
+    start = time.process_time()
+    for sign in ("×", "x", " x", " 1", "× ", " stk ", "-"):
+        for n in (24, 2000):  # 24 dauert mit dem Fehler schon messbar, blockiert den Test aber nicht
+            extract.GIVEN_BACK.fullmatch("Leergut " + sign * n + "a")
+    assert time.process_time() - start < 1
+    assert extract.GIVEN_BACK.fullmatch("Leergut 2 × 3 Stk ×")
+    assert read("Leergut " + "×" * 60 + "a 0,25") is not None
+
+
+def test_many_counted_lines_stay_limited():
+    assert len(extract._counted(["2x 0,25 Flasche"] * 5000)) == extract.MAX_ITEMS

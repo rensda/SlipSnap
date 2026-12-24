@@ -173,6 +173,6 @@ def user_passkey_delete(user_id: int, cred_id: str, c: AppContext = Depends(ctx)
         conn.execute("DELETE FROM credentials WHERE id=? AND user_id=?", (raw, user_id))
         revoke_upload_token(conn, user_id)
         left = count - 1
-    # angemeldete Geräte des Benutzers abmelden (beim eigenen Konto alle außer diesem)
-    c.sessions.delete_user(user_id, keep=me.session.sid if user_id == me.id else None)
+        # angemeldete Geräte des Benutzers abmelden (beim eigenen Konto alle außer diesem), vor dem Commit wie in routes_auth
+        c.sessions.delete_user(user_id, keep=me.session.sid if user_id == me.id else None)
     return {"ok": True, "remaining": left}

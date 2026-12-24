@@ -35,7 +35,7 @@ class OcrWorker:
         self._lock = threading.Lock()
         # mit Belegschlüssel: nach dem Umschlüsseln wartet der neue Auftrag hinter dem alten, der dann abbricht
         self._queued: dict[tuple[str, bytes], Future] = {}
-        self._uncropped: OrderedDict[tuple[str, int], tuple[int, str, bytes]] = OrderedDict()
+        self._uncropped: OrderedDict[tuple[str, int], tuple[int, int, str, bytes]] = OrderedDict()
         self.ai_transport = None  # für Tests: httpx-Transport der KI-Erkennung
         ai_vision.set_usage_store(ctx.settings_store)
 
@@ -135,7 +135,7 @@ class OcrWorker:
 
         self._apply(doc_id, dek, text, found, receipt, ai_meta)
 
-    def crop(self, doc_id: str, dek: bytes, page_no: int) -> bool:
+    def crop(self, doc_id: str, dek: bytes, page_no: int, user_id: int) -> bool:
         """Knopf „Zuschneiden“: ein Foto sofort neu drehen, begradigen und zuschneiden, ohne den Text neu zu lesen.
         False, wenn nichts zu tun ist. Das alte Bild bleibt für uncrop() im Arbeitsspeicher, mit dem Belegschlüssel
         verschlüsselt."""
@@ -149,7 +149,7 @@ class OcrWorker:
                 data = self.ctx.files.read_page(doc_id, page_no, dek, gen=gen)
                 done = self._turn(doc_id, dek, gen, page_no, page["mime"], data, stored=False)[1] is not data
                 if done:
-                    self._keep((doc_id, page_no), gen, page["mime"], crypto.encrypt(dek, data, _aad(doc_id, "uncropped")))
+                    self._keep((doc_id, page_no), user_id, gen, page["mime"], crypto.encrypt(dek, data, _aad(doc_id, "uncropped")))
         except Exception:
             if not self._outdated(doc_id, dek):
                 raise
@@ -157,19 +157,20 @@ class OcrWorker:
             raise Outdated
         return done
 
-    def _keep(self, key: tuple[str, int], gen: int, mime: str, data: bytes) -> None:
+    def _keep(self, key: tuple[str, int], user_id: int, gen: int, mime: str, data: bytes) -> None:
         with self._lock:
             self._uncropped.pop(key, None)
-            self._uncropped[key] = gen, mime, data
-            while len(self._uncropped) > 1 and sum(len(d) for _, _, d in self._uncropped.values()) > KEEP_BYTES:
+            self._uncropped[key] = user_id, gen, mime, data
+            while len(self._uncropped) > 1 and sum(len(d) for *_, d in self._uncropped.values()) > KEEP_BYTES:
                 self._uncropped.popitem(last=False)
 
-    def uncrop(self, doc_id: str, dek: bytes, page_no: int) -> bool:
-        """crop() zurücknehmen; False, wenn das alte Bild nicht mehr da ist (Neustart, neuer Belegschlüssel, Platz)."""
+    def uncrop(self, doc_id: str, dek: bytes, page_no: int, user_id: int) -> bool:
+        """crop() zurücknehmen; False, wenn das alte Bild nicht mehr da ist (Neustart, neuer Belegschlüssel, Platz).
+        Nur wer zugeschnitten hat, darf das: Der Beleg kann danach für alle freigegeben worden sein."""
         with self._lock:
-            gen, mime, sealed = self._uncropped.pop((doc_id, page_no), (None, None, None))
-        if sealed is None:
-            return False
+            if self._uncropped.get((doc_id, page_no), (None,))[0] != user_id:
+                return False
+            _, gen, mime, sealed = self._uncropped.pop((doc_id, page_no))
         try:
             data = crypto.decrypt(dek, sealed, _aad(doc_id, "uncropped"))
         except crypto.DecryptionError:

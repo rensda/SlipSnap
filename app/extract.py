@@ -294,7 +294,8 @@ _RETURNED = r"(?:ihr)?(?:leergut|leergebinde|gebinde|(?:einweg|mehrweg|flaschen)
 _GIVEN_BACK = r"(?:rück(?:gabe|nahme)|annahme|retoure?)"
 SLIP_NAME = re.compile(rf"{_RETURNED}(?:{_GIVEN_BACK}(?:bon|beleg)|bon|gutschein)|leergutbeleg")
 # Ohne Überschrift zählen nur Posten, die sicher Rückgabe sind: „Einwegpfand 0,25“ hat jemand bezahlt
-GIVEN_BACK = re.compile(rf"\W*(?:\d+\s*[x×]?\s*)?(?:leergut|leergebinde|{_RETURNED}\W?{_GIVEN_BACK})(?:\W+(?:\d+|stk|stück|[x×]))*\W*", re.I)
+# „×“ steckt schon in \W. Zusätzlich in der Gruppe wären „×××…“ auf unzählige Arten teilbar (endlose Laufzeit)
+GIVEN_BACK = re.compile(rf"\W*(?:\d+\s*[x×]?\s*)?(?:leergut|leergebinde|{_RETURNED}\W?{_GIVEN_BACK})(?:\W+(?:\d+|stk|stück|x))*\W*", re.I)
 CONTAINER = re.compile(r"pfand|leergut|gebinde|\bfl\b|flasche|kiste|kasten|kästen|\bdosen?\b|\bpet\b|einweg|mehrweg|träger|\brahmen\b|\bkeg\b", re.I)
 UNIT_DEPOSIT = Decimal("0.50")  # so viel kostet höchstens das Pfand einer Flasche
 # Bezahlt und versteuert wird nur an der Kassa: Auf einem Einkauf ist der eingelöste Pfandbon bloß eine Zeile
@@ -351,7 +352,7 @@ def _counted(lines: list[str]) -> list[dict]:
     manchmal auch der Name."""
     found = [m for l in lines if (m := ITEM_QTY_FIRST.match(l.strip()) or QTY_ALONE.match(l.strip()))]
     return [{"name": re.sub(rf"\s+{_P}\W*$", "", m[3] or NAMELESS)[:80], "qty": float(m[1]), "price": f"{int(m[1]) * _dec(m[2]):.2f}"}
-            for m in found]
+            for m in found[:MAX_ITEMS]]
 
 
 def _sum_line(line: str) -> bool:

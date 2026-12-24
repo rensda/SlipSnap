@@ -227,7 +227,8 @@ class VirusScanner:
         """Laufende Prüfung oder das letzte Ergebnis für die Dokumente, die der Benutzer sehen kann."""
         job = self.job
         if job and job.running:
-            shown = list(job.parts.copy().values())
+            # nur eigene Dokumente und „für alle“, sonst verrät der Zähler, wie viele private die anderen haben
+            shown = [r for p, r in job.parts.copy().items() if p in (SHARED, str(user_id))]
             return {**_sum(shown), "running": True, "found": [], "error": "", "finished_at": ""}
         parts = self.results()
         shown = [parts[p] for p in (SHARED, str(user_id)) if p in parts]

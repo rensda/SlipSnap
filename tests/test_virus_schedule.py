@@ -331,3 +331,26 @@ def test_scheduler_starts_and_stops_with_the_app(settings):
     assert "virus-scheduler" in names
     ctx.virus._thread.join(10)
     assert not ctx.virus._thread.is_alive()
+
+
+def test_running_scan_counts_only_visible_documents(app, family, scanner, monkeypatch):
+    """Sonst zeigt der Zähler, wie viele private Dokumente die anderen haben."""
+    admin, anna = family
+    _infected(app.state.ctx)
+    _clean(app.state.ctx, 2)
+    entered, go = threading.Event(), threading.Event()
+    real = virusscan.scan_bytes
+
+    def slow(*args):
+        entered.set()
+        assert go.wait(20)
+        real(*args)
+    monkeypatch.setattr(virusscan, "scan_bytes", slow)
+    t = threading.Thread(target=scanner.tick, args=(datetime(2026, 12, 15, 4, 0),))
+    t.start()
+    assert entered.wait(20)
+    try:
+        assert [(_job(p)["running"], _job(p)["total"]) for p in (admin, anna)] == [(True, 1), (True, 2)]
+    finally:
+        go.set()
+        t.join(20)

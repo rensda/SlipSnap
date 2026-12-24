@@ -152,6 +152,7 @@ def open_image(data: bytes) -> Image.Image:
         raise UnsupportedFile("Nur Bilder (JPEG, PNG, HEIC, WebP) und PDFs werden unterstützt") from exc
     if not heif:
         img = ImageOps.exif_transpose(img)
+    img.info.pop("comment", None)  # Pillow schriebe den Kommentar der Bilddatei sonst in jedes neue JPEG
     return img
 
 
