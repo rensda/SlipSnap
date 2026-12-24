@@ -299,9 +299,16 @@ Vorwerk Home & Co. KmG | Verenastr. 39 | Postfach 685 | CH-8832 Wollerau | EU276
 
 
 def cpu_seconds(fn, *args) -> float:
-    start = time.thread_time()
-    fn(*args)
-    return time.thread_time() - start
+    """Schnellster von höchstens drei Läufen: Ein ausgelasteter Rechner braucht für dasselbe manchmal doppelt so lang,
+    quadratische Laufzeit ist dagegen in jedem Lauf zu langsam."""
+    best = float("inf")
+    for _ in range(3):
+        start = time.thread_time()
+        fn(*args)
+        best = min(best, time.thread_time() - start)
+        if best < 1:
+            break
+    return best
 
 
 @pytest.mark.parametrize("text", [
