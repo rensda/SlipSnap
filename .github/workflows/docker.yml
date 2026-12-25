@@ -68,6 +68,9 @@ jobs:
       - name: Mailtext-PDF im Image prüfen (eigener Prozess mit Grenzen, als Nicht-root)
         run: |
           docker run --rm --network none --user 99:100 slipsnap:scan python -c "import email; from app import mail_pdf; from app.mail_import import _text; m = email.message_from_string('From: a@b.at\nSubject: Rechnung\nContent-Type: text/html; charset=utf-8\n\n<p>Rechnung Summe 9,90 EUR</p>'); p = mail_pdf.to_pdf(m, *mail_pdf.body(m), _text); assert p[:5] == b'%PDF-'; print('Mail-PDF ok', len(p))"
+      - name: PDF-Prüfung im Image prüfen (eigener Prozess mit Grenzen, als Nicht-root)
+        run: |
+          docker run --rm --network none --user 99:100 slipsnap:scan python -c "import io; from PIL import Image; from app import ocr, pdfsafe; b = io.BytesIO(); Image.new('RGB', (300, 400), 'white').save(b, 'PDF'); p = b.getvalue(); assert pdfsafe.sanitize_apart(p) == (p, []); assert ocr.pdf_page_count(p) == 1; print('PDF-Pruefung ok')"
       # Auf Commit festgelegt (v0.35.0) – Tags dieser Action wurden im März 2026 kompromittiert
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
