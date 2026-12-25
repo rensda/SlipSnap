@@ -1,4 +1,4 @@
-"""Externe Programme (Poppler, Tesseract, heif-convert) mit Speichergrenze starten.
+"""Externe Programme (Poppler, Tesseract, heif-convert) und die PDF-Prüfung mit Speichergrenze starten.
 
 Winzige, präparierte Dateien können diese Programme viele GB belegen lassen. prlimit (util-linux) setzt die Grenze
 vor dem Start; preexec_fn wäre im mehrsträngigen Server nicht sicher.
@@ -18,7 +18,7 @@ OWN_BODY = 1024 ** 4  # Uploads zählen selbst mit (_read_upload_form, restore_u
 
 
 def run(cmd: list[str], timeout: float, memory: int = MEMORY, file: int = FILE,
-        check: bool = False) -> subprocess.CompletedProcess:
+        check: bool = False, **kwargs) -> subprocess.CompletedProcess:
     """Wie subprocess.run mit capture_output. ``memory`` und ``file`` (Größe je geschriebener Datei) in Byte;
     über einer Grenze bricht das Programm ab (returncode != 0)."""
     # Jeder Thread reserviert sonst einen eigenen Speicherbereich, der auf Servern mit vielen Kernen mitzählt
@@ -27,4 +27,4 @@ def run(cmd: list[str], timeout: float, memory: int = MEMORY, file: int = FILE,
     # Minuten statt Sekunden, der erkannte Text ist derselbe
     env["OMP_THREAD_LIMIT"] = "1"
     return subprocess.run(["prlimit", f"--as={memory}", f"--fsize={file}", "--core=0", "--", *cmd],
-                          capture_output=True, timeout=timeout, check=check, env=env)
+                          capture_output=True, timeout=timeout, check=check, env=env, **kwargs)

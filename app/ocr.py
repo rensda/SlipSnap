@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import logging
+import re
 import shutil
 import subprocess
 import tempfile
@@ -390,12 +391,16 @@ def pdf_thumbnail(data: bytes, size=(480, 480)) -> bytes | None:
 
 
 def pdf_page_count(data: bytes) -> int:
-    from pypdf import PdfReader
-
-    try:
-        return len(PdfReader(io.BytesIO(data)).pages)
-    except Exception:
-        return 1
+    """Mit Poppler, das die Seiten auch darstellt. pypdf hätte hier weder Zeit- noch Speichergrenze (siehe pdfsafe)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        pdf = Path(tmp) / "doc.pdf"
+        pdf.write_bytes(data)
+        try:
+            res = limits.run(["pdfinfo", str(pdf)], timeout=20)
+        except (subprocess.SubprocessError, OSError):
+            return 1
+    found = re.search(rb"^Pages:\s+(\d+)", res.stdout, re.M)
+    return int(found[1]) if found else 1
 
 
 def render_pdf_page(data: bytes, page: int, long_side: int = 1800) -> bytes | None:

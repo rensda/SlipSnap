@@ -11,6 +11,7 @@ import re
 import secrets
 import tempfile
 import threading
+import time
 import zipfile
 from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -716,6 +717,7 @@ def _products(docs: list[dict], limit: int = 15) -> list[dict]:
 # Hochladen: Virenscan, PDF-Entschärfung, Bildumwandlung und Verschlüsselung blockieren und
 # brauchen viel Speicher. Sie laufen im Threadpool, höchstens UPLOAD_SLOTS gleichzeitig.
 UPLOAD_SLOTS = 2
+PDF_CHECK_TIME = 120  # Sekunden für alle PDFs eines Uploads oder einer Mail zusammen
 FORM_FIELD_LIMIT = 64 * 1024  # Textfelder (Titel, Notizen …) eines Uploads
 _upload_sems: dict = {}
 _store_lock = threading.Lock()  # Prüfung auf gleiche Datei und Speichern gehören zusammen
@@ -897,11 +899,12 @@ def prepare_pages(raw: list[tuple[bytes, str, str]], c: AppContext | None = None
         except virusscan.Unavailable as exc:
             raise HTTPException(503, str(exc)) from exc
     pages = []
+    deadline = time.monotonic() + PDF_CHECK_TIME
     for data, mime, name in raw:
         content = data
         if data[:5] == b"%PDF-":
             try:
-                content, found = pdfsafe.sanitize(data)
+                content, found = pdfsafe.sanitize_apart(data, min(pdfsafe.TIMEOUT, deadline - time.monotonic()))
             except pdfsafe.Unreadable as exc:
                 raise HTTPException(415, f"{exc}, kann nicht auf Schadcode geprüft werden") from exc
             if removed is not None:
@@ -1285,7 +1288,7 @@ async def crop_page(doc_id: str, page_no: int, c: AppContext = Depends(ctx), use
     except ocr_worker.Outdated:
         raise busy from None
     if changed:
-        _log_photo(c, user, row)
+        await run_in_threadpool(_log_photo, c, user, row)
     return {"changed": changed}
 
 
@@ -1296,11 +1299,12 @@ async def uncrop_page(doc_id: str, page_no: int, c: AppContext = Depends(ctx), u
         row, dek = _load(c, user, conn, doc_id)
     if not await _in_upload_slot(c.ocr.uncrop, doc_id, dek, page_no, user.id):
         raise HTTPException(404, "Das alte Foto ist nicht mehr gespeichert")
-    _log_photo(c, user, row)
+    await run_in_threadpool(_log_photo, c, user, row)
     return {"ok": True}
 
 
 def _log_photo(c: AppContext, user: CurrentUser, row) -> None:
+    """Wartet auf die Datenbank: aus async-Routen nur über run_in_threadpool, sonst steht solange der ganze Server."""
     with c.db.transaction() as conn:
         audit.log(conn, user.id, "update", row["id"], row["visibility"], row["owner_id"], fields=["Foto"])
 

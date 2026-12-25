@@ -50,7 +50,7 @@ def _user_dict(row) -> dict:
     }
 
 
-def _still_signed_in(c: AppContext, session: Session) -> None:
+def still_signed_in(c: AppContext, session: Session) -> None:
     """In der Transaktion aufrufen: Während die Anfrage auf die Datenbank gewartet hat, kann ein anderes Gerät diese
     Sitzung beendet haben (gestohlenes Handy). Sonst entstünde danach noch ein Upload-Schlüssel oder Passkey."""
     if c.sessions.get(session.sid) is not session:
@@ -221,7 +221,7 @@ def register_finish(body: RegisterFinish, response: Response, c: AppContext = De
         else:  # add
             if not session.authenticated or session.user_id != pending["user_id"]:
                 raise HTTPException(401, "Nicht angemeldet")
-            _still_signed_in(c, session)
+            still_signed_in(c, session)
             user_id, user_key, new_user = session.user_id, session.user_key, False
 
         if prf_output is None and passphrase is None and not keys.has_wrap(conn, user_id, "passphrase"):
@@ -412,7 +412,7 @@ def passkey_delete(cred_id: str, c: AppContext = Depends(ctx), user: CurrentUser
     except ValueError:
         raise HTTPException(404, "Nicht gefunden") from None
     with c.db.transaction() as conn:
-        _still_signed_in(c, user.session)
+        still_signed_in(c, user.session)
         count = conn.execute("SELECT COUNT(*) FROM credentials WHERE user_id=?", (user.id,)).fetchone()[0]
         if count <= 1:
             raise HTTPException(400, "Der letzte Passkey kann nicht gelöscht werden")
@@ -420,7 +420,7 @@ def passkey_delete(cred_id: str, c: AppContext = Depends(ctx), user: CurrentUser
             raise HTTPException(404, "Nicht gefunden")
         revoked = revoke_upload_token(conn, user.id)
         # z. B. gestohlenes Handy: dessen Sitzung darf nicht weiterlaufen. Vor dem Commit, damit eine wartende
-        # Anfrage dieser Sitzung danach nichts mehr anlegt (_still_signed_in)
+        # Anfrage dieser Sitzung danach nichts mehr anlegt (still_signed_in)
         c.sessions.delete_user(user.id, keep=user.session.sid)
     return {"ok": True, "upload_token_revoked": revoked}
 
@@ -439,7 +439,7 @@ def upload_token_new(c: AppContext = Depends(ctx), user: CurrentUser = Depends(c
     """Neuer Upload-Schlüssel; ein vorhandener wird ungültig. Wird nur einmal angezeigt."""
     token = f"ss1_{user.id}_{secrets.token_urlsafe(32)}"
     with c.db.transaction() as conn:
-        _still_signed_in(c, user.session)
+        still_signed_in(c, user.session)
         keys.add_wrap(conn, user.id, user.key, "upload", token)
     return {"token": token, "url": f"{c.settings.origin}/api/inbox"}
 
@@ -477,7 +477,7 @@ class Passphrase(BaseModel):
 @router.post("/passphrase")
 def set_passphrase(body: Passphrase, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     with c.db.transaction() as conn:
-        _still_signed_in(c, user.session)
+        still_signed_in(c, user.session)
         keys.add_wrap(conn, user.id, user.key, "passphrase", body.passphrase)
         revoked = revoke_upload_token(conn, user.id)
         c.sessions.delete_user(user.id, keep=user.session.sid)  # andere Geräte abmelden
@@ -488,7 +488,7 @@ def set_passphrase(body: Passphrase, c: AppContext = Depends(ctx), user: Current
 def renew_recovery_code(c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     code = crypto.new_recovery_code()
     with c.db.transaction() as conn:
-        _still_signed_in(c, user.session)
+        still_signed_in(c, user.session)
         keys.add_wrap(conn, user.id, user.key, "recovery", code)
         revoked = revoke_upload_token(conn, user.id)
         c.sessions.delete_user(user.id, keep=user.session.sid)  # andere Geräte abmelden

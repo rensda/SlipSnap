@@ -10,13 +10,19 @@ bleiben dann gültig). Nur wenn etwas gefunden wird, wird das PDF neu geschriebe
 from __future__ import annotations
 
 import io
+import json
 import logging
 import re
+import subprocess
+import sys
 import threading
 from contextlib import contextmanager
+from pathlib import Path
 
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject, NameObject, StreamObject, read_object
+
+from . import limits
 
 log = logging.getLogger("slipsnap.pdfsafe")
 
@@ -37,6 +43,7 @@ ACTION_LABEL = {"/JavaScript": "JavaScript", "/Launch": "Programmstart", "/Impor
 DUPLICATE_KEYS = {"/Names", "/A", "/AA", "/OpenAction", "/Next", "/S", "/JS"}
 MAX_NODES = 500_000  # Schutz gegen absichtlich riesige Objektbäume
 MAX_STREAMS = 512 * 1024 ** 2  # Bytes; entpackte Objektströme zusammen
+TIMEOUT = 60  # Sekunden je PDF
 
 # Namen, die im Rohtext auf aktive Inhalte hinweisen. /Screen fehlt: so heißt auch eine harmlose Mischmethode,
 # und ohne Aktion tut eine solche Anmerkung nichts.
@@ -402,5 +409,45 @@ def sanitize(data: bytes) -> tuple[bytes, list[str]]:
     check, left = _scan(clean)
     if len(check.pages) != len(reader.pages) or left:
         raise Unreadable("PDF konnte nicht entschärft werden")
-    log.info("PDF entschärft: %s", ", ".join(sorted(found)))
     return clean, sorted(found)
+
+
+_REFUSED = 3  # Rückgabewert des Prüfprozesses: Unreadable, der Grund steht in der Ausgabe
+
+
+def sanitize_apart(data: bytes, timeout: float = TIMEOUT) -> tuple[bytes, list[str]]:
+    """Wie sanitize, aber in einem eigenen Prozess mit Zeit- und Speichergrenze.
+
+    pypdf entpackt alle Objektströme eines PDFs auf einmal und sucht bei kaputtem Inhaltsverzeichnis mit quadratischer
+    Laufzeit: Im Server selbst belegen wenige MB viele GB, und wenige KB halten das Hochladen stundenlang auf."""
+    try:
+        proc = limits.run([sys.executable, "-m", "app.pdfsafe"], timeout=max(timeout, 0.01), input=data,
+                          cwd=Path(__file__).resolve().parent.parent)
+    except subprocess.TimeoutExpired as exc:
+        raise Unreadable("PDF ist zu komplex") from exc
+    if proc.returncode == _REFUSED:
+        raise Unreadable(proc.stdout.decode())
+    if proc.returncode != 0:
+        log.warning("PDF-Prüfung abgebrochen (%s): %s", proc.returncode, proc.stderr[-300:].decode("utf-8", "replace"))
+        raise Unreadable("PDF ist zu komplex")
+    head, clean = proc.stdout.split(b"\n", 1)
+    found = json.loads(head)
+    if not found:
+        return data, []
+    log.info("PDF entschärft: %s", ", ".join(found))
+    return clean, found
+
+
+def _main() -> int:
+    """Prüfprozess: PDF auf stdin; auf stdout eine Zeile JSON (entfernte Inhalte), danach das neue PDF."""
+    try:
+        clean, found = sanitize(sys.stdin.buffer.read())
+    except Unreadable as exc:
+        sys.stdout.buffer.write(str(exc).encode())
+        return _REFUSED
+    sys.stdout.buffer.write(json.dumps(found).encode() + b"\n" + (clean if found else b""))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(_main())
