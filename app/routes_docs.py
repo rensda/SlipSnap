@@ -1285,7 +1285,7 @@ async def crop_page(doc_id: str, page_no: int, c: AppContext = Depends(ctx), use
     except ocr_worker.Outdated:
         raise busy from None
     if changed:
-        _log_photo(c, user, row)
+        await run_in_threadpool(_log_photo, c, user, row)
     return {"changed": changed}
 
 
@@ -1296,11 +1296,12 @@ async def uncrop_page(doc_id: str, page_no: int, c: AppContext = Depends(ctx), u
         row, dek = _load(c, user, conn, doc_id)
     if not await _in_upload_slot(c.ocr.uncrop, doc_id, dek, page_no, user.id):
         raise HTTPException(404, "Das alte Foto ist nicht mehr gespeichert")
-    _log_photo(c, user, row)
+    await run_in_threadpool(_log_photo, c, user, row)
     return {"ok": True}
 
 
 def _log_photo(c: AppContext, user: CurrentUser, row) -> None:
+    """Wartet auf die Datenbank: aus async-Routen nur über run_in_threadpool, sonst steht solange der ganze Server."""
     with c.db.transaction() as conn:
         audit.log(conn, user.id, "update", row["id"], row["visibility"], row["owner_id"], fields=["Foto"])
 

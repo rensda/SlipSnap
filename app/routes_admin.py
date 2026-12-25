@@ -11,11 +11,19 @@ from webauthn.helpers import base64url_to_bytes, bytes_to_base64url
 from . import audit
 from .context import AppContext
 from .deps import CurrentUser, admin_user, ctx
-from .routes_auth import hash_token, revoke_upload_token
+from .routes_auth import hash_token, revoke_upload_token, still_signed_in
 from .routes_home import settings_key
 
 router = APIRouter(prefix="/api/users")
 INVITE_DAYS = 7
+
+
+def _still_admin(c: AppContext, conn, me: CurrentUser) -> None:
+    """In der Transaktion aufrufen: Während die Anfrage auf die Datenbank gewartet hat, kann diese Sitzung beendet oder
+    dem Benutzer das Admin-Recht entzogen worden sein. Sonst entstünde danach noch ein neues Admin-Konto."""
+    still_signed_in(c, me.session)
+    if not conn.execute("SELECT 1 FROM users WHERE id=? AND is_admin=1 AND status='active'", (me.id,)).fetchone():
+        raise HTTPException(403, "Nur für Administratoren")
 
 
 def _new_invite(conn, c: AppContext, user_id: int) -> str:
@@ -46,8 +54,9 @@ class NewUser(BaseModel):
 
 
 @router.post("")
-def create_user(body: NewUser, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+def create_user(body: NewUser, c: AppContext = Depends(ctx), me: CurrentUser = Depends(admin_user)):
     with c.db.transaction() as conn:
+        _still_admin(c, conn, me)
         if conn.execute("SELECT 1 FROM users WHERE username=?", (body.username,)).fetchone():
             raise HTTPException(409, "Benutzername ist bereits vergeben")
         cur = conn.execute(
@@ -59,8 +68,9 @@ def create_user(body: NewUser, c: AppContext = Depends(ctx), _: CurrentUser = De
 
 
 @router.post("/{user_id}/invite")
-def renew_invite(user_id: int, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+def renew_invite(user_id: int, c: AppContext = Depends(ctx), me: CurrentUser = Depends(admin_user)):
     with c.db.transaction() as conn:
+        _still_admin(c, conn, me)
         row = conn.execute("SELECT status FROM users WHERE id=?", (user_id,)).fetchone()
         if row is None:
             raise HTTPException(404, "Nicht gefunden")
@@ -83,6 +93,7 @@ def _active_admins(conn) -> int:
 @router.patch("/{user_id}")
 def update_user(user_id: int, body: UpdateUser, c: AppContext = Depends(ctx), me: CurrentUser = Depends(admin_user)):
     with c.db.transaction() as conn:
+        _still_admin(c, conn, me)
         row = conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
         if row is None:
             raise HTTPException(404, "Nicht gefunden")
@@ -96,8 +107,8 @@ def update_user(user_id: int, body: UpdateUser, c: AppContext = Depends(ctx), me
             conn.execute("UPDATE users SET status=? WHERE id=?", ("disabled" if body.disabled else "active", user_id))
         if _active_admins(conn) == 0:
             raise HTTPException(400, "Es muss mindestens einen aktiven Administrator geben")
-    if body.disabled:
-        c.sessions.delete_user(user_id)
+        if body.disabled:  # vor dem Commit, wie in routes_auth
+            c.sessions.delete_user(user_id)
     return {"ok": True}
 
 
@@ -110,6 +121,7 @@ def delete_user(user_id: int, c: AppContext = Depends(ctx), me: CurrentUser = De
     if user_id == me.id:
         raise HTTPException(400, "Du kannst dich nicht selbst löschen")
     with c.db.transaction() as conn:
+        _still_admin(c, conn, me)
         if conn.execute("SELECT 1 FROM users WHERE id=?", (user_id,)).fetchone() is None:
             raise HTTPException(404, "Nicht gefunden")
         conn.execute("UPDATE documents SET owner_id=? WHERE owner_id=? AND visibility='shared'", (me.id, user_id))
@@ -120,9 +132,9 @@ def delete_user(user_id: int, c: AppContext = Depends(ctx), me: CurrentUser = De
         audit.log(conn, me.id, "user_delete", None, None, None, user=name, private_docs=len(private))
         if _active_admins(conn) == 0:
             raise HTTPException(400, "Es muss mindestens einen aktiven Administrator geben")
+        c.sessions.delete_user(user_id)  # vor dem Commit, wie in routes_auth
     for doc_id in private:
         c.files.delete_document(doc_id)
-    c.sessions.delete_user(user_id)
     c.settings_store.delete(settings_key(user_id))  # seine Startseite
     # Mail-Konten dieses Benutzers stilllegen, sie haben keinen Besitzer mehr.
     # (IDs werden seit Migration 11 nicht mehr neu vergeben.)
@@ -165,6 +177,7 @@ def user_passkey_delete(user_id: int, cred_id: str, c: AppContext = Depends(ctx)
     except ValueError:
         raise HTTPException(404, "Nicht gefunden") from None
     with c.db.transaction() as conn:
+        _still_admin(c, conn, me)
         if not conn.execute("SELECT 1 FROM credentials WHERE id=? AND user_id=?", (raw, user_id)).fetchone():
             raise HTTPException(404, "Nicht gefunden")
         count = conn.execute("SELECT COUNT(*) FROM credentials WHERE user_id=?", (user_id,)).fetchone()[0]

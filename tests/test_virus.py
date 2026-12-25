@@ -173,11 +173,10 @@ def test_scan_all_existing_documents(app, family):
         job = wait_job(admin.client)
         assert job["error"] == "" and job["total"] == 2 and job["done"] == 2 and job["pages"] == 2
         assert [(f["id"], f["title"], f["signature"]) for f in job["found"]] == [(bad_id, "Alte Rechnung", "Eicar-Test-Signature")]
-        assert job["others_private"] == 1  # Annas privates Dokument kann nur Anna prüfen
         # Anna prüft selbst: ihr privates + das „für alle“-Dokument
         assert anna.client.post("/api/virus-scan/all").status_code == 200
         job = wait_job(anna.client)
-        assert job["total"] == 2 and len(job["found"]) == 1 and job["others_private"] == 1
+        assert job["total"] == 2 and len(job["found"]) == 1
     finally:
         srv.close()
     assert admin.client.post("/api/virus-scan/all").status_code == 503

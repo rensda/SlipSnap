@@ -86,7 +86,7 @@ def test_daily_scan_of_all_documents(app, family, scanner):
     assert not scanner.tick(datetime(2026, 12, 15, 4, 1))  # nur einmal am Tag
     for person in (admin, anna):
         job = _job(person)
-        assert (job["total"], job["done"], job["pages"], job["others_private"], job["error"]) == (2, 2, 2, 1, "")
+        assert (job["total"], job["done"], job["pages"], job["error"]) == (2, 2, 2, "")
         assert [(f["id"], f["title"], f["signature"], f["page"]) for f in job["found"]] == [(bad, "Alte Rechnung", "Eicar-Test-Signature", 1)]
     assert scanner.tick(datetime(2026, 12, 16, 4, 0))
     # war der Server zum Termin aus, holt er ihn nach
@@ -331,6 +331,17 @@ def test_scheduler_starts_and_stops_with_the_app(settings):
     assert "virus-scheduler" in names
     ctx.virus._thread.join(10)
     assert not ctx.virus._thread.is_alive()
+
+
+def test_status_does_not_depend_on_private_documents_of_others(app, family, scanner):
+    """Sonst erfährt jeder, wie viele private Dokumente die anderen haben und wann eines dazukommt."""
+    admin, anna = family
+    _clean(app.state.ctx, 2)
+    assert scanner.tick(datetime(2026, 12, 15, 4, 0))
+    before = anna.client.get("/api/virus-scan/all").json()
+    assert before["job"]["total"] == 1
+    _clean(app.state.ctx, 1)
+    assert anna.client.get("/api/virus-scan/all").json() == before
 
 
 def test_running_scan_counts_only_visible_documents(app, family, scanner, monkeypatch):

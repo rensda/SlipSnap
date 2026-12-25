@@ -73,8 +73,6 @@ def _status(c: AppContext, user: CurrentUser) -> dict:
     job = c.virus.status(user.id, user.key)
     if job:
         with c.db.connect() as conn:
-            job["others_private"] = conn.execute("SELECT COUNT(*) FROM documents WHERE visibility='private' "
-                                                 "AND owner_id<>?", (user.id,)).fetchone()[0]
             # Andere haben schon geprüft, er selbst noch nie: „Keine Funde“ gilt dann nicht für seine privaten
             scanned = job["running"] or str(user.id) in c.virus.results()
             job["own_pending"] = 0 if scanned else conn.execute(

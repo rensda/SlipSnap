@@ -145,6 +145,55 @@ def test_waiting_request_of_a_revoked_session_changes_nothing(app, admin, path, 
     assert admin.client.get("/api/docs").status_code == 200
 
 
+def _while_waiting(c, send, change):
+    """Antwort auf eine Anfrage, die schon geprüft ist und auf die Datenbank wartet, während sich etwas ändert"""
+    answer = []
+    with c.db.transaction() as conn:
+        t = threading.Thread(target=lambda: answer.append(send()))
+        t.start()
+        time.sleep(0.5)
+        assert t.is_alive()
+        change(conn)
+    t.join(20)
+    return answer[0]
+
+
+ADMIN_REQUESTS = [
+    ("POST", "/api/users", {"username": "evil", "display_name": "E", "is_admin": True}),
+    ("POST", "/api/users/3/invite", None),
+    ("PATCH", "/api/users/2", {"is_admin": True}),
+    ("DELETE", "/api/users/2", None),
+    ("DELETE", "/api/users/2/passkeys/{passkey}", None),
+]
+
+
+@pytest.mark.parametrize("revoked", [True, False], ids=["abgemeldet", "kein-admin-mehr"])
+@pytest.mark.parametrize("method, path, body", ADMIN_REQUESTS)
+def test_waiting_admin_request_needs_the_right_until_the_end(app, family, method, path, body, revoked):
+    """Gestohlenes Handy eines Admins: Nach dem Abmelden legt es kein neues Admin-Konto mehr an."""
+    admin, anna = family
+    c = app.state.ctx
+    assert admin.client.post("/api/users", json={"username": "ben", "display_name": "Ben"}).json()["id"] == 3
+    passkey = anna.client.get("/api/passkeys").json()["passkeys"][0]["id"]
+    thief = _second_device(app, admin)
+
+    def state():
+        with c.db.connect() as conn:
+            return [[tuple(r) for r in conn.execute(sql)] for sql in (
+                "SELECT id, username, status, id<>1 AND is_admin FROM users", "SELECT * FROM invites", "SELECT id FROM credentials")]
+    before = state()
+
+    def change(conn):
+        if revoked:
+            c.sessions.delete_user(1, keep=admin.client.cookies.get(COOKIE))
+        else:
+            conn.execute("UPDATE users SET is_admin=0 WHERE id=1")
+    r = _while_waiting(c, lambda: thief.request(method, path.format(passkey=passkey), json=body), change)
+    assert r.status_code == (401 if revoked else 403), r.text
+    assert state() == before
+    assert anna.client.get("/api/docs").status_code == 200
+
+
 def test_other_devices_are_signed_out_before_the_change_is_visible(app, admin, monkeypatch):
     """Sonst käme zwischen Commit und Abmelden noch eine wartende Anfrage der alten Sitzung dran."""
     c = app.state.ctx
@@ -168,7 +217,12 @@ def test_other_devices_are_signed_out_before_the_change_is_visible(app, admin, m
     assert admin.client.delete(f"/api/passkeys/{first}").status_code == 200
     assert admin._register(admin.client.post("/api/passkeys/begin"), "noch-eine-passphrase").status_code == 200
     assert admin.client.delete(f"/api/users/1/passkeys/{second}").status_code == 200
-    assert inside == [True] * 5
+    anna = admin.client.post("/api/users", json={"username": "anna", "display_name": "Anna"}).json()["id"]
+    with c.db.transaction() as conn:
+        conn.execute("UPDATE users SET status='active' WHERE id=?", (anna,))
+    assert admin.client.patch(f"/api/users/{anna}", json={"disabled": True}).status_code == 200
+    assert admin.client.delete(f"/api/users/{anna}").status_code == 200
+    assert inside == [True] * 7
 
 
 def test_old_recovery_code_fails_when_renewed_meanwhile(app, admin, monkeypatch):

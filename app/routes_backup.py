@@ -336,7 +336,8 @@ async def restore_upload(request: Request, c: AppContext = Depends(ctx)):
             raise HTTPException(400, "Bitte die Backup-Passphrase eingeben")
         if files[0].in_memory:
             files[0].flush_to_disk()
-        return _restore_from(request, c, Path(os.fsdecode(files[0].actual_file_name)), passphrase)
+        # Entpacken dauert Minuten: im eigenen Thread, sonst antwortet der Server solange niemandem
+        return await run_in_threadpool(_restore_from, request, c, Path(os.fsdecode(files[0].actual_file_name)), passphrase)
     finally:
         for f in folder.iterdir():
             os.truncate(f, 0)  # nach einem Abbruch hält der Parser die Datei noch offen: Platz trotzdem gleich freigeben

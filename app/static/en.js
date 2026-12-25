@@ -879,7 +879,6 @@ const EN = {
   "Bestand prüfen": "Scan existing documents",
   "Alle Dokumente prüfen": "Scan all documents",
   "Prüft alle Dokumente, die du sehen kannst, auch im Papierkorb.": "Scans all documents you can see, including those in Trash.",
-  "{0} private Dokument(e) anderer Benutzer sind bei dieser Prüfung nicht dabei.": ["{0} private document of other users isn’t included in this scan.", "{0} private documents of other users aren’t included in this scan."],
   "{0} deiner privaten Dokumente wurden noch nie geprüft.": ["{0} of your private documents has never been scanned.", "{0} of your private documents have never been scanned."],
   "Private Dokumente anderer Benutzer sind bei dieser Prüfung nicht dabei.": "Private documents of other users aren’t included in this scan.",
   "Funde werden nicht automatisch gelöscht.": "Threats found are not deleted automatically.",
