@@ -30,7 +30,7 @@ from pathlib import Path
 
 import sqlcipher3
 
-from . import limits, mail_pdf, textsafe
+from . import limits, mail_pdf, ocr, textsafe
 
 log = logging.getLogger("slipsnap.mail")
 
@@ -163,15 +163,15 @@ def _is_photo(data: bytes) -> bool:
     """HEIC (kommt nur aus der Kamera) oder ein Bild in Fotogröße; liest nur die Kopfdaten, ohne zu dekodieren."""
     from PIL import Image
 
-    from .storage import exif_flood, is_heif
+    from .storage import is_heif, jpeg_bomb
     if len(data) < MIN_IMAGE:
         return False
     if is_heif(data):
         return True
-    if exif_flood(data):
+    if jpeg_bomb(data):
         return False
     try:
-        with Image.open(io.BytesIO(data), formats=("JPEG", "MPO")) as im:
+        with Image.open(io.BytesIO(data), formats=("JPEG",)) as im:
             return min(im.size) >= MIN_PHOTO_SIDE
     except Exception:  # noqa: BLE001
         return False
@@ -244,7 +244,8 @@ def _first_page_text(data: bytes, timeout: float | None, *options: str) -> str:
         with tempfile.TemporaryDirectory() as tmp:
             pdf = Path(tmp) / "doc.pdf"
             pdf.write_bytes(data)
-            res = limits.run(["pdftotext", *options, "-l", "1", str(pdf), "-"], timeout=timeout or TEXT_TIMEOUT)
+            res = limits.run(["pdftotext", *options, "-l", "1", str(pdf), "-"], timeout=timeout or TEXT_TIMEOUT,
+                             file=ocr.MAX_PDF_TEXT)
         return res.stdout.decode("utf-8", "replace") if res.returncode == 0 else ""
     except (subprocess.SubprocessError, OSError):  # unlesbar: lieber übernehmen
         return ""

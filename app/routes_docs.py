@@ -494,6 +494,14 @@ def export_zip(f: Filters = Depends(), c: AppContext = Depends(ctx), user: Curre
     tmp = tempfile.NamedTemporaryFile(prefix="slipsnap-export-", suffix=".zip", delete=False)
     en = f.lang == "en"
     used: set[str] = set()
+
+    def free_name(name: str, ext: str) -> str:
+        fn, n = f"{name}{ext}", 2
+        while fn.lower() in used:
+            fn, n = f"{name} ({n}){ext}", n + 1
+        used.add(fn.lower())
+        return fn
+
     rows_csv = io.StringIO()
     w = _SafeCsv(csv.writer(rows_csv, delimiter=";"))
     w.writerow(["File", "Date", "Title", "Merchant", "Type", "Category", "Amount", "Currency", "Tags", "Visibility", "Owner", "Notes",
@@ -505,11 +513,16 @@ def export_zip(f: Filters = Depends(), c: AppContext = Depends(ctx), user: Curre
         with c.db.connect() as conn, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
             for row, dek, doc in _filtered(c, user, conn, f):
                 name = _export_name(doc, f.lang)
-                fn, n = f"{name}.pdf", 2
-                while fn.lower() in used:
-                    fn, n = f"{name} ({n}).pdf", n + 1
-                used.add(fn.lower())
-                z.writestr(fn, _doc_pdf(c, conn, row, dek, doc))
+                try:
+                    pdf = _doc_pdf(c, conn, row, dek, doc)
+                    fn = free_name(name, ".pdf")
+                    z.writestr(fn, pdf)
+                except export.Failed as exc:  # dann die Dateien einzeln, der Rest der ZIP hängt nicht davon ab
+                    parts = [(free_name(f"{name} - {i}", ".pdf" if mime == PDF_MIME else ".jpg"), data)
+                             for i, (mime, data) in enumerate(exc.pages, 1)]
+                    for fn, data in parts:
+                        z.writestr(fn, data)
+                    fn = ", ".join(fn for fn, _ in parts)
                 m = doc["meta"]
                 w.writerow([fn, doc_day(doc), m.get("title") or "", doc_merchant(m), english.name(m.get("doc_type"), f.lang),
                              english.name((doc.get("category") or {}).get("name"), f.lang),
@@ -1087,7 +1100,10 @@ def export_pdf(doc_id: str, download: bool = False, lang: Lang = "de", c: AppCon
     with c.db.connect() as conn:
         row, dek = _load(c, user, conn, doc_id)
         doc = _serialize(conn, row, dek, user)
-        pdf = _doc_pdf(c, conn, row, dek, doc)
+        try:
+            pdf = _doc_pdf(c, conn, row, dek, doc)
+        except export.Failed as exc:
+            raise HTTPException(422, str(exc)) from exc
     from urllib.parse import quote
 
     fn = f"{_export_name(doc, lang)}.pdf"

@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -33,16 +34,37 @@ JPEG_MAX_SIDE = 65_500  # mehr Punkte je Seite kann JPEG nicht
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 
 
+IMAGE_FORMATS = ("JPEG", "PNG", "WEBP", "GIF", "BMP", "TIFF", "AVIF")  # JPEG samt MPO; Pillow kennt auch FITS, PSD, EPS …
 MAX_EXIF_BLOCKS = 100  # Fotos haben einen je Bild; Pillow hängt sie quadratisch langsam aneinander (12 MB: 2 Minuten)
+MAX_JPEG_SCANS = 100  # Durchgänge; üblich sind 1 bis 12. Bei 49 MP dauert jeder 0,04 s, auch wenn er nur 75 Byte hat
+MAX_JPEG_SEGMENTS = 5000
+_JPEG_MARKER = re.compile(rb"\xff[\x01-\xcf\xd8-\xfe]")
 
 
 class UnsupportedFile(Exception):
     pass
 
 
-def exif_flood(data: bytes) -> bool:
-    """Präpariertes JPEG aus lauter EXIF-Blöcken: schon Image.open würde den Server minutenlang bremsen."""
-    return data.count(b"Exif\0\0") > MAX_EXIF_BLOCKS
+def jpeg_bomb(data: bytes) -> bool:
+    """Präpariertes JPEG aus lauter EXIF-Blöcken oder Durchgängen: Öffnen oder Dekodieren dauert Minuten bis Stunden.
+    Liest die Abschnitte in derselben Reihenfolge wie libjpeg; was nach dem Bildende folgt (Video), zählt nicht."""
+    if data[:2] != b"\xff\xd8":
+        return False
+    if data.count(b"Exif\0\0") > MAX_EXIF_BLOCKS:
+        return True
+    pos, scans = 2, 0
+    for _ in range(MAX_JPEG_SEGMENTS):
+        found = _JPEG_MARKER.search(data, pos)
+        if not found or data[found.start() + 1] == 0xD9:
+            return False
+        marker, pos = data[found.start() + 1], found.end()
+        if marker == 0x01 or marker == 0xD8:  # ohne Länge
+            continue
+        scans += marker == 0xDA
+        if scans > MAX_JPEG_SCANS:
+            return True
+        pos += int.from_bytes(data[pos:pos + 2], "big")
+    return True
 
 
 # HEIC/HEIF (iPhone-Fotos) wandelt das Programm heif-convert aus libheif um
@@ -144,13 +166,13 @@ def _decode_heif(data: bytes) -> Image.Image:
 def open_image(data: bytes) -> Image.Image:
     """Dekodiert ein hochgeladenes Bild (auch HEIC) mit Größengrenze, richtig gedreht (EXIF)."""
     heif = is_heif(data)
-    if not heif and exif_flood(data):
+    if not heif and jpeg_bomb(data):
         raise UnsupportedFile("Bild konnte nicht gelesen werden")
     try:
         with warnings.catch_warnings():
             # Schutz vor „Dekompressionsbomben“: winzige Datei, riesiges Bild
             warnings.simplefilter("error", Image.DecompressionBombWarning)
-            img = _decode_heif(data) if heif else Image.open(io.BytesIO(data))
+            img = _decode_heif(data) if heif else Image.open(io.BytesIO(data), formats=IMAGE_FORMATS)
             if img.width * img.height > MAX_PIXELS:
                 raise UnsupportedFile(f"Bild ist zu groß (max. {MAX_PIXELS // 1_000_000} Megapixel)")
             img.load()

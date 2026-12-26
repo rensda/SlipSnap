@@ -152,3 +152,29 @@ def test_jpeg_with_endless_exif_blocks_is_refused_quickly():
     assert time.perf_counter() - start < 1
     ok = _exif_flood(3)  # mehrere Bilder in einer Datei (MPO) haben je einen Block
     assert storage.open_image(ok).size == (800, 1200) and mail_import._is_photo(ok)
+
+
+def test_jpeg_with_endless_scans_is_refused_quickly():
+    """Jeder Durchgang eines progressiven JPEGs hat 75 Byte, braucht bei großen Bildern aber 0,04 s."""
+    buf = io.BytesIO()
+    Image.new("RGB", (3000, 3000), "white").save(buf, "JPEG", progressive=True)
+    jpg = buf.getvalue()
+    assert not storage.jpeg_bomb(jpg) and storage.open_image(jpg).size == (3000, 3000)
+    last = jpg.rindex(b"\xff\xda")
+    bad = jpg[:last] + jpg[last:-2] * 3000 + jpg[-2:]
+    start = time.perf_counter()
+    with pytest.raises(UnsupportedFile):
+        storage.open_image(bad)
+    assert time.perf_counter() - start < 1
+    assert not storage.jpeg_bomb(jpg + b"\xff\xda\0\x02" * 1000)  # Video hinter dem Bild (Motion Photo)
+
+
+def test_unusual_image_formats_are_refused():
+    buf = io.BytesIO()
+    Image.new("RGB", (600, 600), "white").save(buf, "PPM")
+    with pytest.raises(UnsupportedFile):
+        storage.open_image(buf.getvalue())
+    for fmt in ("PNG", "WEBP", "GIF", "BMP", "TIFF", "AVIF"):
+        buf = io.BytesIO()
+        Image.new("RGB", (600, 600), "white").save(buf, fmt)
+        assert storage.open_image(buf.getvalue()).size == (600, 600), fmt
