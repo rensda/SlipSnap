@@ -20,6 +20,7 @@ class Settings:
     version: str
     max_upload_mb: int
     session_days: int
+    built: str = ""  # Tag, an dem das Image gebaut wurde (JJJJ-MM-TT)
 
     @property
     def db_path(self) -> Path:
@@ -45,4 +46,5 @@ def load_settings() -> Settings:
         version=_env("SLIPSNAP_VERSION", "dev"),
         max_upload_mb=int(_env("SLIPSNAP_MAX_UPLOAD_MB", "25")),
         session_days=int(_env("SLIPSNAP_SESSION_DAYS", "30")),
+        built=_env("SLIPSNAP_BUILT", ""),
     )

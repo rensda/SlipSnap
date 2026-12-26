@@ -190,7 +190,8 @@ def page(driver, tls, tmp_path):
         port = s.getsockname()[1]
     origin = f"https://localhost:{port}"
     app = create_app(Settings(data_dir=tmp_path / "data", master_key_file=tmp_path / "keys" / "master.key", rp_id="localhost",
-                              rp_name="SlipSnap", origin=origin, version="test", max_upload_mb=5, session_days=1), start_scheduler=False)
+                              rp_name="SlipSnap", origin=origin, version="2.0", built="2026-12-26", max_upload_mb=5,
+                              session_days=1), start_scheduler=False)
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning",
                                            ssl_certfile=str(tls / "cert.pem"), ssl_keyfile=str(tls / "key.pem"), timeout_graceful_shutdown=1))
     thread = threading.Thread(target=server.run, daemon=True)
@@ -484,6 +485,11 @@ def test_fresh_numbers_do_not_disturb(page):
 
 
 # ---------------------------------------------------------------- Alle Ansichten
+def test_settings_show_the_version(page):
+    page.open("#/einstellungen", login=True)
+    assert page.wait("const f = document.querySelector('#app .footer-note'); return f && f.textContent") == "SlipSnap 2.0 · Stand 26.12.2026"
+
+
 VIEWS = ["", "dokumente", "erfassen", "uebersicht", "trends", "kategorien", "arten", "papierkorb", "protokoll", "einstellungen", "benutzer",
          "passkeys", "teilen", "email-import", "ki-erkennung", "virenscan", "backup"]
 

@@ -98,7 +98,8 @@ def status(request: Request, c: AppContext = Depends(ctx)):
             user = _user_dict(row) if row else None
     if user and user["is_admin"]:
         user["warnings"] = health.warnings(c)
-    return {"setup_required": setup_required, "user": user, "version": c.settings.version}
+    return {"setup_required": setup_required, "user": user, "version": c.settings.version,
+            "built": c.settings.built}
 
 
 # --- Ersteinrichtung und Einladungen ---------------------------------------

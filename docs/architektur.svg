@@ -137,8 +137,9 @@
 <text x="1210.0" y="700.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">· CodeQL · daily rebuild with</text>
 <text x="1210.0" y="713.8" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">security updates · Dependabot</text>
 <rect x="1100" y="755" width="220" height="85" rx="8" fill="#e1d5e7" stroke="#9673a6"/>
-<text x="1210.0" y="794.1" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">ghcr.io</text>
-<text x="1210.0" y="808.2" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Image rensda/slipsnap:latest</text>
+<text x="1210.0" y="787.2" font-family="Helvetica, Arial, sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#1a1a1a">ghcr.io</text>
+<text x="1210.0" y="801.3" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">Image rensda/slipsnap: numbered</text>
+<text x="1210.0" y="815.0" font-family="Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" fill="#1a1a1a">versions (2.0, 2.1 …) and latest</text>
 <path d="M240.0,170.0 L331.0,170.0" fill="none" stroke="#555555" stroke-width="1.3"/>
 <path d="M340.0,170.0 L331.0,174.5 L331.0,165.5 Z" fill="#555555"/>
 <rect x="257.9" y="131.2" width="70.1" height="13.8" fill="#ffffff"/>

@@ -172,10 +172,12 @@ In addition to the local text recognition, SlipSnap can send the receipt image t
 
 ## Updates
 
-* Every push to `main` is tested and published as `ghcr.io/rensda/slipsnap:latest` (plus `sha-…`). A Git tag `v1.2.3` creates the tags `1.2.3` and `1.2`.
+* Every merge to `main` is tested and published as a new version: `2.0`, `2.1`, `2.2` and so on. The image `ghcr.io/rensda/slipsnap` gets the number as a tag, plus `latest` and `sha-…`. The app shows the number and the build date at the bottom of the settings.
+* The number counts up by itself (`.github/version.sh`). For a bigger step, change the file `VERSION`, e.g. to `3.0`; counting continues from there.
+* The current version is rebuilt every day with security updates. The number stays the same, the build date changes. Older versions are no longer rebuilt.
 * On Unraid, under *Docker*: "Check for Updates" → "Update". An open app loads the new version by itself after the next sign-in, once no receipt is left unsaved.
 * Database changes run automatically at startup. Before that, a copy is created under `/data/backups/pre-migration-…`.
-* If you want to pin a specific version, enter e.g. `1.2` instead of `latest` in the template.
+* If you want to pin a specific version, enter e.g. `2.0` instead of `latest` in the template. An older version does not undo database changes made by a newer one. If there were any in between, the matching copy from `/data/backups/pre-migration-…` is needed as well; receipts added since then are missing in it.
 
 ## Development
 

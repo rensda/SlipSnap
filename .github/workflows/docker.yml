@@ -3,7 +3,6 @@ name: Build & Publish
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
   # Täglicher Sicherheitslauf: Abhängigkeiten prüfen, Image ohne Cache neu bauen
   # (holt Debian-/Python-Sicherheitsupdates), mit Trivy prüfen und als :latest veröffentlichen
@@ -86,6 +85,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # version.sh zählt die Merges
+      # Andere Zweige bekommen einen Zusatz, damit die Nummer nur für main steht
+      - id: version
+        run: |
+          v="$(.github/version.sh)"
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then v="$v-${GITHUB_SHA::7}"; fi
+          echo "v=$v" >> "$GITHUB_OUTPUT"
+          echo "built=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+          echo "SlipSnap $v" | tee -a "$GITHUB_STEP_SUMMARY"
       # Docker Hub drosselt anonyme Abrufe (429): BuildKit und Basis-Images über Googles Docker-Hub-Spiegel
       - uses: docker/setup-buildx-action@v4
         with:
@@ -104,14 +113,9 @@ jobs:
         with:
           images: ${{ env.IMAGE }}
           tags: |
+            type=raw,value=${{ steps.version.outputs.v }},enable={{is_default_branch}}
             type=raw,value=latest,enable={{is_default_branch}}
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
             type=sha,prefix=sha-
-      - id: version
-        run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "v=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT";
-          else echo "v=$(date -u +%Y.%m.%d)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"; fi
       - uses: docker/build-push-action@v7
         with:
           context: .
@@ -119,7 +123,9 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: VERSION=${{ steps.version.outputs.v }}
+          build-args: |
+            VERSION=${{ steps.version.outputs.v }}
+            BUILT=${{ steps.version.outputs.built }}
           pull: true
           no-cache: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
           cache-from: type=gha
