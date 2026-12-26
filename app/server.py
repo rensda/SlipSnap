@@ -95,7 +95,10 @@ def main() -> None:
         kwargs = {"ssl_certfile": str(cert), "ssl_keyfile": str(key)}
     else:
         drop_privileges(None, None)
+    # h11 statt httptools: httptools sammelt Kopfzeilen ohne Grenze, eine einzige Verbindung ohne Anmeldung konnte so
+    # den ganzen Arbeitsspeicher belegen
     uvicorn.run("app.main:create_app", factory=True, host="0.0.0.0", port=port,  # nosec B104 – Container
+                http="h11", h11_max_incomplete_event_size=64 * 1024,
                 proxy_headers=not tls, forwarded_allow_ips="*" if not tls else None, **kwargs)
 
 

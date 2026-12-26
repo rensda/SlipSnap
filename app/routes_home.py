@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from . import backup, health, virusscan
 from .backup_service import last_ok
@@ -165,7 +165,7 @@ class Widget(BaseModel):
 
 
 class Layout(BaseModel):
-    widgets: list[Widget] | None  # None = zurück zur Vorgabe der App, [] = alles entfernt
+    widgets: list[Widget] | None = Field(max_length=12)  # None = zurück zur Vorgabe der App, [] = alles entfernt
 
     @field_validator("widgets")
     @classmethod
