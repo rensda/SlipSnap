@@ -163,13 +163,15 @@ def _is_photo(data: bytes) -> bool:
     """HEIC (kommt nur aus der Kamera) oder ein Bild in Fotogröße; liest nur die Kopfdaten, ohne zu dekodieren."""
     from PIL import Image
 
-    from .storage import is_heif
+    from .storage import exif_flood, is_heif
     if len(data) < MIN_IMAGE:
         return False
     if is_heif(data):
         return True
+    if exif_flood(data):
+        return False
     try:
-        with Image.open(io.BytesIO(data)) as im:
+        with Image.open(io.BytesIO(data), formats=("JPEG", "MPO")) as im:
             return min(im.size) >= MIN_PHOTO_SIDE
     except Exception:  # noqa: BLE001
         return False

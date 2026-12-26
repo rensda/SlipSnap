@@ -33,8 +33,16 @@ JPEG_MAX_SIDE = 65_500  # mehr Punkte je Seite kann JPEG nicht
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 
 
+MAX_EXIF_BLOCKS = 100  # Fotos haben einen je Bild; Pillow hängt sie quadratisch langsam aneinander (12 MB: 2 Minuten)
+
+
 class UnsupportedFile(Exception):
     pass
+
+
+def exif_flood(data: bytes) -> bool:
+    """Präpariertes JPEG aus lauter EXIF-Blöcken: schon Image.open würde den Server minutenlang bremsen."""
+    return data.count(b"Exif\0\0") > MAX_EXIF_BLOCKS
 
 
 # HEIC/HEIF (iPhone-Fotos) wandelt das Programm heif-convert aus libheif um
@@ -136,6 +144,8 @@ def _decode_heif(data: bytes) -> Image.Image:
 def open_image(data: bytes) -> Image.Image:
     """Dekodiert ein hochgeladenes Bild (auch HEIC) mit Größengrenze, richtig gedreht (EXIF)."""
     heif = is_heif(data)
+    if not heif and exif_flood(data):
+        raise UnsupportedFile("Bild konnte nicht gelesen werden")
     try:
         with warnings.catch_warnings():
             # Schutz vor „Dekompressionsbomben“: winzige Datei, riesiges Bild

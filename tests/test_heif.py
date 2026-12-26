@@ -2,6 +2,7 @@
 import functools
 import io
 import struct
+import time
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ from PIL import Image
 
 from app import limits, storage
 from app.storage import UnsupportedFile, is_heif, normalize_upload
+from conftest import jpeg_bytes
 
 SAMPLE = Path(__file__).parent / "fixtures" / "sample.heic"  # 64×48, links blau, rechts orange
 
@@ -132,3 +134,21 @@ def test_huge_canvas_of_derived_image_hits_memory_limit(monkeypatch):
     storage.check_heif_size(big)
     with pytest.raises(UnsupportedFile, match="HEIC-Bild konnte nicht gelesen werden"):
         storage.open_image(big)
+
+
+def _exif_flood(blocks: int) -> bytes:
+    """JPEG mit vielen winzigen EXIF-Blöcken; Pillow braucht dafür quadratisch Zeit."""
+    jpg = jpeg_bytes()
+    return jpg[:2] + b"\xff\xe1\x00\x0c" b"Exif\0\0MM\0*" * blocks + jpg[2:] + bytes(40_000)
+
+
+def test_jpeg_with_endless_exif_blocks_is_refused_quickly():
+    from app import mail_import
+    bad = _exif_flood(300_000)
+    start = time.perf_counter()
+    with pytest.raises(storage.UnsupportedFile):
+        storage.open_image(bad)
+    assert not mail_import._is_photo(bad)
+    assert time.perf_counter() - start < 1
+    ok = _exif_flood(3)  # mehrere Bilder in einer Datei (MPO) haben je einen Block
+    assert storage.open_image(ok).size == (800, 1200) and mail_import._is_photo(ok)
