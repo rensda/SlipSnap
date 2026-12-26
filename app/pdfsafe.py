@@ -276,7 +276,10 @@ def _unpack(reader: PdfReader, raw: bytes, body: bytes, head: bytes, warnings: _
     except Exception:  # noqa: BLE001
         return None
     if (not isinstance(obj, StreamObject) or not body.strip().startswith(obj._data.strip()) or len(body.strip()) != len(obj._data.strip())
-            or any(_has_reference(obj.raw_get(key)) for key in obj if key not in ("/Length", "/Extends"))):
+            or any(_has_reference(obj.raw_get(key)) for key in obj if key not in ("/Length", "/Extends"))
+            # /F und /DP: Poppler nimmt sie auch hier als Abkürzung für /Filter und /DecodeParms, pypdf nicht. Sonst steht
+            # /F für Daten in einer anderen Datei, das hat kein echter Objektstrom
+            or any(key in obj for key in ("/F", "/FFilter", "/FDecodeParms", "/DP"))):
         return None
     try:
         if reader.is_encrypted:
@@ -422,7 +425,7 @@ def sanitize_apart(data: bytes, timeout: float = TIMEOUT) -> tuple[bytes, list[s
     Laufzeit: Im Server selbst belegen wenige MB viele GB, und wenige KB halten das Hochladen stundenlang auf."""
     try:
         proc = limits.run([sys.executable, "-m", "app.pdfsafe"], timeout=max(timeout, 0.01), input=data,
-                          cwd=Path(__file__).resolve().parent.parent)
+                          file=4 * len(data) + 64 * 1024 ** 2, stderr=subprocess.PIPE, cwd=Path(__file__).resolve().parent.parent)
     except subprocess.TimeoutExpired as exc:
         raise Unreadable("PDF ist zu komplex") from exc
     if proc.returncode == _REFUSED:
@@ -440,12 +443,13 @@ def sanitize_apart(data: bytes, timeout: float = TIMEOUT) -> tuple[bytes, list[s
 
 def _main() -> int:
     """Prüfprozess: PDF auf stdin; auf stdout eine Zeile JSON (entfernte Inhalte), danach das neue PDF."""
+    logging.getLogger("pypdf").addHandler(logging.NullHandler())  # sonst auf stderr, ohne Grenze für die Menge
     try:
         clean, found = sanitize(sys.stdin.buffer.read())
     except Unreadable as exc:
         sys.stdout.buffer.write(str(exc).encode())
         return _REFUSED
-    sys.stdout.buffer.write(json.dumps(found).encode() + b"\n" + (clean if found else b""))
+    limits.write_stdout(json.dumps(found).encode() + b"\n" + (clean if found else b""))
     return 0
 
 

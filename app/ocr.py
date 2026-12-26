@@ -338,7 +338,7 @@ def pdf_text(data: bytes, read: Callable[[bytes], str] | None = None) -> str:
         pdf.write_bytes(data)
         text = ""
         if shutil.which("pdftotext"):
-            out = Path(tmp) / "text.txt"  # nicht über stdout: das liefe ohne Grenze in den Speicher des Servers
+            out = Path(tmp) / "text.txt"
             res = limits.run(["pdftotext", "-layout", "-l", str(MAX_PDF_PAGES), str(pdf), str(out)], timeout=TIMEOUT,
                              file=MAX_PDF_TEXT)
             text = out.read_text("utf-8", "replace") if res.returncode == 0 else ""
@@ -396,7 +396,7 @@ def pdf_page_count(data: bytes) -> int:
         pdf = Path(tmp) / "doc.pdf"
         pdf.write_bytes(data)
         try:
-            res = limits.run(["pdfinfo", str(pdf)], timeout=20)
+            res = limits.run(["pdfinfo", str(pdf)], timeout=20, file=1024 ** 2)
         except (subprocess.SubprocessError, OSError):
             return 1
     found = re.search(rb"^Pages:\s+(\d+)", res.stdout, re.M)

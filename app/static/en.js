@@ -87,6 +87,8 @@ const EN = {
   "Nur Bilder (JPEG, PNG, HEIC, WebP) und PDFs werden unterstützt": "Only images (JPEG, PNG, HEIC, WebP) and PDFs are supported",
   "Bild ist zu groß (max. {0} Megapixel)": "The image is too large (max. {0} megapixels)",
   "HEIC-Bild konnte nicht gelesen werden": "The HEIC image couldn’t be read",
+  "Bild konnte nicht gelesen werden": "The image couldn’t be read",
+  "Diese Dateien lassen sich nicht zu einem PDF zusammenfügen": "These files can’t be combined into one PDF",
   "HEIC-Bilder werden auf diesem Server nicht unterstützt": "This server doesn’t support HEIC images",
   "Seite konnte nicht dargestellt werden": "The page couldn’t be displayed",
   "Ungültige Kategorie": "Invalid category",

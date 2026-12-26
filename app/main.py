@@ -6,6 +6,7 @@ import threading
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -35,6 +36,12 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         app.state.ctx.start()
         # verbesserte Felderkennung auf bestehende „für alle“-Dokumente anwenden (private beim Anmelden)
         threading.Thread(target=app.state.ctx.ocr.refresh_shared, name="refresh", daemon=True).start()
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(request: Request, exc: RequestValidationError):
+        # Ohne die Eingabe: FastAPI schickt sonst zu jedem Fehler die ganze Anfrage zurück und hält dabei den Server an
+        return JSONResponse({"detail": [{k: e[k] for k in ("type", "loc", "msg")} for e in exc.errors()[:10]]},
+                            status_code=422)
 
     @app.middleware("http")
     async def security(request: Request, call_next):
