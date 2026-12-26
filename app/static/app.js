@@ -473,7 +473,7 @@ function paintDots(root = document) { $$(".dot[data-color]", root).forEach((d) =
 
 async function refreshStatus() {
   const s = await api("/api/status", { allow401: true, wait: 6000 });
-  state.setupRequired = s.setup_required; state.version = s.version;
+  state.setupRequired = s.setup_required; state.version = s.version; state.built = s.built;
   state.build = state.build || s.version; // mit dieser Version wurde die App geöffnet
   if (state.user && !s.user) throw loginNeeded();
   state.user = s.user; state.statusAt = Date.now();
@@ -2028,7 +2028,7 @@ function viewSettings() {
     <div class="section-title">${tr("Anzeige")}</div><div class="group"><div class="cell indent"><span class="badge-ico bg-blue">${icon("globe")}</span><label for="lang">${tr("Sprache")}</label>
       <select id="lang">${[["", tr("Wie das Gerät")], ["de", "Deutsch"], ["en", "English"]].map(([v, l]) => `<option value="${v}" ${v === savedLang() ? "selected" : ""}>${l}</option>`).join("")}</select></div></div>
     <div class="section-title"></div><div class="group"><button class="cell destructive" id="lo">${tr("Abmelden")}</button></div>
-    <div class="footer-note">SlipSnap ${esc(state.version)}</div></main>`);
+    <div class="footer-note">SlipSnap ${esc(state.version)}${state.built ? ` · ${tr("Stand {0}", esc(fmtDate(state.built)))}` : ""}</div></main>`);
   $("#lang").onchange = (e) => {
     const y = window.scrollY;
     chosen = e.target.value;

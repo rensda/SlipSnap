@@ -543,6 +543,7 @@ const EN = {
   "Test": "Test",
   "Anzeige": "Display",
   "Sprache": "Language",
+  "Stand {0}": "built {0}",
   "Wie das Gerät": "Same as device",
   "Jänner": "January",
   "Februar": "February",

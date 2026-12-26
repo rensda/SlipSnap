@@ -127,7 +127,7 @@ gd=box(1100,415,220,60,"Google Drive","Drive API, OAuth (only its own files)","e
 ki=box(1100,490,220,70,"AI provider","Image or PDF pages to OVHcloud, Mistral or own provider · also on re-read · off by default","ext")
 group(1080,595,260,280,"GitHub","gh",True)
 ga=box(1100,630,220,105,"GitHub Actions","Tests, also in Safari, Firefox, Edge and Chrome · pip-audit · Trivy · CodeQL · daily rebuild with security updates · Dependabot","gh")
-gr=box(1100,755,220,85,"ghcr.io","Image rensda/slipsnap:latest","gh")
+gr=box(1100,755,220,85,"ghcr.io","Image rensda/slipsnap: numbered versions (2.0, 2.1 …) and latest","gh")
 
 edge(pwa,uv,1,60/70,0,0.5)
 text(248,128,90,32,"HTTPS :8443\nyour domain",11,color="#333333",bg=True,align="center")
