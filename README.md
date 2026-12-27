@@ -63,7 +63,7 @@ Editable in [draw.io](https://app.diagrams.net): [`docs/architektur.drawio`](doc
 * **Missing attachment:** If the PDF was lost when the email was forwarded, this is given as the reason under "Not added"; in that case, open the original email, wait until the PDF is displayed, and forward it again.
 * **"Not added" list:** "Delete" removes an entry from the list and its notice. The email itself stays in the mailbox and is not tried again.
 * **Folder names with umlauts** are supported. Emails that were deleted or moved are not retried and are listed once with the reason.
-* **Hardened container:** The template starts the container with a read-only file system (`--read-only`, `/tmp` in RAM, max. 2 GB, takes up only what is needed at the moment, e.g. for ZIP export and text recognition), without additional privileges (`no-new-privileges`) and only with the Linux capabilities needed to switch to 99:100. For existing containers, enter this under *Advanced View → Extra Parameters*:
+* **Hardened container:** The template starts the container with a read-only file system (`--read-only`, `/tmp` in RAM, max. 2 GB, takes up only what is needed at the moment, e.g. for text recognition), without additional privileges (`no-new-privileges`) and only with the Linux capabilities needed to switch to 99:100. For existing containers, enter this under *Advanced View → Extra Parameters*:
   `--read-only --tmpfs /tmp:rw,nosuid,nodev,size=2g --security-opt no-new-privileges:true --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE --cap-add FOWNER`
 
 On your phone, "Add to Home Screen" (iPhone: Share menu, Android: Chrome menu) installs SlipSnap like an app.

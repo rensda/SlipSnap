@@ -1,3 +1,6 @@
+import io
+import os
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -325,32 +328,71 @@ def test_upload_total_limit_counts_chunked_body(admin, monkeypatch):
     assert written["n"] <= cap
 
 
-def test_export_zip_removes_temp_file_on_error(admin, monkeypatch):
-    """Bricht der Export ab, bleibt keine ZIP mit entschlüsselten Belegen im Temp-Verzeichnis."""
+def test_export_zip_needs_no_temp_file(admin, monkeypatch):
+    """Die ZIP entsteht beim Herunterladen, Beleg für Beleg: Früher füllte ein großer Export /tmp, danach ging kein Upload mehr."""
     import tempfile
-    admin.upload("private", title="A")
-    tmpdir = Path(tempfile.mkdtemp())
-    monkeypatch.setattr(tempfile, "tempdir", str(tmpdir))
-    store = admin.client.app.state.ctx.files
+    from app import routes_docs
 
-    def broken(*a, **k):
-        raise FileNotFoundError("weg")
-    monkeypatch.setattr(store, "read_page", broken)
-    with pytest.raises(FileNotFoundError):
-        admin.client.get("/api/docs/export.zip")
-    assert not list(tmpdir.glob("slipsnap-export-*"))
+    for title in ("A", "B", "B"):
+        assert admin.upload("private", title=title).status_code == 200
+    admin.client.app.state.ctx.ocr.wait(120)
+
+    def forbidden(*a, **k):
+        raise AssertionError("temporäre Datei")
+    for name in ("NamedTemporaryFile", "TemporaryFile", "mkstemp", "TemporaryDirectory"):
+        monkeypatch.setattr(tempfile, name, forbidden)
+    monkeypatch.setattr(routes_docs.export, "build_pdf", lambda contents, **k: b"%PDF-" + os.urandom(100_000))
+    with admin.client.stream("GET", "/api/docs/export.zip", headers={"Range": "bytes=0-10"}) as r:
+        assert r.status_code == 200 and r.headers["content-type"] == "application/zip"
+        assert r.headers["content-disposition"] == 'attachment; filename="SlipSnap-alle.zip"'
+        data = b"".join(r.iter_bytes())
+    z = zipfile.ZipFile(io.BytesIO(data))
+    assert z.testzip() is None
+    assert len(z.namelist()) == 4 and "Übersicht.csv" in z.namelist()
 
 
-@pytest.mark.parametrize("range_,status", [(None, 200), ("bytes=0-10", 206), ("bytes=99999999999-", 416), ("bytes=x", 400)])
-def test_export_zip_removes_temp_file_for_any_range(admin, monkeypatch, tmp_path, range_, status):
-    """Auch bei ungültiger oder unerfüllbarer Range-Angabe bleibt keine entschlüsselte ZIP liegen."""
-    import tempfile
-    tmp = tmp_path / "tmp"
-    tmp.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp))
-    r = admin.client.get("/api/docs/export.zip", headers={"Range": range_} if range_ else {})
-    assert r.status_code == status
-    assert not list(tmp.glob("slipsnap-export-*"))
+def test_export_zip_sends_each_document_when_it_is_ready(admin, monkeypatch):
+    from app import routes_docs
+
+    for title in ("A", "B"):
+        admin.upload("private", title=title)
+    ctx = admin.client.app.state.ctx
+    ctx.ocr.wait(120)
+    built = []
+    monkeypatch.setattr(routes_docs, "_doc_pdf", lambda *a: built.append(1) or b"%PDF-1.4")
+    docs = [(None, None, {"meta": {"title": t}, "created_at": "2026-01-01T00:00:00Z", "visibility": "private",
+                          "owner": {"name": "R"}}) for t in "AB"]
+    chunks = routes_docs._zip(ctx, docs, "de")
+    assert next(chunks) and len(built) == 1
+    assert next(chunks) and len(built) == 2
+
+
+def test_lists_decrypt_one_request_at_a_time(admin, monkeypatch):
+    """Gleichzeitige Listen bremsen sich sonst gegenseitig auf ein Mehrfaches der Zeit."""
+    import threading
+    import time
+    from app import routes_docs
+
+    admin.upload("private")
+    admin.client.app.state.ctx.ocr.wait(120)
+    running, most = [], []
+    serialize = routes_docs._serialize
+
+    def slow(*a, **k):
+        running.append(1)
+        most.append(len(running))
+        time.sleep(0.05)
+        running.pop()
+        return serialize(*a, **k)
+    monkeypatch.setattr(routes_docs, "_serialize", slow)
+    codes = []
+    urls = ["/api/docs", "/api/docs/overview", "/api/docs/trends", "/api/home"] * 2
+    threads = [threading.Thread(target=lambda u=u: codes.append(admin.client.get(u).status_code)) for u in urls]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    assert codes == [200] * len(urls) and max(most) == 1
 
 
 def store_raw(app, meta: dict, name: str = "bon.png") -> str:
