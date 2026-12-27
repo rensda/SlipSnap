@@ -7,6 +7,7 @@ Einstellungen gewählten Benutzers. Der Besitzer kann sie danach auf „nur für
 from __future__ import annotations
 
 import base64
+import contextlib
 import email
 import hashlib
 import imaplib
@@ -15,6 +16,7 @@ import itertools
 import json
 import logging
 import re
+import socket
 import ssl
 import subprocess
 import tempfile
@@ -46,6 +48,8 @@ MAX_MESSAGE = 50 * 1024 * 1024  # größere Nachrichten werden nicht abgeholt (S
 # offenen Trenner. Eine echte Mail mit 50 MB hat höchstens 850.000 Zeilen, eine Handvoll „multipart“ und Teile.
 MAX_LINES = 1_000_000
 MAX_ANSWER = MAX_MESSAGE + 10 * 1024 * 1024  # Antwort des Mailservers auf einen Befehl
+MAX_WAIT = 1800  # Sekunden, die eine Verbindung insgesamt auf den Mailserver warten darf
+MAX_UIDS = 1_000_000  # Nachrichten je Ordner
 MAX_MULTIPART = 100
 MAX_HEAD = 64 * 1024  # Byte; Absender und Betreff
 MAX_PARTS = 1000
@@ -290,8 +294,41 @@ def split_extras(files: list[tuple[bytes, str, str]]) -> tuple[list, list[str]]:
 
 class _Bounded:
     """Begrenzt, was der Mailserver auf einen Befehl hin senden darf: imaplib sammelt sonst alles im Speicher,
-    egal welche Größe er vorher genannt hat."""
+    egal welche Größe er vorher genannt hat. Auch die Wartezeit: Der Timeout des Sockets gilt nur je Paket, ein Byte alle
+    20 Sekunden hielte den Import aller Postfächer auf."""
     _left = MAX_ANSWER
+    _waited = 0.0
+
+    @contextlib.contextmanager
+    def _limited(self):
+        late, start = threading.Event(), time.monotonic()
+
+        def cut():
+            late.set()
+            # Nur trennen, nicht schließen (siehe ai_vision._fetch); bei TLS am Socket darunter
+            with contextlib.suppress(OSError):
+                socket.socket.shutdown(self.sock, socket.SHUT_RDWR)
+
+        timer = threading.Timer(max(MAX_WAIT - self._waited, 0), cut)
+        timer.daemon = True
+        timer.start()
+        try:
+            yield
+        except (OSError, imaplib.IMAP4.error) as exc:
+            if late.is_set():
+                raise self.abort("Zeitüberschreitung") from exc
+            raise
+        finally:
+            timer.cancel()
+            self._waited += time.monotonic() - start
+
+    def _connect(self):  # Begrüßung
+        with self._limited():
+            super()._connect()
+
+    def _simple_command(self, name, *args):
+        with self._limited():
+            return super()._simple_command(name, *args)
 
     def _count(self, n: int) -> None:
         self._left -= n
@@ -952,8 +989,13 @@ def junk_folders(conn) -> list[str]:
 
 
 def _uids(data) -> list[int]:
-    raw = b" ".join(x for x in (data or []) if isinstance(x, bytes))
-    return [int(u) for u in raw.split() if u.isdigit()]
+    out: set[int] = set()
+    for x in data or []:
+        for u in re.finditer(rb"(?<!\S)\d{1,10}(?!\S)", x) if isinstance(x, bytes) else ():  # split() kostete bis zu 1 GB
+            out.add(int(u.group()))
+            if len(out) > MAX_UIDS:
+                raise RuntimeError("Zu viele Nachrichten im Ordner")
+    return list(out)
 
 
 def _uidvalidity(conn) -> str | None:

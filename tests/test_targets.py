@@ -1,8 +1,12 @@
 """Backup-Ziele im Heimnetz (Ordner/NFS, SFTP, SMB), Zeitplan und Aufbewahrung."""
 from __future__ import annotations
 
+import io
 import os
 import shutil
+import socket
+import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 import sqlcipher3
 
-from app import backup, backup_crypto, targets
+from app import backup, backup_crypto, cloud, targets
 from app.backup_service import BackupService
 from app.cloud import CloudError
 from smbprotocol.exceptions import SMBOSError
@@ -248,6 +252,14 @@ class _Attr:
         self.st_size = p.stat().st_size
 
 
+class _RemoteFile(io.FileIO):
+    def stat(self):
+        return SimpleNamespace(st_size=os.fstat(self.fileno()).st_size)
+
+    def prefetch(self, size, max_concurrent_requests):
+        pass
+
+
 class FakeSftp:
     """Verhält sich wie paramiko.SFTPClient, schreibt aber in einen lokalen Ordner."""
 
@@ -269,8 +281,8 @@ class FakeSftp:
     def posix_rename(self, a, b):
         os.replace(self._p(a), self._p(b))
 
-    def get(self, path, local):
-        shutil.copyfile(self._p(path), local)
+    def open(self, path, mode):
+        return _RemoteFile(self._p(path), mode)
 
     def remove(self, path):
         p = self._p(path)
@@ -635,3 +647,109 @@ def test_pruning_ends_after_a_while(app, monkeypatch):
     monkeypatch.setattr(targets, "LIST_TIME", 60)
     prov.prune(3)
     assert prov.deleted == 17
+
+
+def _sftp(app, port):
+    prov = app.state.ctx.backup.provider("sftp")
+    prov.store.set(prov.key, {"host": "127.0.0.1", "port": str(port), "username": "u", "password": "p", "path": "/b"})
+    return prov
+
+
+def test_sftp_server_silent_after_login_does_not_stop_the_other_backups(app, admin, monkeypatch, sftp_server):
+    """Ein NAS, das die Anmeldung annimmt und dann verstummt, hielt früher alle Backups bis zum Neustart auf."""
+    server, port = sftp_server
+    monkeypatch.setattr(server, "start_subsystem", lambda self, *a: time.sleep(30))
+    monkeypatch.setattr(targets, "CONNECT_TIME", 2)
+    _setup(admin)
+    _sftp(app, port)
+    start = time.monotonic()
+    res = app.state.ctx.backup.run(["sftp"])
+    assert not res["ok"] and "file" in res and time.monotonic() - start < 20
+    assert not app.state.ctx.backup.running
+
+
+def test_smb_server_silent_after_login_is_cut_off(monkeypatch):
+    """smbclient wartet ohne Zeitgrenze auf Antworten."""
+    import uuid
+
+    from smbclient import _pool
+    from smbprotocol.connection import Connection
+    from smbprotocol.transport import Tcp
+
+    with socket.create_server(("127.0.0.1", 0)) as listen:  # nimmt an und antwortet nie
+        conn = Connection(uuid.uuid4(), "127.0.0.1", listen.getsockname()[1])
+        conn.transport = Tcp(*listen.getsockname(), 5)
+        conn.transport.connect()
+        conn._t_worker = threading.Thread(target=conn._process_message_thread, daemon=True)
+        conn._t_worker.start()
+        monkeypatch.setitem(_pool._SMB_CONNECTIONS, "nas:445", conn)
+        prov = object.__new__(targets.SmbTarget)
+        monkeypatch.setattr(prov, "_session", lambda: None)
+
+        def wait(smb, alive):
+            conn._t_worker.join(30)
+            conn._check_worker_running()
+
+        start = time.monotonic()
+        with pytest.raises(CloudError, match="SMB"):
+            prov._with(wait, limit=60, idle=1)
+        assert time.monotonic() - start < 10
+
+
+def test_watch_counts_from_the_last_sign_of_life():
+    cuts = []
+    with targets._watch(lambda: cuts.append(1), limit=60, idle=0.5) as alive:
+        for _ in range(5):
+            time.sleep(0.2)
+            alive()
+        assert not cuts
+        time.sleep(1)
+        assert cuts
+    with targets._watch(lambda: cuts.append(2), limit=0.3, idle=60) as alive:
+        for _ in range(5):
+            time.sleep(0.1)
+            alive()
+        assert 2 in cuts
+
+
+def test_backup_from_the_target_has_a_size_limit(app, tmp_path, monkeypatch):
+    """Die Größe, die der Server nennt, legte früher mehrere GB Liste an, und das Schreiben hatte gar keine Grenze."""
+    class Endless:
+        def __init__(self, size):
+            self.size, self.fetched = size, None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+        def stat(self):
+            return SimpleNamespace(st_size=self.size)
+
+        def prefetch(self, size, max_concurrent_requests):
+            self.fetched = size
+
+        def read(self, n):
+            return bytes(1000)
+
+    monkeypatch.setattr(backup, "MAX_RESTORE_UPLOAD", 10_000)
+    prov = app.state.ctx.backup.provider("sftp")
+    prov.store.set(prov.key, {"host": "nas", "username": "u", "password": "p", "path": "/b"})
+    name, dest = "SlipSnap-Backup-2026-12-01-020000.slipsnap", tmp_path / "ziel"
+    for size in (2 ** 50, 10):
+        f = Endless(size)
+        monkeypatch.setattr(prov, "_connect", lambda: (_Closer(), SimpleNamespace(open=lambda *a: f, close=lambda: None)))
+        with pytest.raises(CloudError, match="zu groß"):
+            prov.download(name, dest)
+        assert f.fetched == (None if size > 10_000 else 10)
+    smb = app.state.ctx.backup.provider("smb")
+    smb.store.set(smb.key, {"server": "nas", "share": "b", "username": "u", "password": "p"})
+    monkeypatch.setattr(smb, "_session", lambda: SimpleNamespace(open_file=lambda *a, **k: Endless(0)))
+    with pytest.raises(CloudError, match="zu groß"):
+        smb.download(name, dest)
+    assert dest.stat().st_size <= 10_000
+    monkeypatch.undo()
+    monkeypatch.setattr("app.cloud.shutil.disk_usage", lambda p: SimpleNamespace(free=1000))
+    with pytest.raises(CloudError, match="Speicherplatz"):
+        cloud.receive(iter([b"x"]), dest)

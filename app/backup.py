@@ -37,6 +37,8 @@ MAX_RESTORE_TOTAL = 50 * GIB  # höchstens so viele Bytes werden beim Wiederhers
 CHECKSUMS = "checksums.json"
 SMALL_FILES = {Path("manifest.json"), Path("keys/master.key")}  # werden ganz in den Speicher gelesen
 MAX_SMALL_FILE = 1024 * 1024
+DATABASE = {Path("db/slipsnap.db"), Path("db/slipsnap.db-wal")}
+MAX_ENTRIES = 2_000_000  # auch leere Dateien kosten Zeit und Einträge im Dateisystem
 MAX_CHECKSUMS = 64 * 1024 * 1024  # rund 500.000 Seiten
 
 
@@ -309,6 +311,8 @@ def prune_local(dest_dir: Path, keep: int, hold=()) -> None:
 
 def _safe_member(name: str) -> bool:
     p = Path(name)
+    if p.parts[:1] == ("db",):  # apply() leitet den Zielnamen ab: ein anderer Name überschriebe die geprüfte Datenbank
+        return p in DATABASE
     return not p.is_absolute() and ".." not in p.parts and p.parts and p.parts[0] in (
         "db", "keys", "files", "manifest.json", CHECKSUMS)
 
@@ -335,11 +339,13 @@ def extract(src, passphrase: str, staging: Path) -> dict:
     gz = reader.peek(2)[:2] == b"\x1f\x8b"  # ältere Backups sind zusätzlich mit gzip gepackt
     # stream: gelesene Einträge nicht merken, Millionen leerer Einträge füllten sonst den Speicher
     with tarfile.open(fileobj=reader, mode="r|gz" if gz else "r|", tarinfo=_PlainTarInfo, stream=True) as tar:
-        for member in tar:
-            if not member.isfile() or not _safe_member(member.name):
-                continue
-            if member.size < 0 or total + member.size > MAX_RESTORE_TOTAL:
+        for n, member in enumerate(tar):
+            # auch übersprungene Einträge müssen gelesen und entschlüsselt werden
+            if member.size < 0 or total + member.size > MAX_RESTORE_TOTAL or n >= MAX_ENTRIES:
                 raise bc.BackupError(f"Backup ist zu groß (höchstens {MAX_RESTORE_TOTAL // GIB} GB entpackt)")
+            if not member.isfile() or not _safe_member(member.name):
+                total += member.size
+                continue
             limit = MAX_CHECKSUMS if Path(member.name) == Path(CHECKSUMS) else MAX_SMALL_FILE
             if Path(member.name) in {*SMALL_FILES, Path(CHECKSUMS)} and member.size > limit:
                 raise bc.BackupError("Backup ist beschädigt (unerwarteter Eintrag)")

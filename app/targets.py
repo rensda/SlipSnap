@@ -20,11 +20,14 @@ import time
 from pathlib import Path
 
 from .backup import outdated
-from .cloud import CloudError
+from .cloud import CloudError, check_size, receive
 
 PREFIX = "SlipSnap-Backup-"
 SUFFIX = ".slipsnap"
 LIST_MAX, LIST_TIME = 100_000, 300  # Einträge und Sekunden je Verzeichnisliste
+CONNECT_TIME = 60  # Sekunden, bis die Anmeldung fertig sein muss
+IDLE_TIME = 300  # Sekunden je 4 MB (SMB; bei SFTP wartet paramiko höchstens 120 s auf eine Antwort)
+TRANSFER_TIME = 12 * 3600  # Sekunden je Backup-Datei: 20 GB mit 0,5 MB/s
 
 
 def _is_backup(name: str) -> bool:
@@ -38,6 +41,42 @@ def _bounded(entries):
         if n >= LIST_MAX or time.monotonic() > end:
             raise CloudError("Zu viele Dateien im Backup-Ordner")
         yield entry
+
+
+@contextlib.contextmanager
+def _watch(cut, limit: float, idle: float | None = None):
+    """Ruft cut() auf, wenn der Block länger als ``limit`` Sekunden dauert oder sich ``idle`` Sekunden lang niemand
+    meldet (Rückgabe: Funktion dafür). Ein Server, der nach der Anmeldung verstummt, hielte sonst alle Backups auf, bis
+    der Container neu startet. Danach jede Sekunde wieder: Aufräumen baut vielleicht eine neue Verbindung auf."""
+    done, start = threading.Event(), time.monotonic()
+    seen = [start]
+
+    def left() -> float:
+        end = start + limit if idle is None else min(start + limit, seen[0] + idle)
+        return end - time.monotonic()
+
+    def loop() -> None:
+        while (wait := left()) > 0:
+            if done.wait(wait):
+                return
+        while True:
+            with contextlib.suppress(Exception):
+                cut()
+            if done.wait(1):
+                return
+
+    threading.Thread(target=loop, name="backup-watch", daemon=True).start()
+    try:
+        yield lambda: seen.__setitem__(0, time.monotonic())
+    finally:
+        done.set()
+
+
+def _chunks(src, alive=lambda: None):
+    """Datei in Stücken von 4 MB lesen; alive() nach jedem."""
+    while chunk := src.read(4 * 1024 * 1024):
+        alive()
+        yield chunk
 
 
 def _is_secret(f: dict) -> bool:
@@ -222,7 +261,8 @@ class FolderTarget(Target):
                     p.unlink()
 
     def download(self, file_id: str, dest: Path) -> None:
-        shutil.copyfile(self._dir() / self._safe_name(file_id), dest)
+        with open(self._dir() / self._safe_name(file_id), "rb") as src:
+            receive(_chunks(src), dest)
 
     def delete(self, file_id: str) -> None:
         if file_id.startswith(PREFIX) and file_id.endswith(".tmp"):
@@ -294,28 +334,29 @@ class SftpTarget(Target):
             raise CloudError(f"Anmeldung am SFTP-Server fehlgeschlagen: {exc}") from exc
         if not known:
             self.save(host_key=fp)  # beim ersten Verbinden merken (wird in der App angezeigt)
-        sftp = paramiko.SFTPClient.from_transport(t)
-        sftp.get_channel().settimeout(120)
+        try:
+            with _watch(t.close, CONNECT_TIME):  # paramiko selbst wartet hier unbegrenzt
+                sftp = paramiko.SFTPClient.from_transport(t)
+            sftp.get_channel().settimeout(120)
+        except Exception as exc:  # noqa: BLE001
+            t.close()
+            raise CloudError(f"SFTP-Server nicht erreichbar: {exc}") from exc
         return t, sftp
 
     def _dir(self) -> str:
         return self.config()["path"].rstrip("/") or "/"
 
-    def _with(self, fn, limit: float = 0):
-        """fn mit einer Verbindung ausführen; mit limit wird sie nach so vielen Sekunden getrennt."""
+    def _with(self, fn, limit: float):
+        """fn mit einer Verbindung ausführen; nach limit Sekunden wird sie getrennt."""
         t, sftp = self._connect()
-        timer = threading.Timer(limit, t.close)
-        timer.daemon = True
-        if limit:
-            timer.start()
         try:
-            return fn(sftp)
+            with _watch(t.close, limit):
+                return fn(sftp)
         except CloudError:
             raise
         except Exception as exc:  # noqa: BLE001
             raise CloudError(f"SFTP-Fehler: {exc}") from exc
         finally:
-            timer.cancel()
             sftp.close()
             t.close()
 
@@ -344,11 +385,18 @@ class SftpTarget(Target):
                 s.posix_rename(tmp, final)
             except Exception:  # noqa: BLE001 – Server ohne posix-rename
                 s.rename(tmp, final)
-        self._with(go)
+        self._with(go, TRANSFER_TIME)
 
     def download(self, file_id: str, dest: Path) -> None:
         name = self._safe_name(file_id)
-        self._with(lambda s: s.get(posixpath.join(self._dir(), name), str(dest)))
+
+        def go(s):
+            with s.open(posixpath.join(self._dir(), name), "rb") as src:
+                size = src.stat().st_size or 0
+                check_size(size)  # vor prefetch: das legt je 32 KB der genannten Größe einen Eintrag an
+                src.prefetch(size, 64)
+                receive(_chunks(src), dest)
+        self._with(go, TRANSFER_TIME)
 
     def delete(self, file_id: str) -> None:
         name = posixpath.basename(file_id)
@@ -397,36 +445,50 @@ class SmbTarget(Target):
             raise CloudError(f"Anmeldung an der SMB-Freigabe fehlgeschlagen: {exc}") from exc
         return smbclient
 
-    def _with(self, fn):
-        smb = self._session()
+    @staticmethod
+    def _cut() -> None:
+        """Verbindungen trennen: smbclient wartet unbegrenzt auf Antworten. Nur den Socket, close() wartet auf andere
+        Threads, die vielleicht gerade nicht weiterkommen."""
+        from smbclient import _pool
+
+        for conn in list(_pool._SMB_CONNECTIONS.values()):  # nur dieses Ziel verwendet smbclient
+            with contextlib.suppress(OSError, AttributeError):
+                conn.transport._sock.shutdown(socket.SHUT_RDWR)
+
+    def _with(self, fn, limit: float, idle: float | None = None):
+        """fn(smbclient, alive) ausführen. Nach limit Sekunden oder idle Sekunden ohne alive() wird getrennt."""
+        with _watch(self._cut, CONNECT_TIME):
+            smb = self._session()
         try:
-            return fn(smb)
+            with _watch(self._cut, limit, idle) as alive:
+                return fn(smb, alive)
         except CloudError:
             raise
         except Exception as exc:  # noqa: BLE001
             raise CloudError(f"SMB-Fehler: {exc}") from exc
 
     def _list_raw(self) -> list[dict]:
-        def go(smb):
+        def go(smb, _):
             out = []
             for e in _bounded(smb.scandir(self._unc())):
                 if e.name.startswith(PREFIX) and e.is_file():
                     out.append({"id": e.name, "name": e.name, "size": e.stat().st_size, "created": None})
             return out
-        return self._with(go)
+        return self._with(go, LIST_TIME)
 
     def _put_bytes(self, name: str, data: bytes) -> None:
-        def go(smb):
+        def go(smb, _):
             with smb.open_file(self._unc(name), mode="wb") as f:
                 f.write(data)
-        self._with(go)
+        self._with(go, LIST_TIME)
 
     def upload(self, path: Path) -> None:
-        def go(smb):
+        def go(smb, alive):
             tmp, final = self._unc(path.name + ".part"), self._unc(path.name)
             try:
                 with open(path, "rb") as src, smb.open_file(tmp, mode="wb") as dst:
-                    shutil.copyfileobj(src, dst, 4 * 1024 * 1024)
+                    for chunk in _chunks(src, alive):
+                        dst.write(chunk)
                 smb.replace(tmp, final)  # überschreibt, falls schon vorhanden
             except Exception:
                 try:
@@ -434,28 +496,28 @@ class SmbTarget(Target):
                 except OSError:
                     pass
                 raise
-        self._with(go)
+        self._with(go, TRANSFER_TIME, IDLE_TIME)
 
     def download(self, file_id: str, dest: Path) -> None:
         name = self._safe_name(file_id)
 
-        def go(smb):
-            with smb.open_file(self._unc(name), mode="rb") as src, open(dest, "wb") as dst:
-                shutil.copyfileobj(src, dst, 4 * 1024 * 1024)
-        self._with(go)
+        def go(smb, alive):
+            with smb.open_file(self._unc(name), mode="rb") as src:
+                receive(_chunks(src, alive), dest)
+        self._with(go, TRANSFER_TIME, IDLE_TIME)
 
     def delete(self, file_id: str) -> None:
         name = posixpath.basename(file_id.replace("\\", "/"))
         if not name.startswith(PREFIX):
             raise CloudError("Ungültiger Dateiname")
 
-        def go(smb):
+        def go(smb, _):
             try:
                 smb.remove(self._unc(name))
             except OSError as exc:
                 if not _missing(exc):
                     raise
-        self._with(go)
+        self._with(go, LIST_TIME)
 
 
 def _missing(exc: OSError) -> bool:

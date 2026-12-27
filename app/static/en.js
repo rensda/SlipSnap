@@ -178,6 +178,7 @@ const EN = {
   "E-Mail zu groß": "The email is too large",
   "E-Mail konnte nicht abgerufen werden": "The email couldn’t be fetched",
   "Nachricht konnte nicht abgerufen werden": "The email couldn’t be fetched",
+  "Zu viele Nachrichten im Ordner": "Too many emails in the folder",
   "Antwort des Mailservers zu groß": "The mail server’s reply is too large",
   "Nachricht konnte nicht gelesen werden": "The email couldn’t be read",
   "Nachricht zu groß ({0} MB, höchstens {1} MB)": "The email is too large ({0} MB, max. {1} MB)",
