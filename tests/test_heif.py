@@ -72,6 +72,15 @@ def test_heif_dimensions_read_without_decoding():
     assert storage.heif_dimensions(b"\0\0\0\x08junk") == []
 
 
+def test_heic_full_of_empty_boxes_is_refused_at_once():
+    props = _box(b"ispe", bytes(4) + (64).to_bytes(4, "big") * 2) + _box(b"free", b"") * 1_000_000
+    data = _box(b"ftyp", b"heic\0\0\0\0mif1heic") + _box(b"meta", bytes(4) + _box(b"iprp", _box(b"ipco", props)))
+    start = time.perf_counter()
+    with pytest.raises(UnsupportedFile):
+        storage.check_heif_size(data)
+    assert time.perf_counter() - start < 0.2
+
+
 def test_huge_heic_rejected_before_decoding(monkeypatch):
     """Riesige HEIC-Bilder werden anhand der Kopfdaten abgelehnt, heif-convert läuft gar nicht erst."""
     monkeypatch.setattr(storage, "heif_available", lambda: True)
