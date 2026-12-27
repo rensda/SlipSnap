@@ -558,6 +558,7 @@ const EN = {
   "Oktober": "October",
   "November": "November",
   "Dezember": "December",
+  "Der Download wurde unterbrochen. Bitte nochmals versuchen.": "The download was interrupted. Please try again.",
   "SlipSnap ist nicht erreichbar. Bist du im Heim-WLAN?": "SlipSnap can’t be reached. Are you on your home Wi-Fi?",
   "Bitte neu anmelden": "Please sign in again",
   "Keine Verbindung": "No connection",

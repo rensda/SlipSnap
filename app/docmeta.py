@@ -24,7 +24,10 @@ def _possible(amount) -> bool:
 def load(blob: bytes, dek: bytes, doc_id: str) -> dict:
     """Entschlüsselt die Angaben. Ältere Versionen übernahmen manches ungeprüft: Einzelne Surrogate würden die
     ganze Liste sperren, ein unmöglicher Betrag jede Bearbeitung; er gilt deshalb als leer."""
-    meta = textsafe.clean_all(json.loads(crypto.decrypt(dek, blob, f"doc/{doc_id}/meta")))
+    raw = crypto.decrypt(dek, blob, f"doc/{doc_id}/meta")
+    meta = json.loads(raw)
+    if not raw.isascii() or b"\\ud" in raw.lower():  # nur dann kann ein Surrogat vorkommen; alles zu prüfen ist langsam
+        meta = textsafe.clean_all(meta)
     for m in (meta, meta.get("extracted") or {}):
         if m.get("amount") and not _possible(m["amount"]):
             m["amount"] = m["currency"] = None

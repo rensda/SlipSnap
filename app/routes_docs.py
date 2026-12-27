@@ -6,10 +6,8 @@ import csv
 import hashlib
 import io
 import json
-import os
 import re
 import secrets
-import tempfile
 import threading
 import time
 import zipfile
@@ -18,7 +16,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import FormData, UploadFile as StarletteUploadFile
@@ -29,7 +27,7 @@ from . import audit, pdfsafe, smart_search, textsafe, virusscan
 from . import trash as trash_mod
 from . import routes_doc_types as dt
 from .context import AppContext
-from .deps import CurrentUser, TempFileResponse, ctx, current_user
+from .deps import CurrentUser, ctx, current_user
 from .limits import OWN_BODY
 from .storage import PDF_MIME, UnsupportedFile, finish_page, normalize_upload, open_image, quick_store
 
@@ -98,11 +96,13 @@ def _category_chosen(meta: dict) -> None:
 
 
 def _serialize(conn, row, dek: bytes, user: CurrentUser, with_text: bool = False, cats: dict | None = None,
-               types: dict | None = None, owners: dict | None = None, pages: list | None = None) -> dict:
+               types: dict | None = None, owners: dict | None = None, pages: list | None = None, items: bool = True) -> dict:
     meta = docmeta.load(row["meta"], dek, row["id"])
     meta.pop("doc_type_auto", None)
     meta.pop("unfinished", None)
-    if meta.get("items"):  # ältere Erkennung hielt „alter Preis: …“ für einen Artikel
+    if not items:
+        meta.pop("items", None)
+    elif meta.get("items"):  # ältere Erkennung hielt „alter Preis: …“ für einen Artikel
         meta["items"] = extract.clean_items(meta["items"])
     for marker in ("category_auto", "category_set", "doc_type_set"):
         meta.pop(marker, None)
@@ -179,27 +179,38 @@ def doc_day(doc: dict) -> str:
 _VISIBLE = "deleted_at IS NULL AND (visibility='shared' OR owner_id=?)"
 
 
-def _visible(c: AppContext, user: CurrentUser, conn):
-    """Alle Dokumente, die der Benutzer sehen und entschlüsseln kann."""
-    cats = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, color FROM categories")}
-    types = dt.names(conn)
-    owners = _owner_names(conn)
-    rows = conn.execute(f"SELECT * FROM documents WHERE {_VISIBLE} ORDER BY created_at DESC", (user.id,)).fetchall()
-    pages: dict[str, list] = {}  # alle Seiten auf einmal statt einer Abfrage je Dokument
-    for p in conn.execute("SELECT document_id, page_no, mime, size, has_thumb FROM document_pages WHERE document_id IN "
-                          f"(SELECT id FROM documents WHERE {_VISIBLE}) ORDER BY page_no", (user.id,)):
-        pages.setdefault(p["document_id"], []).append(p)
-    for row in rows:
-        try:
-            dek = crypto.decrypt(_wrapping_key(c, user, row), row["wrapped_key"], _aad(row["id"], "key"))
-            doc = _serialize(conn, row, dek, user, cats=cats, types=types, owners=owners, pages=pages.get(row["id"], []))
-        except (crypto.DecryptionError, HTTPException):
-            continue
-        if row["ocr_status"] == "pending":
-            c.ocr.enqueue(row["id"], dek)
-        elif row["ocr_status"] == "done" and doc["meta"].get("extract_version", 1) < extract.VERSION:
-            c.ocr.refresh(row["id"], dek)  # verbesserte Erkennung nachträglich anwenden
-        yield row, dek, doc
+_decrypting = threading.Lock()
+
+
+def _visible(c: AppContext, user: CurrentUser, conn, items: bool = False) -> list[tuple]:
+    """Alle Dokumente, die der Benutzer sehen und entschlüsseln kann, als (Zeile, Schlüssel, Dokument).
+
+    items: mit den einzelnen Artikeln; sie zu prüfen kostet bei vielen Belegen ein Drittel der Zeit.
+    Es entschlüsselt immer nur eine Anfrage: Mehrere gleichzeitig nehmen sich gegenseitig den Interpreter weg, dann dauert
+    es für alle zusammen ein Mehrfaches und auch Vorschaubilder warten."""
+    with _decrypting:
+        cats = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, color FROM categories")}
+        types = dt.names(conn)
+        owners = _owner_names(conn)
+        rows = conn.execute(f"SELECT * FROM documents WHERE {_VISIBLE} ORDER BY created_at DESC", (user.id,)).fetchall()
+        pages: dict[str, list] = {}  # alle Seiten auf einmal statt einer Abfrage je Dokument
+        for p in conn.execute("SELECT document_id, page_no, mime, size, has_thumb FROM document_pages WHERE document_id IN "
+                              f"(SELECT id FROM documents WHERE {_VISIBLE}) ORDER BY page_no", (user.id,)):
+            pages.setdefault(p["document_id"], []).append(p)
+        out = []
+        for row in rows:
+            try:
+                dek = crypto.decrypt(_wrapping_key(c, user, row), row["wrapped_key"], _aad(row["id"], "key"))
+                doc = _serialize(conn, row, dek, user, cats=cats, types=types, owners=owners, pages=pages.get(row["id"], []),
+                                 items=items)
+            except (crypto.DecryptionError, HTTPException):
+                continue
+            if row["ocr_status"] == "pending":
+                c.ocr.enqueue(row["id"], dek)
+            elif row["ocr_status"] == "done" and doc["meta"].get("extract_version", 1) < extract.VERSION:
+                c.ocr.refresh(row["id"], dek)  # verbesserte Erkennung nachträglich anwenden
+            out.append((row, dek, doc))
+    return out
 
 
 def merchant_key(value: str | None) -> str:
@@ -424,7 +435,7 @@ _DETAIL_ONLY = ("items", "extracted", "hashes", "rksv", "ai")
 @router.get("")
 def list_docs(f: Filters = Depends(), c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     with c.db.connect() as conn:
-        everything = list(_visible(c, user, conn))
+        everything = _visible(c, user, conn)
         same_file: set = set()
         dups = _dup_map([d for _, _, d in everything], same_file)
         out = [doc for _, _, doc in _filtered(c, user, conn, f, everything)]
@@ -488,11 +499,38 @@ class _SafeCsv:
         self.writer.writerow([csv_cell(v) for v in row])
 
 
+class _ZipBuffer:
+    """Nimmt entgegen, was zipfile schreibt, und gibt es stückweise weiter (ohne seek und tell, wie eine Leitung)."""
+
+    def __init__(self):
+        self._parts: list[bytes] = []
+
+    def write(self, data) -> int:
+        self._parts.append(bytes(data))
+        return len(data)
+
+    def flush(self) -> None:
+        pass
+
+    def take(self) -> bytes:
+        data, self._parts = b"".join(self._parts), []
+        return data
+
+
 @router.get("/export.zip")
 def export_zip(f: Filters = Depends(), c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     """Alle gefilterten Dokumente als ZIP mit PDFs und einer CSV-Übersicht."""
-    tmp = tempfile.NamedTemporaryFile(prefix="slipsnap-export-", suffix=".zip", delete=False)
-    en = f.lang == "en"
+    with c.db.connect() as conn:
+        docs = _filtered(c, user, conn, f)
+    label = "-".join(str(x) for x in (f.year, f"{f.month:02d}" if f.month else None) if x) or ("all" if f.lang == "en" else "alle")
+    return StreamingResponse(_zip(c, docs, f.lang), media_type="application/zip",
+                             headers={"Content-Disposition": f'attachment; filename="SlipSnap-{label}.zip"'})
+
+
+def _zip(c: AppContext, docs: list[tuple], lang: Lang):
+    """Die ZIP entsteht erst beim Herunterladen, Beleg für Beleg. Eine fertige Datei in /tmp (Arbeitsspeicher, 2 GB) ließe
+    bei großen Exporten keinen Platz mehr für Uploads und Texterkennung und läge dort entschlüsselt."""
+    en = lang == "en"
     used: set[str] = set()
 
     def free_name(name: str, ext: str) -> str:
@@ -509,36 +547,31 @@ def export_zip(f: Filters = Depends(), c: AppContext = Depends(ctx), user: Curre
                ["Datei", "Datum", "Titel", "Händler", "Art", "Kategorie", "Betrag", "Währung", "Schlagwörter", "Sichtbarkeit", "Besitzer", "Notizen",
                 "Mitgezählt"])
     private, shared, yes, no = ("only me", "everyone", "yes", "no") if en else ("nur für mich", "für alle", "ja", "nein")
-    try:
-        with c.db.connect() as conn, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
-            for row, dek, doc in _filtered(c, user, conn, f):
-                name = _export_name(doc, f.lang)
-                try:
+    out = _ZipBuffer()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for row, dek, doc in docs:
+            name = _export_name(doc, lang)
+            try:
+                with c.db.connect() as conn:  # je Beleg: Starlette holt jedes Stück in einem anderen Thread
                     pdf = _doc_pdf(c, conn, row, dek, doc)
-                    fn = free_name(name, ".pdf")
-                    z.writestr(fn, pdf)
-                except export.Failed as exc:  # dann die Dateien einzeln, der Rest der ZIP hängt nicht davon ab
-                    parts = [(free_name(f"{name} - {i}", ".pdf" if mime == PDF_MIME else ".jpg"), data)
-                             for i, (mime, data) in enumerate(exc.pages, 1)]
-                    for fn, data in parts:
-                        z.writestr(fn, data)
-                    fn = ", ".join(fn for fn, _ in parts)
-                m = doc["meta"]
-                w.writerow([fn, doc_day(doc), m.get("title") or "", doc_merchant(m), english.name(m.get("doc_type"), f.lang),
-                             english.name((doc.get("category") or {}).get("name"), f.lang),
-                             (m.get("amount") or "").replace(".", ","), m.get("currency") or "",
-                             ", ".join(m.get("tags") or []), private if doc["visibility"] == "private" else shared,
-                             doc["owner"]["name"], (m.get("notes") or "").replace("\n", " "),
-                             yes if counted(doc) else no])
-            z.writestr("Overview.csv" if en else "Übersicht.csv", "\ufeff" + rows_csv.getvalue())
-    except BaseException:
-        # halb geschriebene ZIP enthält entschlüsselte Belege: nicht liegen lassen
-        tmp.close()
-        os.unlink(tmp.name)
-        raise
-    tmp.close()
-    label = "-".join(str(x) for x in (f.year, f"{f.month:02d}" if f.month else None) if x) or ("all" if en else "alle")
-    return TempFileResponse(tmp.name, tmp.name, media_type="application/zip", filename=f"SlipSnap-{label}.zip")
+                fn = free_name(name, ".pdf")
+                z.writestr(fn, pdf)
+            except export.Failed as exc:  # dann die Dateien einzeln, der Rest der ZIP hängt nicht davon ab
+                parts = [(free_name(f"{name} - {i}", ".pdf" if mime == PDF_MIME else ".jpg"), data)
+                         for i, (mime, data) in enumerate(exc.pages, 1)]
+                for fn, data in parts:
+                    z.writestr(fn, data)
+                fn = ", ".join(fn for fn, _ in parts)
+            m = doc["meta"]
+            w.writerow([fn, doc_day(doc), m.get("title") or "", doc_merchant(m), english.name(m.get("doc_type"), lang),
+                         english.name((doc.get("category") or {}).get("name"), lang),
+                         (m.get("amount") or "").replace(".", ","), m.get("currency") or "",
+                         ", ".join(m.get("tags") or []), private if doc["visibility"] == "private" else shared,
+                         doc["owner"]["name"], (m.get("notes") or "").replace("\n", " "),
+                         yes if counted(doc) else no])
+            yield out.take()
+        z.writestr("Overview.csv" if en else "Übersicht.csv", "\ufeff" + rows_csv.getvalue())
+    yield out.take()
 
 
 @router.get("/overview")
@@ -548,7 +581,7 @@ def overview(owner: int | None = None, merchant: str | None = Query(default=None
 
     Gezählt wird nur, was der Benutzer sehen darf: bei anderen Personen also nur ihre Dokumente „für alle“."""
     with c.db.connect() as conn:
-        visible = [doc for _, _, doc in _visible(c, user, conn)]
+        visible = [doc for _, _, doc in _visible(c, user, conn, items=True)]
         cats = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, color, sort FROM categories")}
     by_owner: dict[int, list] = {}
     for d in visible:

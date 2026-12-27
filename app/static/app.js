@@ -2501,7 +2501,8 @@ async function fetchFile(url) {
     try { const j = await res.json(); if (typeof j.detail === "string") msg = trMsg(j.detail); } catch { /* */ }
     throw new Error(msg);
   }
-  const blob = await res.blob().catch(() => { throw unreachable(); });
+  // Eine ZIP entsteht erst beim Laden: Der Abbruch kann auch am Server liegen, nicht nur am WLAN
+  const blob = await res.blob().catch(() => { throw new Error(tr("Der Download wurde unterbrochen. Bitte nochmals versuchen.")); });
   return new File([blob], fileNameFrom(res, url.split("/").pop().split("?")[0]), { type: blob.type || "application/octet-stream" });
 }
 
