@@ -10,12 +10,14 @@ from __future__ import annotations
 import base64
 import hashlib
 import secrets
+import shutil
 import time
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
 import httpx
 
+from . import backup
 from .backup import outdated
 
 UPLOAD_CHUNK = 320 * 1024 * 20  # 6,25 MiB – Vielfaches von 320 KiB (OneDrive) und 256 KiB (Google)
@@ -24,6 +26,24 @@ TIMEOUT = httpx.Timeout(60.0, connect=15.0)
 
 class CloudError(Exception):
     pass
+
+
+def receive(chunks, dest: Path) -> None:
+    """Backup vom Ziel in eine Datei schreiben, mit derselben Obergrenze wie beim Hochladen. Der Größe, die ein Server
+    nennt, ist nicht zu trauen, und auf einer vollen Platte lässt sich die Datenbank nicht mehr öffnen."""
+    dest, size = Path(dest), 0
+    with open(dest, "wb") as f:
+        for chunk in chunks:
+            size += len(chunk)
+            check_size(size)
+            if shutil.disk_usage(dest.parent).free < backup.RESERVE // 2:
+                raise CloudError("Zu wenig Speicherplatz im Datenordner für das Backup und die entpackten Daten")
+            f.write(chunk)
+
+
+def check_size(size: int) -> None:
+    if size > backup.MAX_RESTORE_UPLOAD:
+        raise CloudError(f"Backup-Datei zu groß (höchstens {backup.MAX_RESTORE_UPLOAD // backup.GIB} GB)")
 
 
 def pkce_pair() -> tuple[str, str]:
@@ -84,7 +104,12 @@ class Provider:
         changes = {"access_token": tok["access_token"], "expires_at": time.time() + int(tok.get("expires_in", 3600)) - 60}
         if tok.get("refresh_token"):
             changes["refresh_token"] = tok["refresh_token"]
-        self.save(**changes)
+        old = data.get("refresh_token")
+        # Während der Anfrage getrennt oder neu verbunden: nicht wieder verbinden bzw. nichts überschreiben
+        if old and self.store.update_if(self.key, {"refresh_token": old}, **changes) is None:
+            raise CloudError(f"{self.name} ist nicht verbunden")
+        if not old:
+            self.save(**changes)
         return tok
 
     def exchange_code(self, code: str, redirect_uri: str, verifier: str) -> None:
@@ -172,9 +197,7 @@ class OneDrive(Provider):
         with self.client() as http, http.stream("GET", f"{self.graph}/me/drive/items/{quote(file_id, safe='')}/content",
                                                  headers=self.headers()) as r:
             self._check(r, "Download von OneDrive")
-            with open(dest, "wb") as f:
-                for part in r.iter_bytes():
-                    f.write(part)
+            receive(r.iter_bytes(), dest)
 
     def delete(self, file_id: str) -> None:
         with self.client() as http:
@@ -248,9 +271,7 @@ class GoogleDrive(Provider):
         with self.client() as http, http.stream("GET", f"{self.api}/files/{quote(file_id, safe='')}", params={"alt": "media"},
                                                  headers=self.headers()) as r:
             self._check(r, "Download von Google Drive")
-            with open(dest, "wb") as f:
-                for part in r.iter_bytes():
-                    f.write(part)
+            receive(r.iter_bytes(), dest)
 
     def delete(self, file_id: str) -> None:
         with self.client() as http:

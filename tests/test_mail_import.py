@@ -1,4 +1,5 @@
 """E-Mail-Import mit einem nachgebauten IMAP-Server."""
+import contextlib
 import imaplib
 import io
 import time
@@ -1925,3 +1926,47 @@ def test_message_larger_than_announced_is_refused(app, admin, monkeypatch):
     monkeypatch.setattr(mail_import, "_size_and_header", lambda conn, uid: (1000, None))
     r = start_import(app, admin, FakeImap({b"1": message("Rechnung") + b"x" * 5000}))
     assert (r["ok"], r["imported"], r["skipped"]) == (True, 0, 1), r
+
+
+@pytest.mark.parametrize("cmd", [b"LOGIN", b"SEARCH", b"hallo"], ids=["Anmeldung", "Suche", "Begrüßung"])
+def test_dripping_mail_server_is_cut_off(monkeypatch, cmd):
+    """Der Timeout des Sockets gilt je Paket: ein Byte alle paar Sekunden hielt früher den Import aller Postfächer auf."""
+    import imaplib
+    import socket
+    import threading
+
+    from app import mail_import
+
+    def drip():
+        while True:
+            time.sleep(0.1)
+            yield b"x"
+
+    if cmd == b"hallo":
+        srv = socket.create_server(("127.0.0.1", 0))
+
+        def serve():
+            with srv, srv.accept()[0] as conn, contextlib.suppress(OSError):
+                for part in drip():
+                    conn.sendall(part)
+        threading.Thread(target=serve, daemon=True).start()
+        port = srv.getsockname()[1]
+    else:
+        port = imap_server(lambda line: drip() if cmd in line else iter([]))
+    monkeypatch.setattr(mail_import, "MAX_WAIT", 1)
+    start = time.monotonic()
+    with pytest.raises(imaplib.IMAP4.abort, match="Zeitüberschreitung"):
+        conn = mail_import._Imap("127.0.0.1", port, timeout=10)
+        conn.login("x", "y")
+        conn.state = "SELECTED"
+        conn.uid("SEARCH", None, "ALL")
+    assert time.monotonic() - start < 5
+
+
+def test_flood_of_message_numbers_is_refused(monkeypatch):
+    from app import mail_import
+    assert sorted(mail_import._uids([b"3 1 2 2", None, b"12345678901 x4 5"])) == [1, 2, 3, 5]
+    monkeypatch.setattr(mail_import, "MAX_UIDS", 1000)
+    assert len(mail_import._uids([b" ".join(b"%d" % n for n in range(1000))])) == 1000
+    with pytest.raises(RuntimeError, match="Zu viele"):
+        mail_import._uids([b" ".join(b"%d" % n for n in range(1001))])

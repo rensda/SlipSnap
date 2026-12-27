@@ -837,3 +837,73 @@ def test_extract_does_not_buffer_tar_headers(tmp_path, kind):
         assert tracemalloc.get_traced_memory()[1] < 6 * 1024 * 1024
     finally:
         tracemalloc.stop()
+
+
+def _archive(blob, extra):
+    """Backup entpacken, Einträge anhängen und mit derselben Passphrase neu verschlüsseln."""
+    src = io.BytesIO(blob)
+    salt, t, m, p, header = backup_crypto.read_header(src)
+    key = backup_crypto.derive_key(PASS, salt, t, m, p)
+    plain = io.BufferedReader(backup_crypto.DecryptingReader(src, key, header)).read()
+    out = io.BytesIO()
+    enc = backup_crypto.EncryptingWriter(out, key, salt, t, m, p)
+    with tarfile.open(fileobj=io.BytesIO(plain)) as old, tarfile.open(fileobj=enc, mode="w|") as new:
+        for member in old:
+            new.addfile(member, old.extractfile(member))
+        for info, data in extra:
+            info.size = len(data)
+            new.addfile(info, io.BytesIO(data))
+    enc.close()
+    return out.getvalue()
+
+
+def test_restore_ignores_other_files_in_the_database_folder(app, admin):
+    """apply() leitet den Zielnamen ab: „db/AAAAAAAAAAA“ überschrieb früher die schon geprüfte Datenbank."""
+    admin.client.post("/api/backup/passphrase", json={"passphrase": PASS})
+    blob = _archive(admin.client.get("/api/backup/download").content,
+                    [(tarfile.TarInfo(f"db/{n}"), b"kaputt" * 999) for n in ("AAAAAAAAAAA", "zzzzzzzzzzz/x", "slipsnap.db-shm")])
+    r = admin.client.post("/api/backup/restore", data={"passphrase": PASS}, files={"file": ("b.slipsnap", blob)})
+    assert r.status_code == 200, r.text
+    assert admin.client.get("/api/status").status_code == 200 and admin.login().status_code == 200
+
+
+def test_skipped_entries_count_towards_the_limit(admin, monkeypatch, tmp_path):
+    admin.client.post("/api/backup/passphrase", json={"passphrase": PASS})
+    blob = admin.client.get("/api/backup/download").content
+    big = _archive(blob, [(tarfile.TarInfo("sonstwas"), bytes(3_000_000))])
+    many = _archive(blob, [(tarfile.TarInfo(f"files/{n}"), b"") for n in range(50)])
+    for data in (big, many):
+        assert backup.extract(io.BytesIO(data), PASS, tmp_path / "staging")
+    monkeypatch.setattr(backup, "MAX_RESTORE_TOTAL", 3_000_000)
+    monkeypatch.setattr(backup, "MAX_ENTRIES", 40)
+    for data in (big, many):
+        with pytest.raises(backup_crypto.BackupError, match="zu groß"):
+            backup.extract(io.BytesIO(data), PASS, tmp_path / "staging")
+
+
+def test_settings_are_not_lost_when_two_threads_save(app):
+    import threading
+
+    store = app.state.ctx.settings_store
+    threads = [threading.Thread(target=lambda n=n: [store.update("t", **{f"{n}-{i}": 1}) for i in range(15)]) for n in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(store.get("t")) == 60
+
+
+def test_disconnecting_during_a_token_refresh_stays_disconnected(app):
+    from app.cloud import CloudError, OneDrive
+
+    store = app.state.ctx.settings_store
+
+    def answer(request):
+        OneDrive(store).disconnect()
+        return httpx.Response(200, json={"access_token": "neu", "refresh_token": "neu", "expires_in": 3600})
+
+    prov = OneDrive(store, httpx.MockTransport(answer))
+    prov.save(client_id="id", refresh_token="alt")
+    with pytest.raises(CloudError, match="nicht verbunden"):
+        prov.access_token()
+    assert prov.config() == {"client_id": "id"}

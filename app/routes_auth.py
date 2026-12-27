@@ -25,7 +25,7 @@ from webauthn.helpers.structs import (
     UserVerificationRequirement,
 )
 
-from . import crypto, health, keys
+from . import crypto, health, keys, passkey_cbor  # noqa: F401 – passkey_cbor prüft CBOR in webauthn
 from .context import AppContext
 from .deps import CurrentUser, any_session, ctx, current_user, set_session_cookie
 from .sessions import COOKIE, Session

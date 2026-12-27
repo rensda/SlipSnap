@@ -87,6 +87,7 @@ def heif_available() -> bool:
     return shutil.which("heif-convert") is not None
 
 
+MAX_HEIF_BOXES = 5000  # iPhone-Fotos haben rund hundert; 25 MB aus leeren Kästen beschäftigen Python über eine Sekunde
 _HEIF_CONTAINERS = {b"meta": 4, b"iprp": 0, b"ipco": 0}  # Kästen mit Unterkästen (Zahl = Kopf-Bytes)
 
 
@@ -113,9 +114,14 @@ def _boxes(data: bytes, start: int, end: int):
 def heif_dimensions(data: bytes) -> list[tuple[int, int]]:
     """Bildgrößen aus den „ispe“-Kästen (meta/iprp/ipco), ohne das Bild zu dekodieren."""
     found: list[tuple[int, int]] = []
+    count = 0
 
     def walk(start: int, end: int, depth: int) -> None:
+        nonlocal count
         for kind, body, stop in _boxes(data, start, end):
+            count += 1
+            if count > MAX_HEIF_BOXES:
+                raise UnsupportedFile("HEIC-Bild konnte nicht gelesen werden")
             if kind == b"ispe" and stop - body >= 12:
                 found.append((int.from_bytes(data[body + 4:body + 8], "big"),
                               int.from_bytes(data[body + 8:body + 12], "big")))

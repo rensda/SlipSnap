@@ -19,17 +19,32 @@ class SettingsStore:
         return json.loads(crypto.decrypt(self.key, row["value"], f"setting/{name}"))
 
     def set(self, name: str, value: Any) -> None:
-        blob = crypto.encrypt(self.key, json.dumps(value).encode(), f"setting/{name}")
         with self.db.transaction() as conn:
-            conn.execute("INSERT INTO settings(key, value) VALUES (?,?) "
-                         "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (name, blob))
+            self._write(conn, name, value)
+
+    def _write(self, conn, name: str, value: Any) -> None:
+        blob = crypto.encrypt(self.key, json.dumps(value).encode(), f"setting/{name}")
+        conn.execute("INSERT INTO settings(key, value) VALUES (?,?) "
+                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (name, blob))
 
     def delete(self, name: str) -> None:
         with self.db.transaction() as conn:
             conn.execute("DELETE FROM settings WHERE key=?", (name,))
 
     def update(self, name: str, **changes: Any) -> dict:
-        cur = self.get(name, {}) or {}
-        cur.update(changes)
-        self.set(name, cur)
+        """Lesen und Schreiben in einer Transaktion: sonst ginge verloren, was ein anderer Thread dazwischen speichert."""
+        return self._merge(name, None, changes)
+
+    def update_if(self, name: str, expected: dict, **changes: Any) -> dict | None:
+        """Wie update, aber nur, solange die Werte in ``expected`` noch gelten. Sonst None."""
+        return self._merge(name, expected, changes)
+
+    def _merge(self, name: str, expected: dict | None, changes: dict) -> dict | None:
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT value FROM settings WHERE key=?", (name,)).fetchone()
+            cur = (json.loads(crypto.decrypt(self.key, row["value"], f"setting/{name}")) if row else None) or {}
+            if expected and any(cur.get(k) != v for k, v in expected.items()):
+                return None
+            cur.update(changes)
+            self._write(conn, name, cur)
         return cur
