@@ -18,6 +18,7 @@ import webauthn.helpers  # noqa: F401 – lädt das Modul webauthn.helpers.parse
 
 MAX_ITEMS = 1000  # echte Antworten haben unter hundert
 MAX_DEPTH = 16
+REFUSED = "CBOR nicht zulässig"
 
 
 def check(data: bytes) -> None:
@@ -30,43 +31,43 @@ def check(data: bytes) -> None:
             open_.pop()
             continue
         if pos >= len(data):
-            raise ValueError("CBOR unvollständig")
+            raise ValueError(REFUSED)
         first = data[pos]
         pos += 1
         if first == 0xFF:
             if open_[-1] is not None:
-                raise ValueError("CBOR: Endezeichen an falscher Stelle")
+                raise ValueError(REFUSED)
             open_.pop()
             continue
         items += 1
         if items > MAX_ITEMS:
-            raise ValueError("CBOR: zu viele Einträge")
+            raise ValueError(REFUSED)
         if open_[-1] is not None:
             open_[-1] -= 1
 
         major, info = first >> 5, first & 0x1F
         if major == 6:
-            raise ValueError("CBOR: Tags sind nicht erlaubt")
+            raise ValueError(REFUSED)
         if info < 24:
             value: int | None = info
         elif info < 28:
             size = 1 << (info - 24)
             if pos + size > len(data):
-                raise ValueError("CBOR unvollständig")
+                raise ValueError(REFUSED)
             value = int.from_bytes(data[pos:pos + size], "big")
             pos += size
         elif info == 31 and 2 <= major <= 5:
             value = None  # Länge offen
         else:
-            raise ValueError("CBOR: ungültiges Zeichen")
+            raise ValueError(REFUSED)
 
         if major in (2, 3) and value is not None:
             pos += value
             if pos > len(data):
-                raise ValueError("CBOR unvollständig")
+                raise ValueError(REFUSED)
         elif 2 <= major <= 5:  # Liste, Zuordnung oder Zeichenkette in Teilen
             if len(open_) > MAX_DEPTH:
-                raise ValueError("CBOR: zu tief verschachtelt")
+                raise ValueError(REFUSED)
             open_.append(value * 2 if major == 5 and value is not None else value)
 
 

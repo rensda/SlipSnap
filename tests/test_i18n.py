@@ -97,6 +97,8 @@ TEXT_ARGS = {"note_skip": 1, "_check": 1}
 TEXT_FUNCTIONS = {"_message", "blocker", "which_documents", "left_out_text"}
 # Meldungen, die nie in der App ankommen („7“ steht für wechselnde Teile), und warum
 NOT_SHOWN = {
+    "CBOR nicht zulässig": "nur im Protokoll, die Antwort lautet „Passkey konnte nicht geprüft werden“",
+    "webauthn dekodiert CBOR anders als erwartet, app/passkey_cbor.py anpassen": "bricht den Start ab",
     "Bild nicht in der Mail": "mail_pdf: nur im Log",
     "Mailtext hat mehr als 7 Seiten": "mail_pdf: nur im Log",
     "Umwandeln dauerte zu lange": "mail_pdf: nur im Log",
