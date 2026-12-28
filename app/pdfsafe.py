@@ -64,6 +64,8 @@ _ENDSTREAM = re.compile(rb"endstream" + _SPACE + rb"*+endobj(?!" + _CHAR + rb")"
 # /First gibt es (außer in Lesezeichen) nur in Objektströmen; #xx steht in Namen für ein beliebiges Zeichen
 _NAME = re.compile(rb"/(?:" + "|".join(name[1:] for name in sorted(RAW_NAMES) + ["/First"]).encode()
                    + rb"|(?:(?!#)" + _CHAR + rb")*+#" + _CHAR + rb"*+)(?!" + _CHAR + rb")")
+# Ein Wert, der eine Aktion oder Datei enthalten kann, folgt auf den Namen
+_VALUE = re.compile(rb"(?:" + _SPACE + rb"++|%[^\r\n]*+[\r\n])*+(?:<|\(|\d{1,10}" + _SPACE + rb"++\d{1,5}" + _SPACE + rb"++R)")
 _OBJECT = re.compile(rb"(?<=[\0\t\n\f\r 0-9])obj(?=[\0\t\n\f\r <\[(/%])")
 _PAIRS = {b">>": b"<<", b"]": b"[", b"}": b"{"}
 _NUMBER = re.compile(rb"(\d{1,10})" + _SPACE + rb"+(\d{1,5})" + _SPACE + rb"*obj$")
@@ -330,8 +332,9 @@ def _hidden(reader: PdfReader, data: bytes, warnings: _Warnings) -> set[str]:
         if clear:
             here = _effective(parts[0])
         else:
-            # Kurze Namen kommen in Bilddaten zufällig vor; für sich allein bewirken sie nichts
+            # Kurze Namen (/AA, /JS) kommen in Bilddaten zufällig vor: Dort zählen sie nur mit einem passenden Wert dahinter
             here = {name for name in _names(raw) if len(name) > 3 or b"stream" not in raw}
+            here |= {name for m in _NAME.finditer(raw) if (name := _name(m[0])) in RAW_NAMES and _VALUE.match(raw, m.end())}
         if "/First" in here and (parts[1] is not None if parts else b"stream" in raw):
             packed = _unpack(reader, raw, parts[1], data[max(0, start - 60):start], warnings) if parts else None
             if packed is None:

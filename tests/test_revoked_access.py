@@ -107,8 +107,8 @@ def _during_upload(monkeypatch, action) -> None:
     """action läuft, nachdem der Inhalt gelesen ist und bevor er gespeichert wird."""
     real = routes_docs._read_upload_form
 
-    async def read(request, c):
-        got = await real(request, c)
+    async def read(request, c, room):
+        got = await real(request, c, room)
         await anyio.to_thread.run_sync(action)
         return got
     monkeypatch.setattr(routes_docs, "_read_upload_form", read)

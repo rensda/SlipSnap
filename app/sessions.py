@@ -28,6 +28,7 @@ class Session:
     user_key: bytes | None = None
     pending: dict[str, Any] = field(default_factory=dict)
     pending_at: float = 0.0
+    tools: threading.Semaphore = field(default_factory=lambda: threading.Semaphore(2), repr=False, compare=False)
     gate: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(MAX_PARALLEL), repr=False, compare=False)
 
     @property

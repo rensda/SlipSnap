@@ -6,12 +6,14 @@ import csv
 import hashlib
 import io
 import json
+import logging
 import re
 import secrets
 import threading
 import time
 import zipfile
 from datetime import date, datetime, timedelta, timezone
+from contextlib import contextmanager
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Literal
 
@@ -32,6 +34,7 @@ from .limits import OWN_BODY
 from .storage import PDF_MIME, UnsupportedFile, finish_page, normalize_upload, open_image, quick_store
 
 router = APIRouter(prefix="/api/docs")
+log = logging.getLogger("slipsnap.docs")
 
 MAX_PAGES = 30
 
@@ -59,10 +62,24 @@ def _load(c: AppContext, user: CurrentUser, conn, doc_id: str, deleted: bool | N
     return row, dek
 
 
+# Alle Spalten außer dem erkannten Text: Der ist das Größte an einem Beleg, und Listen brauchen ihn nicht
+_COLUMNS = ("id, owner_id, visibility, wrapped_key, meta, created_at, updated_at, ocr_status, deleted_at, deleted_by, "
+            "file_gen, origin")
+
+
 def _text(row, dek: bytes) -> str:
     if row["ocr_text"] is None:
         return ""
     return crypto.decrypt(dek, row["ocr_text"], _aad(row["id"], "text")).decode()
+
+
+def _stored_text(conn, doc_id: str, dek: bytes) -> str:
+    """Text eines Belegs aus der Liste; leer, wenn er seit dem Lesen der Liste gelöscht oder umgeschlüsselt wurde."""
+    row = conn.execute("SELECT id, ocr_text FROM documents WHERE id=?", (doc_id,)).fetchone()
+    try:
+        return _text(row, dek) if row else ""
+    except crypto.DecryptionError:
+        return ""
 
 
 ORIGINS = ("camera", "photo", "pdf", "share", "mail")
@@ -192,7 +209,7 @@ def _visible(c: AppContext, user: CurrentUser, conn, items: bool = False) -> lis
         cats = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, color FROM categories")}
         types = dt.names(conn)
         owners = _owner_names(conn)
-        rows = conn.execute(f"SELECT * FROM documents WHERE {_VISIBLE} ORDER BY created_at DESC", (user.id,)).fetchall()
+        rows = conn.execute(f"SELECT {_COLUMNS} FROM documents WHERE {_VISIBLE} ORDER BY created_at DESC", (user.id,)).fetchall()
         pages: dict[str, list] = {}  # alle Seiten auf einmal statt einer Abfrage je Dokument
         for p in conn.execute("SELECT document_id, page_no, mime, size, has_thumb FROM document_pages WHERE document_id IN "
                               f"(SELECT id FROM documents WHERE {_VISIBLE}) ORDER BY page_no", (user.id,)):
@@ -280,7 +297,7 @@ class Filters:
         self.doc_type, self.tag, self.visibility = doc_type, tag, visibility
         self.owner = owner
 
-    def match(self, row, dek, doc) -> bool:
+    def match(self, conn, row, dek, doc) -> bool:
         day = doc_day(doc)
         if self.year and int(day[:4]) != self.year:
             return False
@@ -304,14 +321,14 @@ class Filters:
             return False
         if self.counted and counted(doc) != (self.counted == "yes"):
             return False
-        if self.terms and not _matches(doc, _text(row, dek), self.terms, self.lang):
+        if self.terms and not _matches(doc, _stored_text(conn, row["id"], dek), self.terms, self.lang):
             return False
         return True
 
 
 def _filtered(c: AppContext, user: CurrentUser, conn, f: Filters, everything: list | None = None) -> list[tuple]:
     src = everything if everything is not None else _visible(c, user, conn)
-    out = [(row, dek, doc) for row, dek, doc in src if f.match(row, dek, doc)]
+    out = [(row, dek, doc) for row, dek, doc in src if f.match(conn, row, dek, doc)]
     out.sort(key=lambda t: (doc_day(t[2]), t[2]["created_at"]), reverse=True)
     return out
 
@@ -326,10 +343,10 @@ def known_files(c: AppContext, raw: list[tuple[bytes, str, str]], user_id: int |
     found: dict[str, dict] = {}
     with c.db.connect() as conn:
         if user_id is not None:
-            rows = conn.execute("SELECT * FROM documents WHERE deleted_at IS NULL AND (visibility='shared' OR owner_id=?) "
+            rows = conn.execute(f"SELECT {_COLUMNS} FROM documents WHERE deleted_at IS NULL AND (visibility='shared' OR owner_id=?) "
                                 "ORDER BY created_at", (user_id,)).fetchall()
         else:
-            rows = conn.execute("SELECT * FROM documents WHERE deleted_at IS NULL AND visibility='shared' "
+            rows = conn.execute(f"SELECT {_COLUMNS} FROM documents WHERE deleted_at IS NULL AND visibility='shared' "
                                 "ORDER BY created_at").fetchall()
         for row in rows:
             try:
@@ -460,6 +477,8 @@ def _doc_pdf(c: AppContext, conn, row, dek, doc) -> bytes:
     pages = conn.execute(
         "SELECT page_no, mime FROM document_pages WHERE document_id=? ORDER BY page_no", (row["id"],)
     ).fetchall()
+    if not pages:  # seit dem Laden endgültig gelöscht: kein leeres PDF
+        raise HTTPException(404, "Nicht gefunden")
     contents = [(p["mime"], c.files.read_page(row["id"], p["page_no"], dek, gen=row["file_gen"])) for p in pages]
     if row["ocr_status"] != "done":  # gleich nach dem Sichern geteilt: Foto noch nicht gedreht und zugeschnitten
         todo = docmeta.load(row["meta"], dek, row["id"]).get("unfinished") or []
@@ -517,19 +536,52 @@ class _ZipBuffer:
         return data
 
 
+_tools = threading.Semaphore(3)
+
+
+@contextmanager
+def _tool_slot(user: CurrentUser):
+    """Für Poppler und Tesseract auf Knopfdruck: Jeder Aufruf darf 2 GB belegen, 20 gleichzeitige aus einem 1-KB-PDF
+    legten den Server lahm. Je Gerät höchstens 2, damit für die anderen immer einer frei bleibt."""
+    with user.session.tools, _tools:
+        yield
+
+
+def _export_now(c: AppContext, user: CurrentUser, doc: dict) -> tuple[dict, bytes | None, list]:
+    """(Beleg, PDF, einzelne Dateien statt des PDFs), so wie der Beleg jetzt ist: Ein Export dauert Minuten.
+    404, wenn ihn der Benutzer nicht mehr sehen darf; weder PDF noch Dateien, wenn er sich nicht lesen lässt."""
+    for last_try in (False, True):
+        try:
+            with _tool_slot(user), c.db.connect() as conn:  # je Beleg: Starlette holt jedes Stück in einem anderen Thread
+                row, dek = _load(c, user, conn, doc["id"])
+                doc = _serialize(conn, row, dek, user)
+                return doc, _doc_pdf(c, conn, row, dek, doc), []
+        except export.Failed as exc:
+            return doc, None, exc.pages
+        except HTTPException:
+            raise
+        except Exception:  # noqa: BLE001 – beim ersten Mal kann er gerade umgeschlüsselt worden sein
+            if last_try:
+                log.exception("Export von %s fehlgeschlagen", doc["id"])
+    return doc, None, []
+
+
 @router.get("/export.zip")
 def export_zip(f: Filters = Depends(), c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     """Alle gefilterten Dokumente als ZIP mit PDFs und einer CSV-Übersicht."""
     with c.db.connect() as conn:
         docs = _filtered(c, user, conn, f)
     label = "-".join(str(x) for x in (f.year, f"{f.month:02d}" if f.month else None) if x) or ("all" if f.lang == "en" else "alle")
-    return StreamingResponse(_zip(c, docs, f.lang), media_type="application/zip",
+    return StreamingResponse(_zip(c, user, [doc for _, _, doc in docs], f.lang), media_type="application/zip",
                              headers={"Content-Disposition": f'attachment; filename="SlipSnap-{label}.zip"'})
 
 
-def _zip(c: AppContext, docs: list[tuple], lang: Lang):
+def _zip(c: AppContext, user: CurrentUser, docs: list[dict], lang: Lang):
     """Die ZIP entsteht erst beim Herunterladen, Beleg für Beleg. Eine fertige Datei in /tmp (Arbeitsspeicher, 2 GB) ließe
-    bei großen Exporten keinen Platz mehr für Uploads und Texterkennung und läge dort entschlüsselt."""
+    bei großen Exporten keinen Platz mehr für Uploads und Texterkennung und läge dort entschlüsselt.
+
+    Ein Fehler darf hier nie nach außen: Der Download endete dann wie ein fertiger, der ZIP fehlten aber die übrigen
+    Belege und das Inhaltsverzeichnis. Ein Beleg, der sich nicht lesen lässt, steht deshalb nur in der Übersicht."""
     en = lang == "en"
     used: set[str] = set()
 
@@ -549,16 +601,20 @@ def _zip(c: AppContext, docs: list[tuple], lang: Lang):
     private, shared, yes, no = ("only me", "everyone", "yes", "no") if en else ("nur für mich", "für alle", "ja", "nein")
     out = _ZipBuffer()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        for row, dek, doc in docs:
-            name = _export_name(doc, lang)
+        for doc in docs:
             try:
-                with c.db.connect() as conn:  # je Beleg: Starlette holt jedes Stück in einem anderen Thread
-                    pdf = _doc_pdf(c, conn, row, dek, doc)
+                doc, pdf, single = _export_now(c, user, doc)
+            except HTTPException:
+                continue  # inzwischen gelöscht oder „nur für mich“
+            name = _export_name(doc, lang)
+            if pdf:
                 fn = free_name(name, ".pdf")
                 z.writestr(fn, pdf)
-            except export.Failed as exc:  # dann die Dateien einzeln, der Rest der ZIP hängt nicht davon ab
+            elif not single:
+                fn = "NOT EXPORTED (file damaged)" if en else "NICHT EXPORTIERT (Datei beschädigt)"
+            else:  # die Dateien einzeln, der Rest der ZIP hängt nicht davon ab
                 parts = [(free_name(f"{name} - {i}", ".pdf" if mime == PDF_MIME else ".jpg"), data)
-                         for i, (mime, data) in enumerate(exc.pages, 1)]
+                         for i, (mime, data) in enumerate(single, 1)]
                 for fn, data in parts:
                     z.writestr(fn, data)
                 fn = ", ".join(fn for fn, _ in parts)
@@ -643,7 +699,8 @@ def trash(c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user
         cats = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, color FROM categories")}
         types = dt.names(conn)
         rows = conn.execute(
-            "SELECT d.*, u.display_name AS deleted_by_name FROM documents d LEFT JOIN users u ON u.id=d.deleted_by "
+            f"SELECT {', '.join('d.' + col for col in _COLUMNS.split(', '))}, u.display_name AS deleted_by_name FROM documents d "
+            "LEFT JOIN users u ON u.id=d.deleted_by "
             "WHERE d.deleted_at IS NOT NULL AND (d.owner_id=? OR (d.visibility='shared' AND ?)) "
             "ORDER BY d.deleted_at DESC", (user.id, 1 if user.is_admin else 0)).fetchall()
         for row in rows:
@@ -764,6 +821,8 @@ def _products(docs: list[dict], limit: int = 15) -> list[dict]:
 # brauchen viel Speicher. Sie laufen im Threadpool, höchstens UPLOAD_SLOTS gleichzeitig.
 UPLOAD_SLOTS = 2
 PDF_CHECK_TIME = 120  # Sekunden für alle PDFs eines Uploads oder einer Mail zusammen
+IMAGE_TIME = 300  # Sekunden für alle Bilder eines Uploads zusammen
+UPLOAD_IDLE, UPLOAD_TIME = 120, 1800  # Sekunden ohne neue Daten und insgesamt, bis ein Upload abgebrochen wird
 FORM_FIELD_LIMIT = 64 * 1024  # Textfelder (Titel, Notizen …) eines Uploads
 _upload_sems: dict = {}
 _store_lock = threading.Lock()  # Prüfung auf gleiche Datei und Speichern gehören zusammen
@@ -784,16 +843,51 @@ async def _in_upload_slot(fn, *args, **kwargs):
         return await run_in_threadpool(fn, *args, **kwargs)
 
 
-async def _limited_body(stream, cap: int, exc: HTTPException):
-    n = 0
-    async for chunk in stream:
+class _Room:
+    """Zählt, wie viel gerade hochgeladen und verarbeitet wird. Dateien liegen dabei in /tmp (auf Unraid 2 GB im
+    Arbeitsspeicher): Drei Uploads, die nie fertig werden, ließen dort für niemanden mehr Platz.
+
+    ``who`` (Sitzung oder Upload-Schlüssel) darf so viel wie ein größtmöglicher Upload, alle zusammen das Doppelte.
+    Nur in der Ereignisschleife verwenden, deshalb ohne Sperre."""
+    used: dict[str, int] = {}
+
+    def __init__(self, c: AppContext, who: str):
+        self.cap = MAX_PAGES * c.settings.max_upload_mb * 1024 * 1024 + 1024 * 1024
+        self.who, self.size = who, 0
+
+    def __enter__(self):
+        return self
+
+    def add(self, n: int) -> None:
+        if self.used.get(self.who, 0) + n > self.cap or sum(self.used.values()) + n > 2 * self.cap:
+            raise HTTPException(503, "Gerade laufen zu viele Uploads, bitte gleich noch einmal versuchen")
+        self.size += n
+        self.used[self.who] = self.used.get(self.who, 0) + n
+
+    def __exit__(self, *exc) -> None:
+        if left := self.used.pop(self.who, 0) - self.size:
+            self.used[self.who] = left
+
+
+async def _limited_body(stream, cap: int, exc: HTTPException, room: _Room):
+    n, end = 0, time.monotonic() + UPLOAD_TIME
+    chunks = aiter(stream)
+    while True:
+        try:
+            async with asyncio.timeout(max(min(UPLOAD_IDLE, end - time.monotonic()), 0)):
+                chunk = await anext(chunks)
+        except StopAsyncIteration:
+            return
+        except TimeoutError:
+            raise HTTPException(408, "Upload abgebrochen: Es kamen keine Daten mehr oder er dauerte zu lange") from None
         n += len(chunk)
         if n > cap:
             raise exc
+        room.add(len(chunk))
         yield chunk
 
 
-async def _read_upload_form(request: Request, c: AppContext):
+async def _read_upload_form(request: Request, c: AppContext, room: _Room):
     """Liest das Formular mit Grenzen für Dateizahl, Feldgröße und Gesamtgröße.
 
     Gibt (Textfelder, [(Daten, MIME, Dateiname)]) zurück."""
@@ -803,7 +897,7 @@ async def _read_upload_form(request: Request, c: AppContext):
         length = int(request.headers.get("content-length", "0"))
     except ValueError as exc:
         raise HTTPException(400, "Ungültige Anfrage") from exc
-    cap = MAX_PAGES * limit + 1024 * 1024
+    cap = room.cap
     if length > cap:
         raise too_big
     form = FormData()
@@ -811,7 +905,7 @@ async def _read_upload_form(request: Request, c: AppContext):
         # Gesamtgröße beim Lesen zählen: ohne (oder mit falscher) Content-Length, z. B. chunked,
         # würde sonst jede Datei vollständig zwischengespeichert, bevor ein Limit greift.
         try:
-            form = await MultiPartParser(request.headers, _limited_body(request.stream(), cap, too_big),
+            form = await MultiPartParser(request.headers, _limited_body(request.stream(), cap, too_big, room),
                                          max_files=MAX_PAGES, max_fields=20,
                                          max_part_size=FORM_FIELD_LIMIT).parse()
         except MultiPartException as exc:
@@ -834,13 +928,14 @@ async def _read_upload_form(request: Request, c: AppContext):
 
 @router.post("", max_body_size=OWN_BODY)
 async def create_doc(request: Request, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
-    fields, raw = await _read_upload_form(request, c)
-    if not raw or len(raw) > MAX_PAGES:
-        raise HTTPException(400, f"Bitte 1 bis {MAX_PAGES} Dateien auswählen")
-    visibility = fields.get("visibility")
-    if visibility not in ("private", "shared"):
-        raise HTTPException(422, "Sichtbarkeit fehlt oder ist ungültig")
-    return await _in_upload_slot(_create_doc, c, user, raw, visibility, fields)
+    with _Room(c, user.session.sid) as room:
+        fields, raw = await _read_upload_form(request, c, room)
+        if not raw or len(raw) > MAX_PAGES:
+            raise HTTPException(400, f"Bitte 1 bis {MAX_PAGES} Dateien auswählen")
+        visibility = fields.get("visibility")
+        if visibility not in ("private", "shared"):
+            raise HTTPException(422, "Sichtbarkeit fehlt oder ist ungültig")
+        return await _in_upload_slot(_create_doc, c, user, raw, visibility, fields)
 
 
 def _create_doc(c: AppContext, user: CurrentUser, raw: list, visibility: str, fields: dict) -> dict:
@@ -908,11 +1003,12 @@ async def inbox(request: Request, visibility: Literal["private", "shared"] = "sh
         if user_from_upload_token(c, token, conn) is None:
             raise HTTPException(401, "Upload-Schlüssel ungültig")
 
-    _, raw = await _read_upload_form(request, c)
-    if not raw:
-        raise HTTPException(400, "Keine Datei erhalten")
     try:
-        doc_id, known = await _in_upload_slot(_inbox_store, c, user_id, user_key, raw, visibility, still_valid)
+        with _Room(c, token) as room:
+            _, raw = await _read_upload_form(request, c, room)
+            if not raw:
+                raise HTTPException(400, "Keine Datei erhalten")
+            doc_id, known = await _in_upload_slot(_inbox_store, c, user_id, user_key, raw, visibility, still_valid)
     except HTTPException as exc:
         if exc.status_code != 409:
             raise
@@ -952,7 +1048,7 @@ def prepare_pages(raw: list[tuple[bytes, str, str]], c: AppContext | None = None
         except virusscan.Unavailable as exc:
             raise HTTPException(503, str(exc)) from exc
     pages = []
-    deadline = time.monotonic() + PDF_CHECK_TIME
+    deadline, images = time.monotonic() + PDF_CHECK_TIME, 0.0
     for data, mime, name in raw:
         content = data
         if data[:5] == b"%PDF-":
@@ -962,8 +1058,12 @@ def prepare_pages(raw: list[tuple[bytes, str, str]], c: AppContext | None = None
                 raise HTTPException(415, f"{exc}, kann nicht auf Schadcode geprüft werden") from exc
             if removed is not None:
                 removed.extend(f for f in found if f not in removed)
+        if images > IMAGE_TIME:
+            raise HTTPException(415, "Die Bilder brauchen zu lange, bitte auf mehrere Dokumente aufteilen")
+        start = time.monotonic()
         try:
             page = quick_store(content) if quick else normalize_upload(content, mime)
+            images += time.monotonic() - start
             pages.append((page, name, hashlib.sha256(data).hexdigest()))
         except UnsupportedFile as exc:
             raise HTTPException(415, str(exc)) from exc
@@ -1129,10 +1229,11 @@ def render_page(doc_id: str, page_no: int, p: int = Query(1, ge=1, le=500), c: A
     if page is None or page["mime"] != "application/pdf":
         raise HTTPException(404, "Nicht gefunden")
     data = c.files.read_page(doc_id, page_no, dek, gen=row["file_gen"])
-    count = ocr.pdf_page_count(data)
-    if p > count:
-        raise HTTPException(404, "Nicht gefunden")
-    img = ocr.render_pdf_page(data, p)
+    with _tool_slot(user):
+        count = ocr.pdf_page_count(data)
+        if p > count:
+            raise HTTPException(404, "Nicht gefunden")
+        img = ocr.render_pdf_page(data, p)
     if img is None:
         raise HTTPException(500, "Seite konnte nicht dargestellt werden")
     return Response(img, media_type="image/jpeg",
@@ -1146,7 +1247,8 @@ def export_pdf(doc_id: str, download: bool = False, lang: Lang = "de", c: AppCon
         row, dek = _load(c, user, conn, doc_id)
         doc = _serialize(conn, row, dek, user)
         try:
-            pdf = _doc_pdf(c, conn, row, dek, doc)
+            with _tool_slot(user):
+                pdf = _doc_pdf(c, conn, row, dek, doc)
         except export.Failed as exc:
             raise HTTPException(422, str(exc)) from exc
     from urllib.parse import quote
@@ -1377,10 +1479,11 @@ async def add_rksv(doc_id: str, request: Request, c: AppContext = Depends(ctx), 
     Das Foto wird nur ausgelesen und nicht gespeichert."""
     with c.db.connect() as conn:
         _load(c, user, conn, doc_id)  # erst prüfen, ob das Dokument sichtbar ist
-    _, raw = await _read_upload_form(request, c)
-    if len(raw) != 1:
-        raise HTTPException(400, "Bitte genau ein Foto des QR-Codes senden")
-    return await _in_upload_slot(_add_rksv, c, user, doc_id, raw[0][0])
+    with _Room(c, user.session.sid) as room:
+        _, raw = await _read_upload_form(request, c, room)
+        if len(raw) != 1:
+            raise HTTPException(400, "Bitte genau ein Foto des QR-Codes senden")
+        return await _in_upload_slot(_add_rksv, c, user, doc_id, raw[0][0])
 
 
 def _add_rksv(c: AppContext, user: CurrentUser, doc_id: str, data: bytes) -> dict:

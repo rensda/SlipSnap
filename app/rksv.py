@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import io
 import logging
+import math
 import re
+import time
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
@@ -98,14 +100,17 @@ def scan_image(img: Image.Image) -> dict | None:
     return None
 
 
-def scan(pages: list[tuple[str, bytes]]) -> dict | None:
-    """Sucht auf allen Seiten (Fotos, PDF-Seiten) nach einem RKSV-Code (QR- oder Strichcode)."""
+def scan(pages: list[tuple[str, bytes]], seconds: float = math.inf) -> dict | None:
+    """Sucht auf allen Seiten (Fotos, PDF-Seiten) nach einem RKSV-Code (QR- oder Strichcode), höchstens ``seconds`` lang."""
     from . import ocr
 
+    end = time.monotonic() + seconds
     for mime, data in pages:
         images = []
         if mime == "application/pdf":
             for p in range(1, min(ocr.pdf_page_count(data), 3) + 1):
+                if time.monotonic() > end:
+                    return None
                 rendered = ocr.render_pdf_page(data, p, long_side=2400)
                 if rendered:
                     images.append(rendered)

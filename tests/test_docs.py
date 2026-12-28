@@ -351,6 +351,15 @@ def test_export_zip_needs_no_temp_file(admin, monkeypatch):
     assert len(z.namelist()) == 4 and "Übersicht.csv" in z.namelist()
 
 
+def _user(person):
+    """Der angemeldete Benutzer, wie ihn die Routen bekommen."""
+    from app.deps import CurrentUser
+    from app.sessions import COOKIE
+
+    s = person.client.app.state.ctx.sessions.get(person.client.cookies[COOKIE])
+    return CurrentUser(s.user_id, "", "", False, s.user_key, s)
+
+
 def test_export_zip_sends_each_document_when_it_is_ready(admin, monkeypatch):
     from app import routes_docs
 
@@ -360,9 +369,7 @@ def test_export_zip_sends_each_document_when_it_is_ready(admin, monkeypatch):
     ctx.ocr.wait(120)
     built = []
     monkeypatch.setattr(routes_docs, "_doc_pdf", lambda *a: built.append(1) or b"%PDF-1.4")
-    docs = [(None, None, {"meta": {"title": t}, "created_at": "2026-01-01T00:00:00Z", "visibility": "private",
-                          "owner": {"name": "R"}}) for t in "AB"]
-    chunks = routes_docs._zip(ctx, docs, "de")
+    chunks = routes_docs._zip(ctx, _user(admin), admin.client.get("/api/docs").json()["documents"], "de")
     assert next(chunks) and len(built) == 1
     assert next(chunks) and len(built) == 2
 
