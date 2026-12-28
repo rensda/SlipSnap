@@ -198,7 +198,8 @@ def test_few_pdf_pages_are_drawn_at_the_same_time(app, family, monkeypatch):
 
 def test_thumbnails_and_codes_do_not_block_the_queue(app, admin, monkeypatch):
     """Alle anderen Belege warten auf denselben Thread."""
-    monkeypatch.setattr(ocr_worker, "EXTRA_TIME", 0.2)
+    monkeypatch.setattr(ocr_worker, "THUMB_TIME", 0.2)
+    monkeypatch.setattr(rksv, "SCAN_TIME", 0.2)
     thumbs, codes = [], []
     monkeypatch.setattr(ocr, "pdf_thumbnail", lambda data: thumbs.append(1) or time.sleep(0.3))
     monkeypatch.setattr(ocr, "render_pdf_page", lambda *a, **k: codes.append(1) or time.sleep(0.3))
@@ -208,7 +209,6 @@ def test_thumbnails_and_codes_do_not_block_the_queue(app, admin, monkeypatch):
     app.state.ctx.ocr.wait(60)
     assert len(thumbs) == len(codes) == 1
     assert admin.client.get(f"/api/docs/{doc}").json()["ocr_status"] == "done"
-    assert rksv.scan([("application/pdf", _pdf())], 0) is None
 
 
 def test_automatic_action_behind_an_unclear_object_is_found():

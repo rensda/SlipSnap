@@ -18,9 +18,9 @@ from . import routes_doc_types as doc_types
 
 log = logging.getLogger("slipsnap.ocr")
 
-# Sekunden je Beleg für die Vorschaubilder und noch einmal für die Suche nach dem QR-Code. Alle anderen Belege warten so
-# lange, und ein präpariertes PDF braucht je Seite bis zur Zeitgrenze (die Texterkennung hat ihre eigene: ocr.STOP_AFTER).
-EXTRA_TIME = 120
+# Sekunden je Beleg für die Vorschaubilder. Alle anderen Belege warten so lange, und ein präpariertes PDF braucht je Seite
+# bis zur Zeitgrenze. Texterkennung und QR-Suche haben ihre eigenen: ocr.STOP_AFTER, rksv.SCAN_TIME.
+THUMB_TIME = 120
 MAX_TEXT = 1_000_000  # Zeichen je Beleg; 30 dicht beschriebene A4-Seiten haben rund 150.000
 KEEP_BYTES = 64 * 1024 * 1024  # so viel belegen Fotos vor dem Zuschneiden im Arbeitsspeicher höchstens (für „Rückgängig“)
 
@@ -108,7 +108,7 @@ class OcrWorker:
             contents.append((mime, data))
 
         # Vorschaubilder für PDFs nachreichen
-        end = time.monotonic() + EXTRA_TIME
+        end = time.monotonic() + THUMB_TIME
         for p, (mime, data) in zip(pages, contents):
             if mime == "application/pdf" and not p["has_thumb"] and time.monotonic() < end:
                 thumb = ocr.pdf_thumbnail(data)
@@ -137,7 +137,7 @@ class OcrWorker:
         else:
             ai_meta = None
         # Der QR-/Strichcode der Registrierkasse ist exakter als Texterkennung und KI (in _apply bevorzugt)
-        receipt = rksv.scan(contents, EXTRA_TIME)
+        receipt = rksv.scan(contents)
 
         self._apply(doc_id, dek, text, found, receipt, ai_meta)
 
