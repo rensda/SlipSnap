@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 from . import ai_vision
 from .context import AppContext
-from .deps import CurrentUser, admin_user, ctx
+from .deps import CurrentUser, admin_user, ctx, saving_as_admin
 
 router = APIRouter(prefix="/api/ai-settings")
 
@@ -36,7 +36,7 @@ class AiSettings(BaseModel):
 
 
 @router.put("")
-def save_settings(body: AiSettings, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+def save_settings(body: AiSettings, c: AppContext = Depends(ctx), me: CurrentUser = Depends(admin_user)):
     current = {p["id"]: p for p in _stored(c)["providers"]}
     seen, providers = set(), []
     for p in body.providers:
@@ -55,7 +55,8 @@ def save_settings(body: AiSettings, c: AppContext = Depends(ctx), _: CurrentUser
     cfg = {"enabled": body.enabled, "include_private": body.include_private, "providers": providers}
     if cfg["enabled"] and not any(ai_vision.usable(p) for p in ai_vision.normalize(cfg)["providers"]):
         raise HTTPException(400, "Mindestens ein Anbieter mit Adresse, Modell und ggf. Schlüssel muss eingeschaltet sein")
-    c.settings_store.set(ai_vision.SETTINGS_KEY, cfg)
+    with saving_as_admin(c, me.session):
+        c.settings_store.set(ai_vision.SETTINGS_KEY, cfg)
     return ai_vision.public_config(cfg)
 
 

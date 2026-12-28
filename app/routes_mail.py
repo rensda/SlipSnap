@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from . import textsafe
 from .context import AppContext
-from .deps import CurrentUser, admin_user, ctx
+from .deps import CurrentUser, admin_user, ctx, saving_as_admin
 from .mail_import import INTERVALS, entry_key
 
 router = APIRouter(prefix="/api/mail-import")
@@ -75,21 +75,25 @@ def _get(c: AppContext, account_id: str) -> dict:
 
 
 @router.post("/accounts")
-def add_account(body: MailSettings, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
-    return _public(c.mail.add_account(**_check(c, body, {})))
+def add_account(body: MailSettings, c: AppContext = Depends(ctx), me: CurrentUser = Depends(admin_user)):
+    changes = _check(c, body, {})
+    with saving_as_admin(c, me.session):
+        return _public(c.mail.add_account(**changes))
 
 
 @router.put("/accounts/{account_id}")
 def save_account(account_id: str, body: MailSettings, c: AppContext = Depends(ctx),
-                 _: CurrentUser = Depends(admin_user)):
+                 me: CurrentUser = Depends(admin_user)):
     changes = _check(c, body, _get(c, account_id))
-    return _public(c.mail.update_account(account_id, **changes))
+    with saving_as_admin(c, me.session):
+        return _public(c.mail.update_account(account_id, **changes))
 
 
 @router.delete("/accounts/{account_id}")
-def delete_account(account_id: str, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+def delete_account(account_id: str, c: AppContext = Depends(ctx), me: CurrentUser = Depends(admin_user)):
     _get(c, account_id)
-    c.mail.delete_account(account_id)
+    with saving_as_admin(c, me.session):
+        c.mail.delete_account(account_id)
     return {"ok": True}
 
 

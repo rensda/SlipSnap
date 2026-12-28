@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from . import virusscan
 from .context import AppContext
-from .deps import CurrentUser, admin_user, ctx, current_user
+from .deps import CurrentUser, admin_user, ctx, current_user, saving_as_admin
 from .routes_backup import Timing
 
 router = APIRouter(prefix="/api/virus-scan")
@@ -40,7 +40,7 @@ def get_settings(c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_us
 
 
 @router.post("")
-def save_settings(body: VirusSettings, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+def save_settings(body: VirusSettings, c: AppContext = Depends(ctx), me: CurrentUser = Depends(admin_user)):
     if body.enabled:
         if not body.host:
             raise HTTPException(400, "Server ist nötig")
@@ -51,7 +51,8 @@ def save_settings(body: VirusSettings, c: AppContext = Depends(ctx), _: CurrentU
     changes = body.model_dump(exclude_none=True)
     if changes.get("schedule", c.virus.schedule()) != c.virus.schedule() or body.enabled and not c.virus.enabled:
         changes["schedule_since"] = datetime.now().isoformat(timespec="seconds")  # ab jetzt zählen, nichts Altes nachholen
-    c.virus.save(**changes)
+    with saving_as_admin(c, me.session):  # der eingetragene Server kann die Antwort oben beliebig verzögert haben
+        c.virus.save(**changes)
     return _public(c)
 
 

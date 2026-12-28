@@ -10,6 +10,7 @@ import socket
 import struct
 import threading
 from datetime import date, datetime, time, timedelta, timezone
+from time import monotonic
 
 from . import crypto, docmeta
 from .backup_service import HOURLY_TRIES, BackupService
@@ -19,7 +20,8 @@ SETTINGS_KEY = "virus_scan"
 RUNS_KEY = "virus_scan_runs"  # Ergebnisse der letzten Prüfungen des Bestands
 SHARED = "shared"
 CHUNK = 64 * 1024
-TIMEOUT = 60
+TIMEOUT = 60  # Sekunden je gesendetem Stück und für die ganze Antwort
+MAX_REPLY = 64 * 1024
 
 
 class Unavailable(Exception):
@@ -41,8 +43,12 @@ def _talk(host: str, port: int, command: bytes, payload: bytes | None = None) ->
                     part = payload[i:i + CHUNK]
                     s.sendall(struct.pack("!L", len(part)) + part)
                 s.sendall(struct.pack("!L", 0))
-            reply = b""
+            reply, end = b"", monotonic() + TIMEOUT
             while not reply.endswith(b"\0"):
+                # Frist für die ganze Antwort: Ein Server, der tröpfelt, hielte die Anfrage sonst beliebig lange auf
+                s.settimeout(max(end - monotonic(), 0.001))
+                if len(reply) > MAX_REPLY:
+                    raise Unavailable("Antwort ist nicht von ClamAV")
                 got = s.recv(4096)
                 if not got:
                     break

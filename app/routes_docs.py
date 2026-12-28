@@ -27,7 +27,7 @@ from . import audit, pdfsafe, smart_search, textsafe, virusscan
 from . import trash as trash_mod
 from . import routes_doc_types as dt
 from .context import AppContext
-from .deps import CurrentUser, ctx, current_user
+from .deps import CurrentUser, ctx, current_user, still_signed_in
 from .limits import OWN_BODY
 from .storage import PDF_MIME, UnsupportedFile, finish_page, normalize_upload, open_image, quick_store
 
@@ -861,7 +861,8 @@ def _create_doc(c: AppContext, user: CurrentUser, raw: list, visibility: str, fi
                        | ({"merchant": fields["merchant"]} if "merchant" in fields else {}))
     doc_id, dek, known = _store_new(c, user.id, user.key, raw, known, visibility, pages, meta,
                                     auto_type=not doc_type.strip(), auto_category=not category_id.strip(),
-                                    origin=_app_origin(fields.get("origin", ""), pages))
+                                    origin=_app_origin(fields.get("origin", ""), pages),
+                                    check=lambda conn: still_signed_in(c, user.session))
     with c.db.connect() as conn:
         row = conn.execute("SELECT * FROM documents WHERE id=?", (doc_id,)).fetchone()
         result = _serialize(conn, row, dek, user)
@@ -896,17 +897,22 @@ async def inbox(request: Request, visibility: Literal["private", "shared"] = "sh
     from .routes_auth import user_from_upload_token
 
     auth = request.headers.get("authorization", "")
-    found = await run_in_threadpool(user_from_upload_token, c, auth[7:].strip()) \
-        if auth.lower().startswith("bearer ") else None
+    token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+    found = await run_in_threadpool(user_from_upload_token, c, token) if token else None
     if found is None:
         await asyncio.sleep(1)
         raise HTTPException(401, "Upload-Schlüssel ungültig")
     user_id, user_key = found
+
+    def still_valid(conn) -> None:
+        if user_from_upload_token(c, token, conn) is None:
+            raise HTTPException(401, "Upload-Schlüssel ungültig")
+
     _, raw = await _read_upload_form(request, c)
     if not raw:
         raise HTTPException(400, "Keine Datei erhalten")
     try:
-        doc_id, known = await _in_upload_slot(_inbox_store, c, user_id, user_key, raw, visibility)
+        doc_id, known = await _in_upload_slot(_inbox_store, c, user_id, user_key, raw, visibility, still_valid)
     except HTTPException as exc:
         if exc.status_code != 409:
             raise
@@ -916,12 +922,13 @@ async def inbox(request: Request, visibility: Literal["private", "shared"] = "sh
             **({"left_out": left_out_text(known)} if known else {})}
 
 
-def _inbox_store(c: AppContext, user_id: int, user_key: bytes, raw: list, visibility: str) -> tuple[str, list]:
+def _inbox_store(c: AppContext, user_id: int, user_key: bytes, raw: list, visibility: str, check) -> tuple[str, list]:
     raw, known = leave_out_known(c, raw, user_id, user_key)
     removed: list[str] = []
     pages = prepare_pages(raw, c, removed, source="share", quick=True)
     meta = _clean_meta({"tags": [], "notes": security_note(removed)})
-    doc_id, _, known = _store_new(c, user_id, user_key, raw, known, visibility, pages, meta, source="share", origin="share")
+    doc_id, _, known = _store_new(c, user_id, user_key, raw, known, visibility, pages, meta, source="share", origin="share",
+                                  check=check)
     return doc_id, known
 
 
@@ -969,8 +976,11 @@ def security_note(removed: list[str]) -> str:
 
 def store_document(c: AppContext, owner_id: int, visibility: str, wrap_key: bytes, pages: list, meta: dict,
                    auto_type: bool = True, auto_category: bool = True, source: str = "app",
-                   actor_id: int | None = -1, origin: str | None = None, quick: bool = False) -> tuple[str, bytes]:
-    """Speichert ein neues Dokument verschlüsselt und stellt es in die Texterkennung."""
+                   actor_id: int | None = -1, origin: str | None = None, quick: bool = False,
+                   check=None) -> tuple[str, bytes]:
+    """Speichert ein neues Dokument verschlüsselt und stellt es in die Texterkennung.
+
+    check(conn): läuft in der Transaktion und wirft, wenn der Zugang während des Hochladens entzogen wurde."""
     if not pages or len(pages) > MAX_PAGES:
         raise HTTPException(400, f"Bitte 1 bis {MAX_PAGES} Dateien auswählen")
     if auto_category:
@@ -995,6 +1005,8 @@ def store_document(c: AppContext, owner_id: int, visibility: str, wrap_key: byte
         for i, ((content, _mime, thumb), _name, _h) in enumerate(pages, start=1):
             c.files.write_page(doc_id, i, dek, content, thumb)
         with c.db.transaction() as conn:
+            if check:
+                check(conn)
             conn.execute(
                 "INSERT INTO documents(id, owner_id, visibility, wrapped_key, meta, origin) VALUES (?,?,?,?,?,?)",
                 (doc_id, owner_id, visibility, crypto.encrypt(wrap_key, dek, _aad(doc_id, "key")),
@@ -1389,6 +1401,7 @@ def _add_rksv(c: AppContext, user: CurrentUser, doc_id: str, data: bytes) -> dic
         raise HTTPException(422, "Kein QR- oder Strichcode der Registrierkasse gefunden – "
                                  "bitte näher und scharf fotografieren")
     with c.db.transaction() as conn:
+        still_signed_in(c, user.session)
         row, dek = _load(c, user, conn, doc_id)
         meta = docmeta.load(row["meta"], dek, doc_id)
         before = dict(meta)

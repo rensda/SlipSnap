@@ -21,7 +21,7 @@ from starlette.concurrency import run_in_threadpool
 from . import backup, backup_crypto, cloud
 from .backup_service import SERVER, all_ids
 from .context import AppContext
-from .deps import CurrentUser, TempFileResponse, admin_user, ctx
+from .deps import CurrentUser, TempFileResponse, admin_user, ctx, saving_as_admin, still_admin
 from .limits import OWN_BODY
 from .sessions import COOKIE
 
@@ -74,8 +74,9 @@ class Passphrase(BaseModel):
 
 
 @router.post("/passphrase")
-def set_passphrase(body: Passphrase, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
-    backup.set_passphrase(c, body.passphrase)
+def set_passphrase(body: Passphrase, c: AppContext = Depends(ctx), me: CurrentUser = Depends(admin_user)):
+    with saving_as_admin(c, me.session):
+        backup.set_passphrase(c, body.passphrase)
     return {"ok": True}
 
 
@@ -92,10 +93,11 @@ class Schedule(Timing):
 
 
 @router.post("/targets/{pid}/schedule")
-def set_schedule(pid: str, body: Schedule, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+def set_schedule(pid: str, body: Schedule, c: AppContext = Depends(ctx), me: CurrentUser = Depends(admin_user)):
     if pid != SERVER:
         _provider(c, pid)
-    c.backup.set_schedule(pid, body.model_dump())
+    with saving_as_admin(c, me.session):
+        c.backup.set_schedule(pid, body.model_dump())
     return {"ok": True}
 
 
@@ -141,12 +143,13 @@ class ClientConfig(BaseModel):
 
 
 @router.post("/targets/{pid}/config")
-def target_config(pid: str, body: ClientConfig, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+def target_config(pid: str, body: ClientConfig, c: AppContext = Depends(ctx), me: CurrentUser = Depends(admin_user)):
     prov = _provider(c, pid)
     if getattr(prov, "kind", "cloud") != "cloud":
         raise HTTPException(400, "Nur für Cloud-Ziele")
     keep = {k: v for k, v in prov.config().items() if k == "schedule"}
-    prov.store.set(prov.key, {**keep, "client_id": body.client_id.strip(), "client_secret": body.client_secret.strip()})
+    with saving_as_admin(c, me.session):
+        prov.store.set(prov.key, {**keep, "client_id": body.client_id.strip(), "client_secret": body.client_secret.strip()})
     return {"ok": True}
 
 
@@ -154,13 +157,14 @@ def target_config(pid: str, body: ClientConfig, c: AppContext = Depends(ctx), _:
 
 @router.post("/targets/{pid}/settings")
 def target_settings(pid: str, body: dict = Body(...), c: AppContext = Depends(ctx),
-                    _: CurrentUser = Depends(admin_user)):
+                    me: CurrentUser = Depends(admin_user)):
     prov = _provider(c, pid)
     if getattr(prov, "kind", "cloud") != "lan":
         raise HTTPException(400, "Nur für Ziele im Heimnetz")
     values = {k: v for k, v in body.items() if isinstance(v, (str, int)) and len(str(v)) <= 20000}
     try:
-        prov.configure(values)
+        with saving_as_admin(c, me.session):
+            prov.configure(values)
     except cloud.CloudError as exc:
         raise HTTPException(400, str(exc)) from exc
     return {"ok": True}
@@ -181,14 +185,14 @@ def target_test(pid: str, c: AppContext = Depends(ctx), _: CurrentUser = Depends
 
 
 @router.post("/targets/{pid}/connect")
-def target_connect(pid: str, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+def target_connect(pid: str, c: AppContext = Depends(ctx), me: CurrentUser = Depends(admin_user)):
     prov = _provider(c, pid)
     verifier, challenge = cloud.pkce_pair()
     state = secrets.token_urlsafe(24)
     now = time.time()
     for k in [k for k, v in _oauth_states.items() if v["at"] < now - 900]:
         _oauth_states.pop(k, None)
-    _oauth_states[state] = {"pid": pid, "verifier": verifier, "at": now}
+    _oauth_states[state] = {"pid": pid, "verifier": verifier, "at": now, "sid": me.session.sid}
     try:
         return {"url": prov.authorize_url(redirect_uri(c), state, challenge)}
     except cloud.CloudError as exc:
@@ -197,22 +201,30 @@ def target_connect(pid: str, c: AppContext = Depends(ctx), _: CurrentUser = Depe
 
 @router.get("/oauth/callback")
 def oauth_callback(state: str = "", code: str = "", error: str = "", c: AppContext = Depends(ctx)):
-    """Rücksprung vom Anbieter. Die Sitzung wird hier nicht gebraucht: der Zustand ist einmalig und kurzlebig."""
+    """Rücksprung vom Anbieter. Ohne Cookie (SameSite=Strict): Der Zustand ist einmalig, kurzlebig und gehört zu der
+    Sitzung, die „Verbinden“ gedrückt hat. Ist sie beendet oder kein Admin mehr, landen Backups sonst in seinem Konto."""
     info = _oauth_states.pop(state, None)
     if info is None or info["at"] < time.time() - 900:
         return RedirectResponse("/#/backup?fehler=Anmeldung%20abgelaufen", status_code=303)
     if error or not code:
         return RedirectResponse(f"/#/backup?fehler={quote((error or 'abgebrochen')[:100])}", status_code=303)
+    session = c.sessions.get(info["sid"])
     try:
-        c.backup.provider(info["pid"]).exchange_code(code, redirect_uri(c), info["verifier"])
-    except cloud.CloudError:
+        if session is None:
+            raise HTTPException(401, "Nicht angemeldet")
+        with c.db.connect() as conn:
+            still_admin(c, conn, session)  # vor der Anfrage beim Anbieter und noch einmal beim Speichern
+        with saving_as_admin(c, session):
+            c.backup.provider(info["pid"]).exchange_code(code, redirect_uri(c), info["verifier"])
+    except (cloud.CloudError, HTTPException):
         return RedirectResponse("/#/backup?fehler=Anmeldung%20fehlgeschlagen", status_code=303)
     return RedirectResponse(f"/#/backup?verbunden={info['pid']}", status_code=303)
 
 
 @router.post("/targets/{pid}/disconnect")
-def target_disconnect(pid: str, c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
-    _provider(c, pid).disconnect()
+def target_disconnect(pid: str, c: AppContext = Depends(ctx), me: CurrentUser = Depends(admin_user)):
+    with saving_as_admin(c, me.session):
+        _provider(c, pid).disconnect()
     return {"ok": True}
 
 
