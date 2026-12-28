@@ -38,6 +38,8 @@ IMAGE_FORMATS = ("JPEG", "PNG", "WEBP", "GIF", "BMP", "TIFF", "AVIF")  # JPEG sa
 MAX_EXIF_BLOCKS = 100  # Fotos haben einen je Bild; Pillow hängt sie quadratisch langsam aneinander (12 MB: 2 Minuten)
 MAX_JPEG_SCANS = 100  # Durchgänge; üblich sind 1 bis 12. Bei 49 MP dauert jeder 0,04 s, auch wenn er nur 75 Byte hat
 MAX_JPEG_SEGMENTS = 5000
+MAX_JPEG_GAP = 65536  # Bytes ohne Bedeutung zwischen zwei Abschnitten; Pillow liest sie einzeln (24 MB: 11 s)
+MAX_EXIF = 1024 ** 2  # Bytes; nur für die Drehung gelesen, 24 MB kosten 20 s und 1 GB Speicher
 _JPEG_MARKER = re.compile(rb"\xff[\x01-\xcf\xd8-\xfe]")
 
 
@@ -57,6 +59,8 @@ def jpeg_bomb(data: bytes) -> bool:
         found = _JPEG_MARKER.search(data, pos)
         if not found or data[found.start() + 1] == 0xD9:
             return False
+        if not scans and found.start() - pos > MAX_JPEG_GAP:
+            return True
         marker, pos = data[found.start() + 1], found.end()
         if marker == 0x01 or marker == 0xD8:  # ohne Länge
             continue
@@ -169,6 +173,15 @@ def _decode_heif(data: bytes) -> Image.Image:
     return img
 
 
+def _check_tiles(img: Image.Image) -> None:
+    """Ein TIFF nennt die Größe seiner Kacheln selbst, und libtiff entpackt jede ganz: 100×100 Punkte mit einer Kachel von
+    26.736×26.736 belegten 2 GB."""
+    tags = getattr(img, "tag_v2", {})
+    width, height = (int(tags.get(tag) or 0) for tag in (322, 323))
+    if width and height and -(-img.width // width) * -(-img.height // height) * width * height > 2 * MAX_PIXELS:
+        raise UnsupportedFile(f"Bild ist zu groß (max. {MAX_PIXELS // 1_000_000} Megapixel)")
+
+
 def open_image(data: bytes) -> Image.Image:
     """Dekodiert ein hochgeladenes Bild (auch HEIC) mit Größengrenze, richtig gedreht (EXIF)."""
     heif = is_heif(data)
@@ -181,6 +194,7 @@ def open_image(data: bytes) -> Image.Image:
             img = _decode_heif(data) if heif else Image.open(io.BytesIO(data), formats=IMAGE_FORMATS)
             if img.width * img.height > MAX_PIXELS:
                 raise UnsupportedFile(f"Bild ist zu groß (max. {MAX_PIXELS // 1_000_000} Megapixel)")
+            _check_tiles(img)
             img.load()
     except UnsupportedFile:
         raise
@@ -188,6 +202,8 @@ def open_image(data: bytes) -> Image.Image:
         raise UnsupportedFile(f"Bild ist zu groß (max. {MAX_PIXELS // 1_000_000} Megapixel)") from exc
     except Exception as exc:
         raise UnsupportedFile("Nur Bilder (JPEG, PNG, HEIC, WebP) und PDFs werden unterstützt") from exc
+    if any(len(img.info.get(key) or "") > MAX_EXIF for key in ("exif", "Raw profile type exif", "xmp", "XML:com.adobe.xmp")):
+        heif = True  # ohne Drehung, siehe MAX_EXIF
     if not heif:
         img = ImageOps.exif_transpose(img)
     img.info.pop("comment", None)  # Pillow schriebe den Kommentar der Bilddatei sonst in jedes neue JPEG

@@ -1,6 +1,7 @@
 """Anmeldung mit Passkeys (WebAuthn), Einladungen und Wiederherstellung."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -27,7 +28,7 @@ from webauthn.helpers.structs import (
 
 from . import crypto, health, keys, passkey_cbor  # noqa: F401 – passkey_cbor prüft CBOR in webauthn
 from .context import AppContext
-from .deps import CurrentUser, any_session, ctx, current_user, set_session_cookie
+from .deps import CurrentUser, any_session, ctx, current_user, set_session_cookie, still_signed_in
 from .sessions import COOKIE, Session
 
 log = logging.getLogger(__name__)
@@ -48,13 +49,6 @@ def _user_dict(row) -> dict:
         "id": row["id"], "username": row["username"], "display_name": row["display_name"],
         "is_admin": bool(row["is_admin"]),
     }
-
-
-def still_signed_in(c: AppContext, session: Session) -> None:
-    """In der Transaktion aufrufen: Während die Anfrage auf die Datenbank gewartet hat, kann ein anderes Gerät diese
-    Sitzung beendet haben (gestohlenes Handy). Sonst entstünde danach noch ein Upload-Schlüssel oder Passkey."""
-    if c.sessions.get(session.sid) is not session:
-        raise HTTPException(401, "Nicht angemeldet")
 
 
 def _login(c: AppContext, response: Response, session: Session, user_id: int, user_key: bytes) -> None:
@@ -459,12 +453,12 @@ def revoke_upload_token(conn, user_id: int) -> bool:
     return conn.execute("DELETE FROM key_wraps WHERE user_id=? AND kind='upload'", (user_id,)).rowcount > 0
 
 
-def user_from_upload_token(c: AppContext, token: str) -> tuple[int, bytes] | None:
+def user_from_upload_token(c: AppContext, token: str, conn=None) -> tuple[int, bytes] | None:
     parts = token.split("_", 2)
     if len(parts) != 3 or parts[0] != "ss1" or not re.fullmatch(r"[0-9]{1,18}", parts[1]) or len(token) > 200:
         return None
-    user_id = int(parts[1])
-    with c.db.connect() as conn:
+    with contextlib.nullcontext(conn) if conn is not None else c.db.connect() as conn:
+        user_id = int(parts[1])
         if conn.execute("SELECT 1 FROM users WHERE id=? AND status='active'", (user_id,)).fetchone() is None:
             return None
         user_key = keys.unwrap(conn, user_id, "upload", token)

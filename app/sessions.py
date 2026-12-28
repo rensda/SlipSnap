@@ -5,6 +5,7 @@ Nach einem Neustart des Containers meldet man sich daher neu an.
 """
 from __future__ import annotations
 
+import asyncio
 import secrets
 import threading
 import time
@@ -12,6 +13,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 COOKIE = "slipsnap_sid"
+# So viele Anfragen einer Sitzung bearbeitet der Server gleichzeitig, weitere warten. Ein Browser öffnet höchstens 6
+# Verbindungen. Ohne Grenze belegt ein Gerät alle 40 Threads, und auch Anmeldung und Healthcheck warten.
+MAX_PARALLEL = 12
 PENDING_TTL = 600  # Sekunden für laufende Anmelde-/Registrierungsvorgänge
 MAX_ANONYMOUS = 2000  # höchstens so viele nicht angemeldete Sitzungen gleichzeitig (Schutz vor Speicherflutung)
 
@@ -24,6 +28,8 @@ class Session:
     user_key: bytes | None = None
     pending: dict[str, Any] = field(default_factory=dict)
     pending_at: float = 0.0
+    tools: threading.Semaphore = field(default_factory=lambda: threading.Semaphore(2), repr=False, compare=False)
+    gate: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(MAX_PARALLEL), repr=False, compare=False)
 
     @property
     def authenticated(self) -> bool:

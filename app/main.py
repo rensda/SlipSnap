@@ -1,6 +1,7 @@
 """FastAPI-Anwendung."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import threading
 from pathlib import Path
@@ -16,6 +17,7 @@ from .backup import cleanup as cleanup_backups
 from .config import Settings, load_settings
 from .context import AppContext
 from .limits import BODY, OWN_BODY
+from .sessions import COOKIE
 
 STATIC = Path(__file__).parent / "static"
 UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
@@ -49,7 +51,9 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         if request.method in UNSAFE and request.url.path.startswith("/api/") and request.url.path != "/api/inbox":
             if request.headers.get("origin") != settings.origin:
                 return JSONResponse({"detail": "Ungültige Herkunft der Anfrage"}, status_code=403)
-        response = await call_next(request)
+        session = app.state.ctx.sessions.get(request.cookies.get(COOKIE)) if request.url.path.startswith("/api/") else None
+        async with session.gate if session else contextlib.nullcontext():
+            response = await call_next(request)  # bis die Antwort beginnt, nicht bis der Browser sie gelesen hat
         response.headers.setdefault("Content-Security-Policy", CSP)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
@@ -77,7 +81,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
     app.include_router(routes_home.router)
 
     @app.get("/healthz", include_in_schema=False)
-    def healthz():
+    async def healthz():  # ohne Thread: antwortet auch, wenn alle belegt sind
         return {"ok": True, "version": settings.version}
 
     @app.get("/sw.js", include_in_schema=False)

@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import logging
 import re
+import time
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
@@ -17,6 +18,7 @@ from PIL import Image, ImageOps
 from .extract import DEPOSIT, MAX_AMOUNT
 
 log = logging.getLogger("slipsnap.rksv")
+SCAN_TIME = 120  # Sekunden je Beleg: Alle anderen warten so lange, präparierte PDF-Seiten brauchen je bis zu einer Minute
 
 # Reihenfolge der Betragsfelder laut RKSV
 VAT_FIELDS = ["Normal (20 %)", "Ermäßigt 1 (10 %)", "Ermäßigt 2 (13 %)", "Null (0 %)", "Besonders"]
@@ -102,10 +104,13 @@ def scan(pages: list[tuple[str, bytes]]) -> dict | None:
     """Sucht auf allen Seiten (Fotos, PDF-Seiten) nach einem RKSV-Code (QR- oder Strichcode)."""
     from . import ocr
 
+    end = time.monotonic() + SCAN_TIME
     for mime, data in pages:
         images = []
         if mime == "application/pdf":
             for p in range(1, min(ocr.pdf_page_count(data), 3) + 1):
+                if time.monotonic() > end:
+                    return None
                 rendered = ocr.render_pdf_page(data, p, long_side=2400)
                 if rendered:
                     images.append(rendered)

@@ -62,6 +62,27 @@ def admin_user(user: CurrentUser = Depends(current_user)) -> CurrentUser:
     return user
 
 
+def still_signed_in(c: AppContext, session: Session) -> None:
+    """In der Transaktion aufrufen: Während die Anfrage auf die Datenbank gewartet hat, kann ein anderes Gerät diese
+    Sitzung beendet haben (gestohlenes Handy). Sonst entstünde danach noch ein Upload-Schlüssel oder Passkey."""
+    if c.sessions.get(session.sid) is not session:
+        raise HTTPException(401, "Nicht angemeldet")
+
+
+def still_admin(c: AppContext, conn, session: Session) -> None:
+    """In der Transaktion aufrufen: Während die Anfrage gewartet hat (auf die Datenbank, auf einen fremden Server), kann
+    diese Sitzung beendet oder dem Benutzer das Admin-Recht entzogen worden sein. Sonst entstünde danach noch ein neues
+    Admin-Konto, oder Belege gingen an einen Server, den ein gesperrter Admin eingetragen hat."""
+    still_signed_in(c, session)
+    if not conn.execute("SELECT 1 FROM users WHERE id=? AND is_admin=1 AND status='active'", (session.user_id,)).fetchone():
+        raise HTTPException(403, "Nur für Administratoren")
+
+
+def saving_as_admin(c: AppContext, session: Session):
+    """``with saving_as_admin(…)``: Einstellungen nur speichern, wenn der Benutzer im selben Moment noch Admin ist."""
+    return c.settings_store.only_if(lambda conn: still_admin(c, conn, session))
+
+
 def delete_temp(path) -> None:
     """Temporäre Datei oder temporären Ordner löschen."""
     if os.path.isdir(path):

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
 
@@ -17,6 +18,10 @@ from . import routes_doc_types as doc_types
 
 log = logging.getLogger("slipsnap.ocr")
 
+# Sekunden je Beleg für die Vorschaubilder. Alle anderen Belege warten so lange, und ein präpariertes PDF braucht je Seite
+# bis zur Zeitgrenze. Texterkennung und QR-Suche haben ihre eigenen: ocr.STOP_AFTER, rksv.SCAN_TIME.
+THUMB_TIME = 120
+MAX_TEXT = 1_000_000  # Zeichen je Beleg; 30 dicht beschriebene A4-Seiten haben rund 150.000
 KEEP_BYTES = 64 * 1024 * 1024  # so viel belegen Fotos vor dem Zuschneiden im Arbeitsspeicher höchstens (für „Rückgängig“)
 
 
@@ -103,8 +108,9 @@ class OcrWorker:
             contents.append((mime, data))
 
         # Vorschaubilder für PDFs nachreichen
+        end = time.monotonic() + THUMB_TIME
         for p, (mime, data) in zip(pages, contents):
-            if mime == "application/pdf" and not p["has_thumb"]:
+            if mime == "application/pdf" and not p["has_thumb"] and time.monotonic() < end:
                 thumb = ocr.pdf_thumbnail(data)
                 if thumb:
                     c.files.write_thumb(doc_id, p["page_no"], dek, thumb, gen)
@@ -117,7 +123,7 @@ class OcrWorker:
                         conn.execute("UPDATE document_pages SET has_thumb=1 WHERE document_id=? AND page_no=?",
                                      (doc_id, p["page_no"]))
 
-        text = ocr.recognize(contents, cancelled=lambda: self._outdated(doc_id, dek))
+        text = ocr.recognize(contents, cancelled=lambda: self._outdated(doc_id, dek))[:MAX_TEXT]
         found = extract.extract(text, self._people())
         if self._outdated(doc_id, dek):
             return  # inzwischen „nur für mich“: nicht mehr als „für alle“ an die KI senden; der neue Auftrag macht weiter
