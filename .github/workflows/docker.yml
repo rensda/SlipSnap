@@ -12,7 +12,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/slipsnap
@@ -83,6 +82,9 @@ jobs:
   image:
     needs: [test, scan]
     runs-on: ubuntu-latest
+    permissions:  # nur hier: Der Test-Job installiert fremde Pakete und darf kein Image veröffentlichen
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v7
         with:

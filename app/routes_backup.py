@@ -120,13 +120,15 @@ def run_now(body: RunBody | None = None, c: AppContext = Depends(ctx), _: Curren
 
 
 @router.get("/download")
-def download(c: AppContext = Depends(ctx), _: CurrentUser = Depends(admin_user)):
+def download(c: AppContext = Depends(ctx), me: CurrentUser = Depends(admin_user)):
     """Erstellt ein Backup und lädt es herunter (z. B. zum Ablegen in iCloud Drive)."""
     if not backup.backup_config(c).get("key"):
         raise HTTPException(400, "Bitte zuerst eine Backup-Passphrase festlegen")
     tmpdir = Path(tempfile.mkdtemp(prefix="slipsnap-dl-", dir=c.settings.data_dir))
     try:
         path = backup.create_backup(c, tmpdir)
+        with c.db.connect() as conn:  # das dauert Minuten
+            still_admin(c, conn, me.session)
     except BaseException as exc:
         shutil.rmtree(tmpdir, ignore_errors=True)
         if isinstance(exc, ValueError):  # zu wenig Speicherplatz, Datenbank beschädigt
@@ -267,8 +269,11 @@ def _restore_from(request: Request, c: AppContext, src_path: Path, passphrase: s
         except Exception as exc:
             shutil.rmtree(staging, ignore_errors=True)
             raise HTTPException(400, f"Backup konnte nicht gelesen werden: {exc}") from exc
-        c.ocr.wait(300)
-        try:
+        try:  # ab hier nie ohne Aufräumen hinaus: Im Ordner liegt auch der Master-Schlüssel
+            try:
+                c.ocr.wait(300)
+            except TimeoutError as exc:
+                raise HTTPException(503, "Die Texterkennung arbeitet noch. Bitte später noch einmal versuchen.") from exc
             # Upload, Entpacken und Warten dauern: inzwischen kann die Einrichtung fertig oder der Admin entfernt sein
             _may_restore(request, request.app.state.ctx)
             aside = backup.prepare(c.settings, staging)

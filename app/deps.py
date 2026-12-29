@@ -69,6 +69,13 @@ def still_signed_in(c: AppContext, session: Session) -> None:
         raise HTTPException(401, "Nicht angemeldet")
 
 
+def still_active(c: AppContext, conn, session: Session) -> None:
+    """Für Antworten, die lange dauern: vor jedem weiteren Beleg aufrufen."""
+    still_signed_in(c, session)
+    if not conn.execute("SELECT 1 FROM users WHERE id=? AND status='active'", (session.user_id,)).fetchone():
+        raise HTTPException(401, "Nicht angemeldet")
+
+
 def still_admin(c: AppContext, conn, session: Session) -> None:
     """In der Transaktion aufrufen: Während die Anfrage gewartet hat (auf die Datenbank, auf einen fremden Server), kann
     diese Sitzung beendet oder dem Benutzer das Admin-Recht entzogen worden sein. Sonst entstünde danach noch ein neues

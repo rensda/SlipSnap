@@ -551,3 +551,17 @@ def test_no_endless_reading():
 
 def test_many_counted_lines_stay_limited():
     assert len(extract._counted(["2x 0,25 Flasche"] * 5000)) == extract.MAX_ITEMS
+
+
+def test_lines_of_separators_are_evaluated_quickly():
+    """Aus jedem „|“ werden drei Leerzeichen; die Suche nach Überschriften brauchte dafür quadratisch lange, je Zeile 0,1 s."""
+    text = "\n".join(["Leergutbon", *["|" * 495 + "x"] * 40, "Betrag EUR 1,50"])
+    runs = []
+    for _ in range(3):
+        start = time.perf_counter()
+        found = extract.extract(text)
+        runs.append(time.perf_counter() - start)
+        if runs[-1] < 1:
+            break
+    assert min(runs) < 1
+    assert found["doc_type"] == extract.DEPOSIT

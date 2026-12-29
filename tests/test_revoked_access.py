@@ -1,14 +1,17 @@
 """Wer gesperrt wird, während seine Anfrage noch läuft, bewirkt danach nichts mehr. Und ein einzelnes Gerät belegt nie
 alle Threads des Servers."""
+import io
 import socket
 import threading
 import time
+import zipfile
 
 import anyio.to_thread
 import httpx
 import pytest
+from fastapi import HTTPException
 
-from app import routes_docs, routes_virus, virusscan
+from app import backup, routes_docs, routes_virus, virusscan
 from app.sessions import COOKIE, MAX_PARALLEL
 from conftest import ORIGIN, jpeg_bytes, new_client
 from test_backup import FakeDrive
@@ -213,3 +216,85 @@ def test_one_session_does_not_occupy_all_threads(app, family, monkeypatch):
         return codes
     assert anyio.run(run) == [200] * 50
     assert max(most) == MAX_PARALLEL
+
+
+@pytest.mark.parametrize("how", ["gesperrt", "Gerät entfernt"])
+def test_running_zip_export_ends_with_the_lockout(app, family, monkeypatch, how):
+    """Die ZIP entsteht beim Herunterladen. Wer langsam liest, bekäme sonst noch lange nach der Sperre private Belege."""
+    admin, anna = family
+    for title in ("A", "B", "C"):
+        assert anna.upload("private", title=title).status_code == 200
+    app.state.ctx.ocr.wait(120)
+    real, built = routes_docs._doc_pdf, []
+
+    def pdf(*a):
+        built.append(1)
+        if len(built) == 1:
+            if how == "gesperrt":
+                _revoke(admin, how)
+            else:
+                key = admin.client.get("/api/users/2/passkeys").json()["passkeys"][0]["id"]
+                assert admin.client.delete(f"/api/users/2/passkeys/{key}").status_code == 200
+        return real(*a)
+    monkeypatch.setattr(routes_docs, "_doc_pdf", pdf)
+    r = anna.client.get("/api/docs/export.zip")
+    assert r.status_code == 200 and len(built) == 1
+    z = zipfile.ZipFile(io.BytesIO(r.content))
+    assert z.testzip() is None
+    note = "UNVOLLSTÄNDIG - während des Exports abgemeldet"
+    assert [n for n in z.namelist() if not n.endswith(".pdf")] == [f"{note}.txt", "Übersicht.csv"] and len(z.namelist()) == 3
+    rows = z.read("Übersicht.csv").decode().splitlines()
+    assert len(rows) == 3 and rows[2] == note  # Kopfzeile, ein Beleg, Hinweis: nichts über die übrigen Belege
+
+
+def test_backup_download_ends_with_the_lockout(app, two_admins, settings, monkeypatch):
+    admin, anna = two_admins
+    assert admin.client.post("/api/backup/passphrase", json={"passphrase": "eine lange Passphrase"}).status_code == 200
+    real = backup.create_backup
+
+    def slow(*a):
+        path = real(*a)
+        _revoke(admin, "gesperrt")
+        return path
+    monkeypatch.setattr(backup, "create_backup", slow)
+    assert anna.client.get("/api/backup/download").status_code == 401
+    assert not list(settings.data_dir.glob("slipsnap-dl-*"))
+
+
+def test_many_zip_exports_do_not_occupy_all_threads(app, family, monkeypatch):
+    admin, anna = family
+    assert anna.upload("private").status_code == 200
+    app.state.ctx.ocr.wait(120)
+    release, running, most, lock = threading.Event(), [], [], threading.Lock()
+
+    def slow(c, user, doc):
+        with lock:
+            running.append(1)
+            most.append(len(running))
+        release.wait(20)
+        with lock:
+            running.pop()
+        raise HTTPException(404)
+    monkeypatch.setattr(routes_docs, "_export_now", slow)
+
+    async def run():
+        def browser(person):
+            return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ORIGIN, timeout=60,
+                                     cookies={COOKIE: person.client.cookies[COOKIE]})
+        async with browser(anna) as a, browser(admin) as b, anyio.create_task_group() as tasks:
+            codes = []
+
+            async def ask():
+                codes.append((await a.get("/api/docs/export.zip")).status_code)
+            for _ in range(60):
+                tasks.start_soon(ask)
+            await anyio.sleep(2)
+            try:
+                with anyio.fail_after(10):
+                    assert (await b.get("/api/status")).status_code == 200
+                    assert (await b.get("/api/docs")).status_code == 200
+            finally:
+                release.set()
+        return codes
+    assert anyio.run(run) == [200] * 60
+    assert max(most) == 2

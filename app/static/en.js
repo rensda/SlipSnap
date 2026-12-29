@@ -257,6 +257,7 @@ const EN = {
   "Upload fehlerhaft: {0}": "Upload failed: {0}",
   "nur eine Datei möglich": "only one file is allowed",
   "Backup-Datei zu groß (höchstens {0} GB)": "The backup file is too large (max. {0} GB)",
+  "Die Texterkennung arbeitet noch. Bitte später noch einmal versuchen.": "Text recognition is still running. Please try again later.",
   "Zu wenig Speicherplatz im Datenordner für das Backup und die entpackten Daten": "Not enough space in the data folder for the backup and the unpacked data",
   "Backup konnte nicht gelesen werden: {0}": "The backup couldn’t be read: {0}",
   "Keine SlipSnap-Backup-Datei": "This isn’t a SlipSnap backup file",

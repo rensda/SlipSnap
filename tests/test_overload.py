@@ -31,6 +31,44 @@ def test_tiff_with_huge_tiles_is_refused():
         storage.open_image(_tiff(100, 26736))
 
 
+def _strips(n: int, side: int = 4000) -> bytes:
+    """Unkomprimiertes TIFF in Schwarzweiß, dessen n Streifen alle auf dieselbe Stelle zeigen."""
+    rows = side // 2
+    size = side // 8 * rows
+    at = 8 + 2 + 12 * 9 + 4
+    tags = [(256, 1, side), (257, 1, side), (258, 1, 1), (259, 1, 1), (262, 1, 1), (273, n, at), (277, 1, 1), (278, 1, rows),
+            (279, n, at + 4 * n)]
+    return (b"II*\0" + struct.pack("<LH", 8, 9) + b"".join(struct.pack("<HHLL", t, 4, k, v) for t, k, v in tags) + bytes(4)
+            + struct.pack("<L", at + 8 * n) * n + struct.pack("<L", size) * n + b"\xff" * size)
+
+
+@pytest.mark.parametrize("n", [1000, 1_500_000])
+def test_tiff_strips_are_not_read_again_and_again(n):
+    """Vorher: 1000 Streifen 4 s, 25 MB davon Stunden. Auch ein fremder Absender kann so etwas an das Import-Postfach schicken."""
+    assert storage.open_image(_strips(2)).size == (4000, 4000)
+    data = _strips(n)
+    start = time.perf_counter()
+    with pytest.raises(UnsupportedFile):
+        storage.open_image(data)
+    assert time.perf_counter() - start < 1
+
+
+@pytest.mark.parametrize("mode", ["1", "L", "P", "RGB", "RGBA", "CMYK", "I;16"])
+@pytest.mark.parametrize("options", [{}, {"compression": "tiff_lzw"}, {"tiffinfo": {278: 1}}, {"big_tiff": True}])
+def test_normal_tiffs_are_accepted(mode, options):
+    buf = io.BytesIO()
+    Image.new(mode, (300, 2000)).save(buf, "TIFF", **options)
+    assert storage.open_image(buf.getvalue()).size == (300, 2000)
+
+
+def test_drawing_pages_for_the_ai_has_a_time_limit(monkeypatch):
+    drawn = []
+    monkeypatch.setattr(ocr_worker, "AI_IMAGES_TIME", 0.1)
+    monkeypatch.setattr(ocr, "pdf_page_count", lambda data: 4)
+    monkeypatch.setattr(ocr, "render_pdf_page", lambda *a: drawn.append(1) or time.sleep(0.2))  # kein Bild: Zeitgrenze
+    assert ocr_worker.OcrWorker._ai_images([("application/pdf", b"")] * 30) == [] and len(drawn) == 1
+
+
 def _png(exif: bytes) -> bytes:
     buf = io.BytesIO()
     Image.new("RGB", (60, 30), "red").save(buf, "PNG", exif=exif)
