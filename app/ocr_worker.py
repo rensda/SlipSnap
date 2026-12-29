@@ -21,6 +21,7 @@ log = logging.getLogger("slipsnap.ocr")
 # Sekunden je Beleg für die Vorschaubilder. Alle anderen Belege warten so lange, und ein präpariertes PDF braucht je Seite
 # bis zur Zeitgrenze. Texterkennung und QR-Suche haben ihre eigenen: ocr.STOP_AFTER, rksv.SCAN_TIME.
 THUMB_TIME = 120
+AI_IMAGES_TIME = 120  # Seiten für die KI zeichnen: Was bis dahin nicht fertig ist, sieht die KI nicht
 MAX_TEXT = 1_000_000  # Zeichen je Beleg; 30 dicht beschriebene A4-Seiten haben rund 150.000
 KEEP_BYTES = 64 * 1024 * 1024  # so viel belegen Fotos vor dem Zuschneiden im Arbeitsspeicher höchstens (für „Rückgängig“)
 
@@ -264,13 +265,16 @@ class OcrWorker:
         Auch Text-PDFs gehen an die KI: deren Text ist zwar exakt, aber das Firmenlogo ist oft nur ein Bild
         und oben steht der Rechnungsempfänger – die KI erkennt den Händler dann zuverlässiger."""
         out: list[bytes] = []
+        end = time.monotonic() + AI_IMAGES_TIME
         for mime, data in contents:
-            if len(out) >= ai_vision.MAX_PAGES:
+            if len(out) >= ai_vision.MAX_PAGES or time.monotonic() > end:
                 break
             if mime.startswith("image/"):
                 out.append(data)
             elif mime == "application/pdf":
                 for page in range(1, min(ocr.pdf_page_count(data), ai_vision.MAX_PAGES - len(out)) + 1):
+                    if time.monotonic() > end:
+                        break
                     img = ocr.render_pdf_page(data, page, ai_vision.MAX_SIDE)
                     if img:
                         out.append(img)

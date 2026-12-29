@@ -547,6 +547,34 @@ def test_restore_limits(app, admin, settings, monkeypatch, tmp_path):
     assert backup.extract(io.BytesIO(blob), PASS, tmp_path / "staging")["documents"] == 1
 
 
+def test_unpacking_stops_before_the_disk_is_full(app, admin, monkeypatch, tmp_path):
+    """Mit gzip gepackt wird aus einer kleinen Datei ein Vielfaches; die Prüfung vor dem Upload sieht das nicht."""
+    admin.upload("private")
+    admin.client.post("/api/backup/passphrase", json={"passphrase": PASS})
+    blob = admin.client.get("/api/backup/download").content
+    usage = type("Usage", (), {"free": backup.RESERVE // 2 - 1})
+    monkeypatch.setattr(backup.shutil, "disk_usage", lambda path: usage)
+    with pytest.raises(backup_crypto.BackupError, match="Speicherplatz"):
+        backup.extract(io.BytesIO(blob), PASS, tmp_path / "staging")
+
+
+def test_restore_with_busy_ocr_leaves_nothing_behind(app, admin, settings, monkeypatch):
+    """Im entpackten Backup liegt der Master-Schlüssel im Klartext."""
+    admin.client.post("/api/backup/passphrase", json={"passphrase": PASS})
+    blob = admin.client.get("/api/backup/download").content
+
+    def busy(timeout=None):
+        assert (settings.data_dir / ".restore-staging" / "keys" / "master.key").exists()
+        raise TimeoutError
+    with monkeypatch.context() as m:
+        m.setattr(app.state.ctx.ocr, "wait", busy)
+        r = admin.client.post("/api/backup/restore", data={"passphrase": PASS},
+                              files={"file": ("b.slipsnap", blob, "application/octet-stream")})
+    assert r.status_code == 503 and "Texterkennung" in r.json()["detail"]
+    assert not (settings.data_dir / ".restore-staging").exists()
+    assert admin.client.get("/api/docs").status_code == 200
+
+
 def test_backup_header_argon2_params_capped():
     import struct
 

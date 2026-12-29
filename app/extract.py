@@ -1048,7 +1048,7 @@ def extract(text: str, people: tuple[str, ...] = ()) -> dict:
         # „Leergutbon“ und die Zeilen darunter („Automat 2“, „Einwegflaschen“) sind kein Händler
         lines = ["   ".join(c for c in _cells(l) if not _names_slip(c) or _CHAIN.match(c.strip().lower())) for l in text.splitlines()]
         at = next((i for i, l in enumerate(text.splitlines()) if any(map(_names_slip, _cells(l)))), 0)
-        no_shop = rf"{CONTAINER.pattern}|automat|^\W*(?:anzahl|menge|stück|preis|(?:gesamt)?betrag|summe|\W)+$"
+        no_shop = rf"{CONTAINER.pattern}|automat|^(?:anzahl|menge|stück|preis|(?:gesamt)?betrag|summe|\W)++$"
         head = [l for i, l in enumerate(lines) if i < at or not re.search(no_shop, l, re.I) or known_merchant([l])]
         return {
             "merchant": find_merchant("\n".join(head), people),

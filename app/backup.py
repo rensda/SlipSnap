@@ -357,6 +357,9 @@ def extract(src, passphrase: str, staging: Path) -> dict:
                     written += len(chunk)
                     if written > member.size:
                         raise bc.BackupError("Backup ist beschädigt (Datei größer als angegeben)")
+                    if shutil.disk_usage(staging).free < RESERVE // 2:
+                        # Mit gzip gepackt ist ein Backup entpackt bis zu 1000-mal so groß wie die Datei
+                        raise bc.BackupError("Zu wenig Speicherplatz im Datenordner für das Backup und die entpackten Daten")
                     fdst.write(chunk)
             if written != member.size:
                 raise bc.BackupError("Backup ist beschädigt (Datei unvollständig)")

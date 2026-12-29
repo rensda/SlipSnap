@@ -29,7 +29,7 @@ from . import audit, pdfsafe, smart_search, textsafe, virusscan
 from . import trash as trash_mod
 from . import routes_doc_types as dt
 from .context import AppContext
-from .deps import CurrentUser, ctx, current_user, still_signed_in
+from .deps import CurrentUser, ctx, current_user, still_active, still_signed_in
 from .limits import OWN_BODY
 from .storage import PDF_MIME, UnsupportedFile, finish_page, normalize_upload, open_image, quick_store
 
@@ -547,18 +547,26 @@ def _tool_slot(user: CurrentUser):
         yield
 
 
+class _SignedOut(Exception):
+    """Während des Exports wurde die Sitzung beendet oder der Benutzer gesperrt."""
+
+
 def _export_now(c: AppContext, user: CurrentUser, doc: dict) -> tuple[dict, bytes | None, list]:
     """(Beleg, PDF, einzelne Dateien statt des PDFs), so wie der Beleg jetzt ist: Ein Export dauert Minuten.
     404, wenn ihn der Benutzer nicht mehr sehen darf; weder PDF noch Dateien, wenn er sich nicht lesen lässt."""
     for last_try in (False, True):
         try:
             with _tool_slot(user), c.db.connect() as conn:  # je Beleg: Starlette holt jedes Stück in einem anderen Thread
+                try:
+                    still_active(c, conn, user.session)
+                except HTTPException as exc:
+                    raise _SignedOut from exc
                 row, dek = _load(c, user, conn, doc["id"])
                 doc = _serialize(conn, row, dek, user)
                 return doc, _doc_pdf(c, conn, row, dek, doc), []
         except export.Failed as exc:
             return doc, None, exc.pages
-        except HTTPException:
+        except (HTTPException, _SignedOut):
             raise
         except Exception:  # noqa: BLE001 – beim ersten Mal kann er gerade umgeschlüsselt worden sein
             if last_try:
@@ -572,8 +580,20 @@ def export_zip(f: Filters = Depends(), c: AppContext = Depends(ctx), user: Curre
     with c.db.connect() as conn:
         docs = _filtered(c, user, conn, f)
     label = "-".join(str(x) for x in (f.year, f"{f.month:02d}" if f.month else None) if x) or ("all" if f.lang == "en" else "alle")
-    return StreamingResponse(_zip(c, user, [doc for _, _, doc in docs], f.lang), media_type="application/zip",
+    parts = _zip(c, user, [doc for _, _, doc in docs], f.lang)
+    return StreamingResponse(_in_turn(user, parts), media_type="application/zip",
                              headers={"Content-Disposition": f'attachment; filename="SlipSnap-{label}.zip"'})
+
+
+async def _in_turn(user: CurrentUser, parts):
+    """Je Gerät arbeiten höchstens 2 Exporte gleichzeitig, die anderen warten hier, ohne einen der 40 Threads zu belegen.
+    Die Grenze je Sitzung in main.py hilft nicht: Sie gilt nur, bis die Antwort beginnt."""
+    while True:
+        async with user.session.exports:
+            part = await run_in_threadpool(next, parts, None)
+        if part is None:
+            return
+        yield part
 
 
 def _zip(c: AppContext, user: CurrentUser, docs: list[dict], lang: Lang):
@@ -581,7 +601,8 @@ def _zip(c: AppContext, user: CurrentUser, docs: list[dict], lang: Lang):
     bei großen Exporten keinen Platz mehr für Uploads und Texterkennung und läge dort entschlüsselt.
 
     Ein Fehler darf hier nie nach außen: Der Download endete dann wie ein fertiger, der ZIP fehlten aber die übrigen
-    Belege und das Inhaltsverzeichnis. Ein Beleg, der sich nicht lesen lässt, steht deshalb nur in der Übersicht."""
+    Belege und das Inhaltsverzeichnis. Ein Beleg, der sich nicht lesen lässt, steht deshalb nur in der Übersicht.
+    Endet die Anmeldung vorher (Gerät entfernt, Benutzer gesperrt), kommt kein Beleg mehr dazu, und die ZIP sagt das."""
     en = lang == "en"
     used: set[str] = set()
 
@@ -606,6 +627,11 @@ def _zip(c: AppContext, user: CurrentUser, docs: list[dict], lang: Lang):
                 doc, pdf, single = _export_now(c, user, doc)
             except HTTPException:
                 continue  # inzwischen gelöscht oder „nur für mich“
+            except _SignedOut:
+                note = "INCOMPLETE - signed out during the export" if en else "UNVOLLSTÄNDIG - während des Exports abgemeldet"
+                z.writestr(f"{note}.txt", note)
+                w.writerow([note])
+                break
             name = _export_name(doc, lang)
             if pdf:
                 fn = free_name(name, ".pdf")

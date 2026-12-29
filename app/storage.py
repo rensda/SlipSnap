@@ -12,7 +12,7 @@ from pathlib import Path
 
 import warnings
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, TiffImagePlugin
 
 from . import crypto, limits, tidy
 
@@ -24,6 +24,7 @@ PDF_MIME = "application/pdf"
 # 50 Megapixel: reicht für 48-MP-Handyfotos (8064×6048 ≈ 48,8 MP), begrenzt aber den
 # Arbeitsspeicher beim Dekodieren (RGB: ca. 150 MB pro Bild).
 MAX_PIXELS = 50_000_000
+MAX_STRIPS = 100_000  # Streifen oder Kacheln in einem TIFF; üblich ist höchstens einer je Zeile und Farbe
 # Gespeicherte Bilder: 3000 px an der langen Seite (A4 ≈ 250 dpi) und JPEG-Qualität 82.
 # Ein 12-MP-Handyfoto wird dadurch etwa 3-mal kleiner, Text und Texterkennung bleiben gleich gut.
 STORE_MAX_SIDE = 3000
@@ -173,13 +174,33 @@ def _decode_heif(data: bytes) -> Image.Image:
     return img
 
 
+def _check_strips(data: bytes) -> None:
+    """Vor dem Öffnen: Pillow legt für jeden Streifen und jede Kachel eines TIFF ein Objekt an, 25 MB voll davon belegten 1 GB."""
+    try:
+        fp = io.BytesIO(data)
+        head = fp.read(8)
+        ifd = TiffImagePlugin.ImageFileDirectory_v2(head + fp.read(8) if head[2] == 43 else head)
+        fp.seek(ifd.next)
+        ifd.load(fp)
+        parts = [ifd[tag] for tag in (273, 324) if tag in ifd]
+    except Exception:  # noqa: BLE001 – kein lesbares TIFF, dazu sagt Image.open mehr
+        return
+    if any(isinstance(p, tuple) and len(p) > MAX_STRIPS for p in parts):
+        raise UnsupportedFile("Bild konnte nicht gelesen werden")
+
+
 def _check_tiles(img: Image.Image) -> None:
     """Ein TIFF nennt die Größe seiner Kacheln selbst, und libtiff entpackt jede ganz: 100×100 Punkte mit einer Kachel von
-    26.736×26.736 belegten 2 GB."""
+    26.736×26.736 belegten 2 GB. Unkomprimierte Streifen liest Pillow alle, auch wenn Tausende auf dieselbe Stelle zeigen:
+    Mit 3 MB dauerte das 19 Sekunden, mit 25 MB Stunden."""
     tags = getattr(img, "tag_v2", {})
     width, height = (int(tags.get(tag) or 0) for tag in (322, 323))
     if width and height and -(-img.width // width) * -(-img.height // height) * width * height > 2 * MAX_PIXELS:
         raise UnsupportedFile(f"Bild ist zu groß (max. {MAX_PIXELS // 1_000_000} Megapixel)")
+    if img.format == "TIFF":
+        area = sum((x1 - x0) * (y1 - y0) for x0, y0, x1, y1 in (t[1] for t in img.tile))
+        if area > 2 * img.width * img.height * len(img.getbands()):
+            raise UnsupportedFile("Bild konnte nicht gelesen werden")
 
 
 def open_image(data: bytes) -> Image.Image:
@@ -187,6 +208,8 @@ def open_image(data: bytes) -> Image.Image:
     heif = is_heif(data)
     if not heif and jpeg_bomb(data):
         raise UnsupportedFile("Bild konnte nicht gelesen werden")
+    if data[:2] in (b"II", b"MM"):
+        _check_strips(data)
     try:
         with warnings.catch_warnings():
             # Schutz vor „Dekompressionsbomben“: winzige Datei, riesiges Bild
