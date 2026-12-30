@@ -547,3 +547,77 @@ def test_only_who_cropped_gets_the_old_photo_back(family, app, monkeypatch):
     assert anna.client.post(f"{url}/pages/1/uncrop").status_code == 404
     assert anna.client.get(f"{url}/pages/1").content == cut
     assert admin.client.post(f"{url}/pages/1/uncrop").status_code == 200  # der Besitzer kann es weiterhin
+
+
+def rubber_mat(size=(1500, 1500)) -> np.ndarray:
+    """Dunkle Gummimatte in der Sonne: Wabenmuster, senkrechte Rippen und ein harter Schatten quer darüber."""
+    w, h = size
+    y, x = np.mgrid[:h, :w].astype(np.float32)
+    a = 62 + 16 * np.sin(x / 3.2) * np.sin(y / 3.7) + np.random.default_rng(1).normal(0, 4, (h, w))
+    a[((x + y * 0.04) % 230) < 34] *= 0.4
+    a[(x * 0.7 - y * 0.5 > 250) & (x * 0.7 - y * 0.5 < 620)] *= 0.45
+    return np.clip(a[..., None] * np.array([1.0, 0.99, 0.95]), 0, 255).astype(np.uint8)
+
+
+DARK_LABEL, WHITE_LABEL = ((32, 32, 36), (205, 205, 205)), ((236, 236, 231), (60, 60, 60))
+
+
+def with_label(img: Image.Image, texts, at, angle=0, size=(180, 40), color=DARK_LABEL):
+    """Schild mit Aufdruck neben dem Bon, den die Texterkennung als Zeile meldet."""
+    w, h = size
+    label = Image.new("RGB", (w + 60, h + 60), color[0])
+    write(ImageDraw.Draw(label), [(30, 30, 30 + w, 30 + h)], color[1])
+    hole = Image.new("L", label.size, 255).rotate(-angle, expand=True)
+    img.paste(label.rotate(-angle, expand=True), (round(at[0] - hole.width / 2), round(at[1] - hole.height / 2)), hole)
+    a = math.radians(angle)
+    box = np.array([[-w, -h], [w, -h], [w, h], [-w, h]]) / 2 @ np.array([[math.cos(a), math.sin(a)], [-math.sin(a), math.cos(a)]])
+    return img, np.concatenate([texts, [box + at]])
+
+
+@pytest.mark.parametrize("color", [DARK_LABEL, WHITE_LABEL], ids=["dark", "white"])
+@pytest.mark.parametrize("angle", [0, 5, 30])
+@pytest.mark.parametrize("at", [(1310, 1300), (200, 700)])
+@pytest.mark.parametrize("scale", [1.0, 1.8])
+def test_print_on_the_table_does_not_stop_the_crop(scale, at, angle, color):
+    """Fund vom 30.12.2026: Neben dem Bon lag ein Schloss mit hellem, schrägem Schild. Es galt als Teil des Belegs,
+    deshalb wurde gar nicht zugeschnitten. Mit 1.8 läuft der Bon oben und unten aus dem Foto."""
+    sheet = paper().resize((400, 900))
+    lines = [(x0 * 0.8, y0, x1 * 0.8, y1) for x0, y0, x1, y1 in LINES]
+    img, texts, _ = photo(rubber_mat(), sheet, angle=1, at=(0.5, 0.5), scale=scale, lines=lines)
+    texts = texts[(texts[..., 1].min(1) > 0) & (texts[..., 1].max(1) < img.height)]
+    img, texts = with_label(img, texts, at, angle, color=color)
+    out = tidy.tidy(img, detect=lambda im: texts)
+    assert abs(out.width / (400 * scale) - 1) < 0.05
+    assert abs(out.height / min(900 * scale, 1500) - 1) < 0.05
+    assert (np.asarray(out.convert("L").resize((400, 900)))[:, :8] > 150).mean() > 0.97
+
+
+def test_small_second_receipt_is_kept():
+    """Neben dem Bon liegt ein kleiner Zettel mit vier Zeilen in derselben Papierfarbe: Er darf nicht wegfallen."""
+    img, texts, _ = photo(rubber_mat(), paper().resize((400, 900)), angle=1, scale=1.3,
+                          lines=[(x0 * 0.8, y0, x1 * 0.8, y1) for x0, y0, x1, y1 in LINES])
+    d = ImageDraw.Draw(img)
+    d.rectangle([1130, 1100, 1400, 1300], fill=(245, 245, 240))
+    slip = [(1150, y, 1350, y + 14) for y in range(1120, 1280, 40)]
+    write(d, slip)
+    texts = np.concatenate([texts, [[[a, b], [c, b], [c, e], [a, e]] for a, b, c, e in slip]])
+    out = tidy.tidy(img, detect=lambda im: texts)
+    assert out is img or out.width > 880
+
+
+@pytest.mark.parametrize("fill", [False, True])
+@pytest.mark.parametrize("color", [(20, 60, 120), (45, 45, 48)])
+@pytest.mark.parametrize("light", [[(200, 1160, 700, 1184)], [(12, 600, 118, 614)], [(782, 300, 888, 314), (200, 60, 600, 84)]])
+def test_text_in_a_coloured_frame_is_kept(light, color, fill):
+    """Farbiger Rahmen rund um das weiße Feld, im Rahmen steht Schrift: Das ist der Beleg, kein Tisch."""
+    sheet = Image.new("RGB", (900, 1272), color)
+    d = ImageDraw.Draw(sheet)
+    d.rectangle([130, 130, 770, 1100], fill=(246, 246, 242))
+    lines = [(170, y, 300 + (y * 7) % 400, y + 14) for y in range(170, 1060, 34)]
+    write(d, lines)
+    write(d, light, (250, 250, 250))
+    img, texts = sheet.resize((1350, 1908)), boxes_on(sheet.resize((1350, 1908)), lines + light, sheet.size)
+    if not fill:
+        img, texts, _ = photo(plain_table((1400, 1800), (150, 125, 95)), sheet, angle=3, lines=lines + light)
+    found = paper_module.find_page(np.asarray(img), texts)
+    assert found is None or all(cv2.pointPolygonTest(np.float32(found[0]), tuple(map(float, t.mean(0))), False) > 0 for t in texts)
