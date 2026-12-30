@@ -57,6 +57,9 @@ def _check(c: AppContext, body: MailSettings, current: dict) -> dict:
     changes = body.model_dump(exclude={"password"})
     if body.password:
         changes["password"] = body.password
+    elif current.get("password") and (body.host, body.port) != (current.get("host"), current.get("port", 993)):
+        # Das gespeicherte Passwort zeigt SlipSnap nie an, also darf es auch nicht an einen anderen Server gehen
+        raise HTTPException(400, "Der Server hat sich geändert. Bitte das Passwort neu eingeben.")
     if body.enabled:
         acc = current | changes
         if not (acc.get("host") and acc.get("username") and acc.get("password") and acc.get("owner_id")):

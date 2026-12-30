@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
 
+import sqlcipher3
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
@@ -276,10 +277,22 @@ def _restore_from(request: Request, c: AppContext, src_path: Path, passphrase: s
                 raise HTTPException(503, "Die Texterkennung arbeitet noch. Bitte später noch einmal versuchen.") from exc
             # Upload, Entpacken und Warten dauern: inzwischen kann die Einrichtung fertig oder der Admin entfernt sein
             _may_restore(request, request.app.state.ctx)
+            try:
+                with c.db.transaction():  # laufende Änderungen abwarten
+                    _may_restore(request, c)
+                    # Ein laufender E-Mail-Abruf oder Virenscan und offene Anfragen haben noch den bisherigen Stand im Kopf.
+                    # Ab hier ändern sie nichts mehr: Bei gleichem Schlüssel landete es sonst in den eingespielten Daten, z. B.
+                    # gälten Rechnungen als schon abgeholt, oder es verschwänden eingespielte Dateien
+                    c.db.retired = c.files.retired = True
+            except sqlcipher3.OperationalError as exc:
+                raise HTTPException(503, "Die Datenbank ist gerade beschäftigt. Bitte später noch einmal versuchen.") from exc
             aside = backup.prepare(c.settings, staging)
             c.stop()
+            c.sessions.clear()  # ein laufender ZIP-Export fragt noch hier nach, ob das Gerät angemeldet ist
             backup.apply(c.settings, staging, aside)
         except BaseException:
+            if request.app.state.ctx is c:
+                c.db.retired = c.files.retired = False
             shutil.rmtree(staging, ignore_errors=True)
             raise
         new_ctx = AppContext.create(c.settings)

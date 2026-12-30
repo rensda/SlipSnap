@@ -31,13 +31,20 @@ def _migrations() -> list[tuple[int, str]]:
     return sorted(out)
 
 
+def latest_version() -> int:
+    return _migrations()[-1][0]
+
+
 class Database:
     def __init__(self, path: Path, master_key: bytes, backups_dir: Path):
         self.path = Path(path)
         self.backups_dir = Path(backups_dir)
         self._key_hex = crypto.hkdf(master_key, "slipsnap/sqlcipher").hex()
+        self.retired = False  # nach dem Einspielen eines Backups: siehe routes_backup._restore_from
 
     def _connect(self):
+        if self.retired:
+            raise sqlcipher3.OperationalError("Ein Backup wurde eingespielt")
         with _OPEN_CLOSE:
             conn = sqlcipher3.connect(str(self.path), timeout=30, isolation_level=None)
             try:
@@ -68,6 +75,8 @@ class Database:
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                if self.retired:  # während des Wartens eingespielt
+                    raise sqlcipher3.OperationalError("Ein Backup wurde eingespielt")
                 yield conn
             except BaseException:
                 conn.execute("ROLLBACK")

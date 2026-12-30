@@ -839,7 +839,7 @@ class MailImporter:
                     note_skip(msg, str(exc), folder)
                     return "retry"  # beim nächsten Abruf nochmals
                 try:
-                    pdf = mail_pdf.to_pdf(msg, *found, _text)
+                    pdf = mail_pdf.to_pdf(msg, *found, _text, self.ctx.settings.max_upload_mb * 1024 * 1024)
                 except Exception as exc:  # noqa: BLE001
                     log.warning("E-Mail-Import: Mailtext nicht umwandelbar: %s", exc)
                     note_skip(msg, "Mailtext konnte nicht als PDF gespeichert werden", folder)

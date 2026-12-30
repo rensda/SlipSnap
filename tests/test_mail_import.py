@@ -1,11 +1,14 @@
 """E-Mail-Import mit einem nachgebauten IMAP-Server."""
 import contextlib
+import dataclasses
 import imaplib
 import io
+import threading
 import time
 from email.message import EmailMessage
 
 import pytest
+import sqlcipher3
 from PIL import Image
 
 from app import mail_pdf
@@ -1970,3 +1973,99 @@ def test_flood_of_message_numbers_is_refused(monkeypatch):
     assert len(mail_import._uids([b" ".join(b"%d" % n for n in range(1000))])) == 1000
     with pytest.raises(RuntimeError, match="Zu viele"):
         mail_import._uids([b" ".join(b"%d" % n for n in range(1001))])
+
+
+def test_restore_during_a_mail_import(app, admin):
+    """Der noch laufende Abruf darf seinen Abrufstand nicht in die eingespielten Daten schreiben: Die Mails seit dem
+    Backup gälten sonst als erledigt und ihre Rechnungen fehlten für immer."""
+    def bill(n, color):
+        return message(f"Rechnung {n}", parts=[(pdf_bytes(color), "application", "pdf", f"rechnung{n}.pdf", False)])
+
+    def count():
+        return len(admin.client.get("/api/docs").json()["documents"])
+
+    fake = FakeImap({b"1": bill(1, "white")})
+    old = app.state.ctx
+    old.mail = MailImporter(old, connect_fn=lambda cfg: fake)
+    owner = admin.client.get("/api/status").json()["user"]["id"]
+    assert save(admin, {"enabled": True, "host": "imap.example.com", "username": "u", "password": "p", "owner_id": owner}).status_code == 200
+    old.mail.run()
+    old.ocr.wait(60)
+    admin.client.post("/api/backup/passphrase", json={"passphrase": "sehr-lange-passphrase"})
+    blob = admin.client.get("/api/backup/download").content
+    fake.msgs[b"2"] = bill(2, "yellow")
+    old.mail.run()
+    old.ocr.wait(60)
+    assert count() == 2
+    fake.msgs[b"3"] = bill(3, "cyan")
+    there, go = threading.Event(), threading.Event()
+
+    def slow(cfg):
+        there.set()
+        assert go.wait(60)
+        return fake
+
+    old.mail._connect = slow
+    failed = []
+
+    def run():
+        try:
+            old.mail.run()
+        except sqlcipher3.OperationalError as exc:
+            failed.append(exc)
+
+    t = threading.Thread(target=run)
+    t.start()
+    try:
+        assert there.wait(10)
+        r = admin.client.post("/api/backup/restore", data={"passphrase": "sehr-lange-passphrase"},
+                              files={"file": ("b.slipsnap", blob, "application/octet-stream")})
+        assert r.status_code == 200, r.text
+    finally:
+        go.set()
+        t.join(60)
+    assert failed
+    new = app.state.ctx
+    admin.login()
+    assert count() == 1 and new.mail.config()["uid_state"]["INBOX"]["last"] == 1
+    new.mail._connect = lambda cfg: fake
+    assert new.mail.run()["imported"] == 2
+    new.ocr.wait(60)
+    assert count() == 3
+
+
+def test_mail_text_pdf_has_the_size_limit_of_an_upload(app, admin):
+    """WebP-Bilder werden im PDF verlustfrei gepackt: aus wenigen MB Mail wurde rund das 14-Fache."""
+    import numpy as np
+
+    m = EmailMessage()
+    m["From"], m["Subject"] = "shop@example.com", "Ihre Rechnung"
+    m.set_content("x")
+    m.add_alternative('<p>Rechnung Nr. 100200 Summe 9,90 EUR</p><img src="cid:i">', subtype="html")
+    buf = io.BytesIO()
+    noise = np.random.default_rng(1).integers(0, 255, (300, 300, 3), "uint8")
+    Image.fromarray(noise).resize((1200, 1200), Image.BICUBIC).save(buf, "WEBP", quality=10)
+    m.get_payload()[1].add_related(buf.getvalue(), "image", "webp", cid="<i>")
+    assert len(m.as_bytes()) < 500_000
+    c = app.state.ctx
+    c.settings = dataclasses.replace(c.settings, max_upload_mb=1)
+    c.mail = MailImporter(c, connect_fn=lambda cfg: FakeImap({b"1": m.as_bytes()}))
+    owner = admin.client.get("/api/status").json()["user"]["id"]
+    save(admin, {"enabled": True, "host": "imap.example.com", "username": "u", "password": "p", "owner_id": owner})
+    r = c.mail.run()
+    assert (r["imported"], r["skipped"]) == (0, 1)
+    assert c.mail.config()["skipped_log"][0]["reason"] == "Mailtext konnte nicht als PDF gespeichert werden"
+
+
+def test_stored_password_is_not_sent_to_another_server(app, admin):
+    owner = admin.client.get("/api/status").json()["user"]["id"]
+    body = {"enabled": True, "host": "imap.example.com", "username": "u", "password": "geheim", "owner_id": owner}
+    assert save(admin, body).status_code == 200
+    body.pop("password")
+    assert save(admin, {**body, "name": "Neu"}).status_code == 200
+    for change in ({"host": "imap.example.org"}, {"port": 1993}, {"host": "imap.example.org", "enabled": False}):
+        r = save(admin, {**body, **change})
+        assert r.status_code == 400 and "Passwort" in r.json()["detail"]
+    acc = app.state.ctx.mail.config()
+    assert (acc["host"], acc["password"], acc["name"]) == ("imap.example.com", "geheim", "Neu")
+    assert save(admin, {**body, "host": "imap.example.org", "password": "neu"}).status_code == 200

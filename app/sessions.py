@@ -103,6 +103,10 @@ class SessionStore:
             for sid in [k for k, v in self._items.items() if v.user_id == user_id and k != keep]:
                 del self._items[sid]
 
+    def clear(self) -> None:
+        with self._lock:
+            self._items.clear()
+
     def _purge(self) -> None:
         now = time.time()
         for sid in [k for k, v in self._items.items() if v.expires_at < now]:

@@ -1841,8 +1841,8 @@ async function loadShared() {
       const files = [];
       for (const req of await cache.keys()) {
         const res = await cache.match(req);
-        const blob = await res.blob();
-        files.push(withOrigin(new File([blob], decodeURIComponent(res.headers.get("X-Name") || "datei"), { type: blob.type }), "share"));
+        const blob = await res.blob(), sent = res.headers.get("X-Type"); // bis Version 5 des Service Workers stand der Typ in Content-Type
+        files.push(withOrigin(new File([blob], decodeURIComponent(res.headers.get("X-Name") || "datei"), { type: sent === null ? blob.type : decodeURIComponent(sent) }), "share"));
       }
       await caches.delete("slipsnap-share");
       state.shared.push(...files);

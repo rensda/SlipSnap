@@ -9,6 +9,7 @@ from conftest import new_client
 
 from app import keys
 from app import sessions as sessions_mod
+from app import storage
 from app.sessions import COOKIE, SessionStore
 
 
@@ -244,3 +245,101 @@ def test_old_recovery_code_fails_when_renewed_meanwhile(app, admin, monkeypatch)
 def test_impossible_upload_keys_are_401(app, number):
     r = new_client(app).post("/api/inbox", headers={"Authorization": f"Bearer ss1_{number}_x".encode()})
     assert r.status_code == 401
+
+
+USER_REQUESTS = [
+    ("PATCH", "/api/docs/{own}", {"visibility": "shared"}),
+    ("POST", "/api/docs/category", {"ids": ["{own}"], "category_id": 1}),
+    ("POST", "/api/docs/counted", {"ids": ["{own}"], "uncounted": True}),
+    ("POST", "/api/docs/{own}/ocr", None),
+    ("DELETE", "/api/docs/{own}", None),
+    ("POST", "/api/docs/{trashed}/restore", None),
+    ("DELETE", "/api/docs/{trashed}/purge", None),
+    ("POST", "/api/categories", {"name": "Neu"}),
+    ("PATCH", "/api/categories/1", {"name": "Neu"}),
+    ("DELETE", "/api/categories/1", None),
+    ("POST", "/api/doctypes", {"name": "Neu"}),
+    ("PATCH", "/api/doctypes/1", {"name": "Neu"}),
+    ("DELETE", "/api/doctypes/1", None),
+    ("POST", "/api/filters", {"name": "Neu", "params": "q=neu"}),
+    ("DELETE", "/api/filters/1", None),
+    ("PUT", "/api/home/widgets", {"widgets": []}),
+]
+
+
+@pytest.mark.parametrize("requests", [USER_REQUESTS[::2], USER_REQUESTS[1::2]], ids=["gerade", "ungerade"])  # unter MAX_PARALLEL
+@pytest.mark.parametrize("locked", [True, False], ids=["gesperrt", "abgemeldet"])
+def test_waiting_changes_of_a_revoked_user_are_dropped(app, family, locked, requests):
+    """Auch eine Anfrage, die beim Sperren schon auf die Datenbank wartet, löscht und ändert nichts mehr."""
+    admin, anna = family
+    c = app.state.ctx
+    own, trashed = (anna.upload("private").json()["id"] for _ in range(2))
+    c.ocr.wait(100)
+    assert anna.client.delete(f"/api/docs/{trashed}").status_code == 200
+    assert anna.client.post("/api/filters", json={"name": "Alt", "params": "q=alt"}).status_code == 200
+
+    def state():
+        with c.db.connect() as conn:
+            return [[tuple(r) for r in conn.execute(f"SELECT * FROM {t} ORDER BY 1")] for t in (
+                "documents", "categories", "doc_types", "saved_filters", "settings", "audit_log")]
+    before = state()
+
+    def fill(value):
+        if isinstance(value, dict):
+            return {k: fill(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [fill(v) for v in value]
+        return value.format(own=own, trashed=trashed) if isinstance(value, str) else value
+
+    answers = {}
+
+    def send(method, path, body):
+        client = new_client(app)
+        client.cookies = anna.client.cookies
+        answers[method, path] = client.request(method, fill(path), json=fill(body)).status_code
+    threads = [threading.Thread(target=send, args=r) for r in requests]
+    with c.db.transaction() as conn:
+        for t in threads:
+            t.start()
+        time.sleep(1.5)
+        assert all(t.is_alive() for t in threads), answers
+        if locked:
+            conn.execute("UPDATE users SET status='disabled' WHERE id=2")
+        else:
+            c.sessions.delete_user(2)
+    for t in threads:
+        t.join(30)
+    assert answers == {(m, p): 401 for m, p, _ in requests}
+    assert state() == before
+
+
+def test_waiting_deletion_needs_the_admin_right_until_the_end(app, family):
+    admin, anna = family
+    c = app.state.ctx
+    doc = anna.upload("shared").json()["id"]
+    c.ocr.wait(100)
+    r = _while_waiting(c, lambda: admin.client.delete(f"/api/docs/{doc}"),
+                       lambda conn: conn.execute("UPDATE users SET is_admin=0 WHERE id=1"))
+    assert r.status_code == 403
+    assert anna.client.get(f"/api/docs/{doc}").status_code == 200
+
+
+@pytest.mark.parametrize("action", ["crop", "uncrop"])
+def test_photo_is_not_changed_after_the_lockout(app, family, monkeypatch, action):
+    """Zuschneiden wartet auf einen Platz und rechnet dann: inzwischen kann der Benutzer gesperrt sein."""
+    admin, anna = family
+    c = app.state.ctx
+    doc = anna.upload("shared").json()["id"]
+    c.ocr.wait(100)
+    monkeypatch.setattr(storage, "straighten_page", lambda data, stored=True: (data + b" ", b"thumb"))
+    if action == "uncrop":
+        assert anna.client.post(f"/api/docs/{doc}/pages/1/crop").json() == {"changed": True}
+    page = admin.client.get(f"/api/docs/{doc}/pages/1").content
+    real = c.ocr._replace
+
+    def replace(*args, **kwargs):
+        assert admin.client.patch("/api/users/2", json={"disabled": True}).status_code == 200
+        return real(*args, **kwargs)
+    monkeypatch.setattr(c.ocr, "_replace", replace)
+    assert anna.client.post(f"/api/docs/{doc}/pages/1/{action}").status_code == 401
+    assert admin.client.get(f"/api/docs/{doc}/pages/1").content == page

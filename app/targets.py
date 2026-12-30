@@ -122,10 +122,12 @@ class Target:
     def configure(self, values: dict) -> None:
         c = self.config()
         new = {k: v for k, v in c.items() if k in ("last", "schedule", "schedule_since", "last_scheduled")}
+        kept = []
         for f in self.fields:
             v = values.get(f["name"])
             if _is_secret(f) and (v is None or (isinstance(v, str) and v.strip() == "")):
                 v = c.get(f["name"])  # leer lassen = unverändert
+                kept += [f] if v else []
             if isinstance(v, str):
                 v = v.strip() if f["type"] != "textarea" else v.strip() + "\n"
                 if f["type"] == "textarea" and v == "\n":
@@ -140,6 +142,9 @@ class Target:
             if v not in (None, ""):
                 new[f["name"]] = v
         self.validate(new)
+        if kept and any(c.get(k) != new.get(k) for k in ("host", "server", "port")):
+            # Die gespeicherten Zugangsdaten zeigt SlipSnap nie an, also dürfen sie auch nicht an einen anderen Server gehen
+            raise CloudError("Der Server hat sich geändert. Bitte das Passwort bzw. den privaten Schlüssel neu eingeben.")
         if self.id == "sftp" and (c.get("host"), c.get("port")) != (new.get("host"), new.get("port")):
             new.pop("host_key", None)
         elif c.get("host_key"):

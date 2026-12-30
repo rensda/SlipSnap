@@ -333,7 +333,7 @@ def test_sftp_host_key_change_resets_on_new_host(app):
     prov.store.set(prov.key, {"host": "a", "username": "u", "password": "p", "path": "/b", "host_key": "SHA256:x"})
     prov.configure({"host": "a", "username": "u", "path": "/b"})
     assert prov.config()["host_key"] == "SHA256:x"  # gleicher Server: gemerkter Schlüssel bleibt
-    prov.configure({"host": "b", "username": "u", "path": "/b"})
+    prov.configure({"host": "b", "username": "u", "password": "p", "path": "/b"})
     assert "host_key" not in prov.config()  # neuer Server: neu lernen
 
 
@@ -753,3 +753,20 @@ def test_backup_from_the_target_has_a_size_limit(app, tmp_path, monkeypatch):
     monkeypatch.setattr("app.cloud.shutil.disk_usage", lambda p: SimpleNamespace(free=1000))
     with pytest.raises(CloudError, match="Speicherplatz"):
         cloud.receive(iter([b"x"]), dest)
+
+
+@pytest.mark.parametrize("pid, body, secret, host", [
+    ("sftp", {"host": "nas", "username": "u", "path": "/b"}, "password", "host"),
+    ("sftp", {"host": "nas", "username": "u", "path": "/b"}, "private_key", "host"),
+    ("smb", {"server": "nas", "share": "b", "username": "u"}, "password", "server")])
+def test_stored_secret_is_not_sent_to_another_server(app, admin, monkeypatch, pid, body, secret, host):
+    monkeypatch.setattr(targets.SftpTarget, "validate", lambda self, cfg: None)  # kein echter Schlüssel nötig
+    url, prov = f"/api/backup/targets/{pid}/settings", app.state.ctx.backup.provider(pid)
+    assert admin.client.post(url, json={**body, secret: "geheim"}).status_code == 200
+    r = admin.client.post(url, json={**body, host: "nas2"})
+    assert r.status_code == 400 and "neu eingeben" in r.json()["detail"]
+    assert prov.config()[host] == "nas" and prov.config()[secret].strip() == "geheim"
+    assert admin.client.post(url, json={**body, "username": "v"}).status_code == 200
+    assert prov.config()[secret].strip() == "geheim"
+    assert admin.client.post(url, json={**body, host: "nas2", secret: "neu"}).status_code == 200
+    assert (prov.config()[host], prov.config()[secret].strip()) == ("nas2", "neu")

@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
 from .context import AppContext
-from .deps import CurrentUser, ctx, current_user
+from .deps import CurrentUser, ctx, current_user, writing_as
 
 router = APIRouter(prefix="/api/categories")
 COLOR = re.compile(r"^#[0-9A-Fa-f]{6}$")
@@ -36,8 +36,8 @@ class Category(BaseModel):
 
 
 @router.post("")
-def create_category(body: Category, c: AppContext = Depends(ctx), _: CurrentUser = Depends(current_user)):
-    with c.db.transaction() as conn:
+def create_category(body: Category, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
+    with writing_as(c, user) as conn:
         if conn.execute("SELECT 1 FROM categories WHERE name=?", (body.name.strip(),)).fetchone():
             raise HTTPException(409, "Kategorie gibt es bereits")
         sort = conn.execute("SELECT COALESCE(MAX(sort),0)+1 FROM categories WHERE sort < 99").fetchone()[0]
@@ -46,8 +46,8 @@ def create_category(body: Category, c: AppContext = Depends(ctx), _: CurrentUser
 
 
 @router.patch("/{cat_id}")
-def update_category(cat_id: int, body: Category, c: AppContext = Depends(ctx), _: CurrentUser = Depends(current_user)):
-    with c.db.transaction() as conn:
+def update_category(cat_id: int, body: Category, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
+    with writing_as(c, user) as conn:
         dup = conn.execute("SELECT id FROM categories WHERE name=? AND id<>?", (body.name.strip(), cat_id)).fetchone()
         if dup:
             raise HTTPException(409, "Kategorie gibt es bereits")
@@ -58,9 +58,9 @@ def update_category(cat_id: int, body: Category, c: AppContext = Depends(ctx), _
 
 
 @router.delete("/{cat_id}")
-def delete_category(cat_id: int, c: AppContext = Depends(ctx), _: CurrentUser = Depends(current_user)):
+def delete_category(cat_id: int, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     """Dokumente behalten die ID in ihren (verschlüsselten) Metadaten; sie gelten dann als ohne Kategorie."""
-    with c.db.transaction() as conn:
+    with writing_as(c, user) as conn:
         if not conn.execute("DELETE FROM categories WHERE id=?", (cat_id,)).rowcount:
             raise HTTPException(404, "Nicht gefunden")
     return {"ok": True}

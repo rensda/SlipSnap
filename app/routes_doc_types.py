@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from . import extract
 from .context import AppContext
-from .deps import CurrentUser, ctx, current_user
+from .deps import CurrentUser, ctx, current_user, writing_as
 
 router = APIRouter(prefix="/api/doctypes")
 FALLBACK = "Sonstiges"  # Schlüssel der Art, die nicht gelöscht werden kann
@@ -75,11 +75,11 @@ class DocType(BaseModel):
 
 
 @router.post("")
-def create_type(body: DocType, c: AppContext = Depends(ctx), _: CurrentUser = Depends(current_user)):
+def create_type(body: DocType, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     name = body.name.strip()
     if not name:
         raise HTTPException(422, "Name fehlt")
-    with c.db.transaction() as conn:
+    with writing_as(c, user) as conn:
         if conn.execute("SELECT 1 FROM doc_types WHERE name=? OR key=?", (name, name)).fetchone():
             raise HTTPException(409, "Art gibt es bereits")
         sort = conn.execute("SELECT COALESCE(MAX(sort),0)+1 FROM doc_types WHERE sort < 99").fetchone()[0]
@@ -91,11 +91,11 @@ def create_type(body: DocType, c: AppContext = Depends(ctx), _: CurrentUser = De
 
 
 @router.patch("/{type_id}")
-def rename_type(type_id: int, body: DocType, c: AppContext = Depends(ctx), _: CurrentUser = Depends(current_user)):
+def rename_type(type_id: int, body: DocType, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     name = body.name.strip()
     if not name:
         raise HTTPException(422, "Name fehlt")
-    with c.db.transaction() as conn:
+    with writing_as(c, user) as conn:
         if conn.execute("SELECT 1 FROM doc_types WHERE name=? AND id<>?", (name, type_id)).fetchone():
             raise HTTPException(409, "Art gibt es bereits")
         if not conn.execute("UPDATE doc_types SET name=? WHERE id=?", (name, type_id)).rowcount:
@@ -109,9 +109,9 @@ def rename_type(type_id: int, body: DocType, c: AppContext = Depends(ctx), _: Cu
 
 
 @router.delete("/{type_id}")
-def delete_type(type_id: int, c: AppContext = Depends(ctx), _: CurrentUser = Depends(current_user)):
+def delete_type(type_id: int, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     """Dokumente dieser Art gelten danach als „Sonstiges“."""
-    with c.db.transaction() as conn:
+    with writing_as(c, user) as conn:
         row = conn.execute("SELECT key FROM doc_types WHERE id=?", (type_id,)).fetchone()
         if row is None:
             raise HTTPException(404, "Nicht gefunden")

@@ -18,10 +18,13 @@ import logging
 import re
 import subprocess
 import sys
+import tempfile
 from email.message import Message
 from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
 from typing import Iterator
+
+from . import limits
 
 log = logging.getLogger("slipsnap.mail")
 
@@ -362,24 +365,28 @@ MAX_PAGES = 50  # längere Mailtexte sind keine Rechnung (und könnten den Serve
 RENDER_TIMEOUT = 90  # Sekunden
 RENDER_CPU = 60  # Sekunden CPU-Zeit für den Umwandlungsprozess
 RENDER_MEMORY = 2 * 1024 ** 3  # Adressraum des Umwandlungsprozesses
+MAX_PDF = 25 * 1024 * 1024  # Byte
 MAX_IMAGE_PIXELS = 25_000_000  # Pillow bricht ab dem Doppelten ab (Bildbomben)
 
 
-def to_pdf(msg: Message, kind: str, content: str, text) -> bytes:
-    """Mail als PDF. text: Funktion zum Dekodieren von Kopfzeilen (mail_import._text).
+def to_pdf(msg: Message, kind: str, content: str, text, limit: int = MAX_PDF) -> bytes:
+    """Mail als PDF, höchstens ``limit`` Byte. text: Funktion zum Dekodieren von Kopfzeilen (mail_import._text).
 
     Das Umwandeln läuft in einem eigenen Prozess mit Zeit-, CPU- und Speichergrenze: eine Mail mit
-    Seitenflut oder Bildbomben kann so den Server nicht lahmlegen oder abstürzen lassen.
+    Seitenflut oder Bildbomben kann so den Server nicht lahmlegen oder abstürzen lassen. WebP-Bilder werden im PDF
+    verlustfrei neu gepackt: ohne Grenze ergaben 14 MB Mail 188 MB PDF.
     """
-    try:
-        proc = subprocess.run(
-            [sys.executable, "-m", "app.mail_pdf"], input=json.dumps(_job(msg, kind, content, text)).encode(),
-            capture_output=True, timeout=RENDER_TIMEOUT, cwd=str(Path(__file__).resolve().parent.parent), check=False)
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeError("Umwandeln dauerte zu lange") from exc
-    if proc.returncode != 0 or not proc.stdout.startswith(b"%PDF-"):
-        reason = proc.stderr.decode("utf-8", "replace").strip().splitlines()[-1:] or [f"Code {proc.returncode}"]
-        raise RuntimeError(f"Umwandeln fehlgeschlagen: {reason[0][:200]}")
+    with tempfile.TemporaryFile() as err:  # die Grenze gilt auch für Meldungen
+        try:
+            proc = limits.run(
+                [sys.executable, "-m", "app.mail_pdf"], RENDER_TIMEOUT, memory=RENDER_MEMORY, file=limit, stderr=err,
+                input=json.dumps(_job(msg, kind, content, text)).encode(), cwd=str(Path(__file__).resolve().parent.parent))
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("Umwandeln dauerte zu lange") from exc
+        if proc.returncode != 0 or not proc.stdout.startswith(b"%PDF-"):
+            err.seek(max(err.seek(0, 2) - 2000, 0))
+            reason = err.read().decode("utf-8", "replace").strip().splitlines()[-1:] or [f"Code {proc.returncode}"]
+            raise RuntimeError(f"Umwandeln fehlgeschlagen: {reason[0][:200]}")
     return proc.stdout
 
 
@@ -508,4 +515,4 @@ def file_name(subj: str) -> str:
 
 if __name__ == "__main__":  # Umwandlungsprozess (siehe to_pdf)
     _limit_self()
-    sys.stdout.buffer.write(_render(json.loads(sys.stdin.buffer.read())))
+    limits.write_stdout(_render(json.loads(sys.stdin.buffer.read())))

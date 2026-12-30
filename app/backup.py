@@ -24,7 +24,7 @@ import sqlcipher3
 
 from . import backup_crypto as bc
 from . import crypto, docmeta
-from .db import Database
+from .db import Database, latest_version
 
 log = logging.getLogger("slipsnap.backup")
 SETTINGS_KEY = "backup"
@@ -374,7 +374,10 @@ def extract(src, passphrase: str, staging: Path) -> dict:
     manifest = json.loads(manifest_path.read_text())
     # Lässt sich die Datenbank mit dem enthaltenen Master-Schlüssel öffnen?
     master = bytes.fromhex((staging / "keys/master.key").read_text().strip())
-    Database(staging / "db/slipsnap.db", master, staging / "tmp").current_version()
+    db = Database(staging / "db/slipsnap.db", master, staging / "tmp")
+    if db.current_version() > latest_version():
+        raise bc.BackupError("Das Backup stammt aus einer neueren Version von SlipSnap. Bitte zuerst SlipSnap aktualisieren.")
+    db.migrate()  # schon hier: Scheiterte es erst nach apply(), startete der Server nicht mehr
     return manifest
 
 
