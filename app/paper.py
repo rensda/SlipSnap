@@ -7,6 +7,7 @@
 3. Laufen die Seitenkanten darüber hinaus weiter, geht auch der Beleg weiter: farbige Kopf- und Fußzeile, schwarzer
    Balken, Zahlschein (_Sides.extend). Die Farbe spielt dabei keine Rolle.
 4. Bleibt eine Seite unbelegt, ist das Viereck nicht mit Papier gefüllt oder läge eine Zeile außerhalb: None.
+   Ausnahme: Schrift, die eindeutig auf dem Untergrund steht, etwa das Schild an einem Fahrradschloss (_on_table).
 """
 from __future__ import annotations
 
@@ -199,8 +200,13 @@ class _Sides:
         self.g = g = cv2.warpAffine(f, r, size, flags=_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         far = cv2.distanceTransform(1 - self.mask, cv2.DIST_L2, 5)
         off = np.array([max(self.at(far, BOTTOM, x, y) for x, y in b) for b in self.t])
-        self.good, self.level = good, np.abs(a) < 8
-        self.text = good | self.line & (off < .05 * max(h, w))
+        # Papierfarben, aber abseits der Fläche: Teil des Belegs im Schatten oder ein helles Schild auf dem Tisch.
+        # _choose versucht es erst ohne, dann mit ihnen.
+        self.apart = good & (off > .05 * max(h, w))
+        self.good, self.level = good & ~self.apart, np.abs(a) < 8
+        self.text = self.good | self.line & (off < .05 * max(h, w))
+        if not self.text.any():
+            self.text = good
         for _ in range(4):
             lo, hi = self.t[self.text].min((0, 1)), self.t[self.text].max((0, 1))
             over = np.maximum(lo - self.t.min(1), self.t.max(1) - hi)[:, 0]          # Überstand zur Seite
@@ -442,12 +448,61 @@ def _level(S, L):
 
 
 def _choose(S):
-    """Das Viereck um die ganze Schrift. Liegt eine Zeile außerhalb, muss sie auch hinein, oder es gibt keinen Zuschnitt."""
+    """Das Viereck um die ganze Schrift. Liegt eine Zeile außerhalb, muss sie auch hinein, oder sie steht nachweislich
+    auf dem Tisch. Sonst gibt es keinen Zuschnitt."""
     q, missed = _quad(S)
-    if missed is not None:
-        S.text = S.text | missed
-        q, missed = _quad(S)
-    return q if missed is None else None
+    if missed is None:
+        return q
+    first, text = S.tight, S.text
+    S.text = text | missed
+    q, missed = _quad(S)
+    if missed is None and q is not None:
+        return q
+    L, q, S.parts, out = first
+    S.text = text
+    return q if _on_table(S, L, out) else None
+
+
+def _on_table(S, L, out):
+    """Steht die Schrift außerhalb des Vierecks auf dem Untergrund (Schild, Schuh, Verpackung) statt auf einem farbigen Teil des
+    Belegs? Dafür muss das Papier ringsum klar enden und auf allen sichtbaren Seiten derselbe Untergrund anschließen."""
+    # Viele Zeilen sind kein Aufdruck, sondern eine Seitenleiste oder (in Papierfarbe) ein zweiter kleiner Beleg
+    if (S.good & out).any() or (S.apart & out).sum() > 2 or out.sum() > 5 or S.cover(L, S.mask | S.parts) < .93:
+        return False
+    corners, ground, wide, framed = S.corners(L), [], [], []
+    for i in range(4):
+        sup = S.support(L, i)
+        if sup is None and i % 2 == 0:               # der Bon läuft oben oder unten aus dem Foto
+            continue
+        if sup is None or sup < .85:
+            return False
+        s = np.linspace(*S.span(L, i), 60)[3:-3]
+        p, k = L[i][0] + L[i][1] * s, np.arange(1, max(S.mask.shape))[:, None]
+        seen = (S.at(S.valid, i, s, p + k) > 0).mean(1)
+        wide.append((seen > .5).sum() / S.mask.shape[1 - i % 2])
+        near = p + np.arange(10, 26, 3)[:, None]     # der Streifen gleich neben dem Papier
+        v = S.at(S.valid, i, s, near) > 0
+        if v.mean() < .5 or np.median(S.at(S.dist, i, s, near)[v]) < 4:      # nicht zu sehen oder dem Papier zu ähnlich
+            return False
+        ground.append([np.median(S.at(S.g[..., c], i, s, near)[v]) for c in range(3)])
+        # Läuft weiter außen eine zweite Kante parallel mit? An allen vier Seiten ist das ein farbiger Rahmen.
+        firm = (S.firm(i, s, p + k) & (S.at(S.valid, i, s, p + k) > 0)).mean(1)
+        framed.append((firm[12:] > .8).any())
+    if (np.ptp(ground, axis=0) > [1., .1, .1]).any() or min(wide) < .05 or max(wide) < .2:
+        return False
+    if len(framed) == 4 and all(framed):
+        return False
+    b = S.t[out]
+    for i in range(4):                               # setzt sich eine Papierkante dort fort, wo die Schrift steht?
+        if (b[..., 1 - i % 2] * OUT[i] > L[i][0] + L[i][1] * b[..., i % 2]).all(1).any():
+            k = np.arange(6, 46)
+            for j, c in zip((LEFT, RIGHT) if i % 2 == 0 else (TOP, BOTTOM), ENDS[i]):
+                s = corners[c][1 - i % 2] + OUT[i] * k
+                p = L[j][0] + L[j][1] * s
+                v = S.at(S.valid, j, s, p) > 0
+                if v.mean() > .5 and S.firm(j, s, p)[v].mean() > .7:
+                    return False
+    return True
 
 
 def _quad(S):
@@ -485,7 +540,7 @@ def _quad(S):
     large = size > .3 * np.median(size[S.line]) if S.line.any() else np.ones(len(size), bool)
     # Einzelne Wörter (kurze Boxen) zählen nur über oder unter der übrigen Schrift, sonst sind es oft Fehlboxen
     beside = (S.t[..., 0].max(1) < text[..., 0].min()) | (S.t[..., 0].min(1) > text[..., 0].max())
-    must = S.good & S.line | large & (S.line | S.level & ~beside)
+    must = S.apart | S.good & S.line | large & (S.line | S.level & ~beside)
     missed = None
     for L in tries:
         L, parts = list(L), np.zeros_like(S.mask)
@@ -508,7 +563,8 @@ def _quad(S):
         if not out.any():
             S.parts = parts
             return q, None
-        missed = out if missed is None else missed
+        if missed is None:
+            missed, S.tight = out, (L, q, parts, out)
     return None, missed
 
 
