@@ -51,10 +51,11 @@ _TYPES = BAD_ACTIONS | BAD_ANNOTS.keys()
 RAW_NAMES = {**dict.fromkeys(BAD_ACTIONS, "Aktive Aktion"), **BAD_ANNOTS, **ACTION_LABEL, **BAD_KEYS}
 del RAW_NAMES["/Screen"]
 
-# Schreibweise eines PDFs. Alle Muster mit „*+“/„++“ (ohne Zurückgehen): die Laufzeit wächst nur mit der Länge.
-_SPACE, _CHAR = rb"[\0\t\n\f\r ]", rb"[^\0\t\n\f\r ()<>\[\]{}/%]"
+# Schreibweise eines PDFs. Chrome trennt auch bei den Bytes 0x80 und 0xFF. Alle Muster mit „*+“/„++“ (ohne Zurückgehen): die
+# Laufzeit wächst nur mit der Länge.
+_SPACE, _CHAR = rb"[\0\t\n\f\r \x80\xff]", rb"[^\0\t\n\f\r \x80\xff()<>\[\]{}/%]"
 _STRING = rb"\((?:[^()\\]++|\\.|\((?:[^()\\]++|\\.|\((?:[^()\\]++|\\.)*+\))*+\))*+\)"
-_TEXT = rb"%[^\r\n]*+[\r\n]|" + _STRING + rb"|<[\0\t\n\f\r 0-9A-Fa-f]*+>"  # Kommentar, Zeichenkette, Hexfolge
+_TEXT = rb"%[^\r\n]*+[\r\n]|" + _STRING + rb"|<[\0\t\n\f\r \x80\xff0-9A-Fa-f]*+>"  # Kommentar, Zeichenkette, Hexfolge
 _TEXTS = re.compile(_TEXT, re.S)
 _TOKEN = re.compile(_TEXT + rb"|<<|>>|[\[\]{}]|/?" + _CHAR + rb"++|/", re.S)
 _SYNTAX = re.compile(rb"(?:" + _SPACE + rb"++|" + _TEXT + rb"|<<|>>|[\[\]{}]|/(?:(?!\\)" + _CHAR + rb")*+|(?!stream(?!" + _CHAR
@@ -66,7 +67,7 @@ _NAME = re.compile(rb"/(?:" + "|".join(name[1:] for name in sorted(RAW_NAMES) + 
                    + rb"|(?:(?!#)" + _CHAR + rb")*+#" + _CHAR + rb"*+)(?!" + _CHAR + rb")")
 # Ein Wert, der eine Aktion oder Datei enthalten kann, folgt auf den Namen
 _VALUE = re.compile(rb"(?:" + _SPACE + rb"++|%[^\r\n]*+[\r\n])*+(?:<|\(|\d{1,10}" + _SPACE + rb"++\d{1,5}" + _SPACE + rb"++R)")
-_OBJECT = re.compile(rb"(?<=[\0\t\n\f\r 0-9])obj(?=[\0\t\n\f\r <\[(/%])")
+_OBJECT = re.compile(rb"(?<=[\0\t\n\f\r \x80\xff0-9])obj(?=[\0\t\n\f\r \x80\xff<\[(/%])")
 _PAIRS = {b">>": b"<<", b"]": b"[", b"}": b"{"}
 _NUMBER = re.compile(rb"(\d{1,10})" + _SPACE + rb"+(\d{1,5})" + _SPACE + rb"*obj$")
 
@@ -209,9 +210,13 @@ def _effective(text: bytes) -> set[str]:
     names: set[str] = set()
     open_: list[bytes] = []
     before = key = ""
+    at_key = False  # steht als Nächstes ein Schlüssel?
     for token in (m[0] for m in _TOKEN.finditer(text)):
         if token.startswith(b"%"):
             continue
+        if token.startswith(b"(") and at_key and _names(token):
+            return _names(text)  # Chrome liest eine Zeichenkette an der Stelle eines Schlüssels als weitere Schlüssel
+        was_key, at_key = at_key, False
         name = _name(token) if token.startswith(b"/") else ""
         if key and token not in _PAIRS and len(name) < 2:
             names.add(key)  # mit einem weiteren Namen als Wert (oder als Wert vor dem nächsten Schlüssel) bewirkt er nichts
@@ -226,6 +231,7 @@ def _effective(text: bytes) -> set[str]:
                 names.add(name)
             elif name in BAD_KEYS and open_[-1] == b"<<":
                 key = name
+        at_key = open_[-1:] == [b"<<"] and not (was_key and name)
         before = name
     return anywhere if open_ else names
 

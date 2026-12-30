@@ -21,6 +21,7 @@ log = logging.getLogger("slipsnap.ocr")
 # Sekunden je Beleg für die Vorschaubilder. Alle anderen Belege warten so lange, und ein präpariertes PDF braucht je Seite
 # bis zur Zeitgrenze. Texterkennung und QR-Suche haben ihre eigenen: ocr.STOP_AFTER, rksv.SCAN_TIME.
 THUMB_TIME = 120
+FINISH_TIME = 900  # Fotos drehen, begradigen und zuschneiden: Übrige bleiben, wie sie sind
 AI_IMAGES_TIME = 120  # Seiten für die KI zeichnen: Was bis dahin nicht fertig ist, sieht die KI nicht
 MAX_TEXT = 1_000_000  # Zeichen je Beleg; 30 dicht beschriebene A4-Seiten haben rund 150.000
 KEEP_BYTES = 64 * 1024 * 1024  # so viel belegen Fotos vor dem Zuschneiden im Arbeitsspeicher höchstens (für „Rückgängig“)
@@ -100,9 +101,12 @@ class OcrWorker:
         gen = doc["file_gen"]
         unfinished = docmeta.load(doc["meta"], dek, doc_id).get("unfinished") or []
         contents = []
+        end = time.monotonic() + FINISH_TIME
         for p in pages:
             mime, data = p["mime"], c.files.read_page(doc_id, p["page_no"], dek, gen=gen)
-            if p["page_no"] in unfinished:
+            if time.monotonic() > end:
+                pass  # „Text neu“ macht sie später fertig
+            elif p["page_no"] in unfinished:
                 data = self._finish(doc_id, dek, gen, p, data)
             elif turn:
                 mime, data = self._turn(doc_id, dek, gen, p["page_no"], mime, data)
