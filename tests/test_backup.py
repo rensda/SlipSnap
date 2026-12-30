@@ -4,6 +4,7 @@ import gzip
 import io
 import json
 import tarfile
+import threading
 import time
 import tracemalloc
 import zipfile
@@ -13,9 +14,12 @@ from pathlib import Path
 
 import httpx
 import pytest
+import sqlcipher3
 from pypdf import PdfReader
 
-from app import backup, backup_crypto, cloud, trash
+from app import backup, backup_crypto, cloud, routes_docs, trash
+from app.deps import CurrentUser
+from app.sessions import COOKIE
 from conftest import Person, new_client
 
 PASS = "korrekt-pferd-batterie"
@@ -935,3 +939,98 @@ def test_disconnecting_during_a_token_refresh_stays_disconnected(app):
     with pytest.raises(CloudError, match="nicht verbunden"):
         prov.access_token()
     assert prov.config() == {"client_id": "id"}
+
+
+def _restore(person, blob):
+    return person.client.post("/api/backup/restore", data={"passphrase": PASS},
+                              files={"file": ("b.slipsnap", blob, "application/octet-stream")})
+
+
+@pytest.mark.parametrize("sql, text", [
+    ("DELETE FROM schema_version WHERE version > 11", "konnte nicht gelesen"),  # Migration 13 trifft auf ihre eigene Tabelle
+    ("INSERT INTO schema_version(version) VALUES (9999)", "neueren Version")])
+def test_restore_of_a_database_that_cannot_be_migrated(app, admin, settings, sql, text):
+    """Das fällt vor dem Ersetzen auf: danach startete der Server nicht mehr."""
+    admin.upload("shared", title="Bleibt")
+    admin.client.post("/api/backup/passphrase", json={"passphrase": PASS})
+    c = app.state.ctx
+    with c.db.connect() as conn:
+        good = [r[0] for r in conn.execute("SELECT version FROM schema_version")]
+        conn.execute(sql)
+    blob = admin.client.get("/api/backup/download").content
+    with c.db.transaction() as conn:
+        conn.execute("DELETE FROM schema_version")
+        conn.executemany("INSERT INTO schema_version(version) VALUES (?)", [(v,) for v in good])
+    r = _restore(admin, blob)
+    assert r.status_code == 400 and text in r.json()["detail"], r.text
+    assert app.state.ctx is c and not c.db.retired
+    assert [d["meta"]["title"] for d in admin.client.get("/api/docs").json()["documents"]] == ["Bleibt"]
+    assert not (settings.data_dir / ".restore-staging").exists()
+
+
+def test_nothing_from_before_the_restore_is_written_afterwards(app, admin):
+    """Was beim Einspielen noch läuft (E-Mail-Abruf, Virenscan, offene Anfragen), hat noch den bisherigen Stand."""
+    admin.client.post("/api/backup/passphrase", json={"passphrase": PASS})
+    old = app.state.ctx
+    old.settings_store.set("probe", "Backup")
+    blob = admin.client.get("/api/backup/download").content
+    old.settings_store.set("probe", "danach")
+    assert _restore(admin, blob).status_code == 200
+    with pytest.raises(sqlcipher3.OperationalError):
+        old.settings_store.set("probe", "alter Stand")
+    assert app.state.ctx.settings_store.get("probe") == "Backup"
+
+
+def test_restore_waits_for_changes_in_progress(app, admin, monkeypatch):
+    """Ein Beleg wird gerade „nur für mich“ und bekommt neue Dateien: Danach fehlten sonst die eingespielten."""
+    doc = admin.upload("shared").json()["id"]
+    c = app.state.ctx
+    c.ocr.wait(100)
+    admin.client.post("/api/backup/passphrase", json={"passphrase": PASS})
+    blob = admin.client.get("/api/backup/download").content
+    real, there, go = routes_docs._reencrypt_files, threading.Event(), threading.Event()
+
+    def slow(*args):
+        there.set()
+        assert go.wait(30)
+        return real(*args)
+    monkeypatch.setattr(routes_docs, "_reencrypt_files", slow)
+    other = new_client(app)
+    other.cookies = admin.client.cookies
+    answers = {}
+    patch = threading.Thread(target=lambda: answers.update(
+        patch=other.patch(f"/api/docs/{doc}", json={"visibility": "private"}).status_code))
+    restore = threading.Thread(target=lambda: answers.update(restore=_restore(admin, blob).status_code))
+    patch.start()
+    assert there.wait(10)
+    restore.start()
+    time.sleep(2)
+    assert restore.is_alive() and app.state.ctx is c
+    go.set()
+    patch.join(30)
+    restore.join(60)
+    assert answers == {"patch": 200, "restore": 200} and app.state.ctx is not c
+    with pytest.raises(OSError):
+        c.files.delete_document(doc)  # der alte Stand löscht keine eingespielten Dateien mehr
+    assert admin.login().status_code == 200
+    assert admin.client.get(f"/api/docs/{doc}").json()["visibility"] == "shared"
+    assert admin.client.get(f"/api/docs/{doc}/pages/1").status_code == 200
+
+
+def test_restore_ends_a_running_zip_export(app, admin):
+    """Nach dem Einspielen müssen sich alle neu anmelden: Dann bekommt auch ein offener Export keine Belege mehr."""
+    for _ in range(3):
+        admin.upload("private")
+    c = app.state.ctx
+    c.ocr.wait(100)
+    admin.client.post("/api/backup/passphrase", json={"passphrase": PASS})
+    blob = admin.client.get("/api/backup/download").content
+    session = c.sessions.get(admin.client.cookies.get(COOKIE))
+    user = CurrentUser(1, "rene", "Rene", True, session.user_key, session)
+    with c.db.connect() as conn:
+        docs = [d for *_, d in routes_docs._visible(c, user, conn)]
+    export = routes_docs._zip(c, user, docs, "de")
+    data = next(export)
+    assert _restore(admin, blob).status_code == 200
+    names = zipfile.ZipFile(io.BytesIO(data + b"".join(export))).namelist()
+    assert sum(n.endswith(".pdf") for n in names) <= 1 and any("UNVOLLSTÄNDIG" in n for n in names), names

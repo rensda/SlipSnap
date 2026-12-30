@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import shutil
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 from fastapi import Depends, HTTPException, Request, Response
@@ -83,6 +84,21 @@ def still_admin(c: AppContext, conn, session: Session) -> None:
     still_signed_in(c, session)
     if not conn.execute("SELECT 1 FROM users WHERE id=? AND is_admin=1 AND status='active'", (session.user_id,)).fetchone():
         raise HTTPException(403, "Nur für Administratoren")
+
+
+@contextmanager
+def writing_as(c: AppContext, user: CurrentUser):
+    """``with writing_as(c, user) as conn``: Transaktion für Änderungen des Benutzers. Wartet die Anfrage auf die Datenbank,
+    während er gesperrt oder sein Gerät abgemeldet wird, ändert sie nichts mehr."""
+    with c.db.transaction() as conn:
+        still_active(c, conn, user.session)
+        user.is_admin = bool(conn.execute("SELECT is_admin FROM users WHERE id=?", (user.id,)).fetchone()["is_admin"])
+        yield conn
+
+
+def saving_as_user(c: AppContext, user: CurrentUser):
+    """Wie writing_as, für Einstellungen."""
+    return c.settings_store.only_if(lambda conn: still_active(c, conn, user.session))
 
 
 def saving_as_admin(c: AppContext, session: Session):

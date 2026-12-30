@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from . import crypto
 from .context import AppContext
-from .deps import CurrentUser, ctx, current_user
+from .deps import CurrentUser, ctx, current_user, writing_as
 
 router = APIRouter(prefix="/api/filters")
 KEYS = {"q", "year", "month", "category", "doc_type", "tag", "visibility", "owner", "merchant", "counted"}
@@ -59,7 +59,7 @@ def list_filters(c: AppContext = Depends(ctx), user: CurrentUser = Depends(curre
 
 @router.post("")
 def add_filter(body: SavedFilter, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
-    with c.db.transaction() as conn:
+    with writing_as(c, user) as conn:
         if conn.execute("SELECT COUNT(*) FROM saved_filters WHERE user_id=?", (user.id,)).fetchone()[0] >= MAX:
             raise HTTPException(400, f"Höchstens {MAX} Favoriten")
         data = crypto.encrypt(user.key, json.dumps(body.model_dump()).encode(), _aad(user.id))
@@ -69,7 +69,7 @@ def add_filter(body: SavedFilter, c: AppContext = Depends(ctx), user: CurrentUse
 
 @router.delete("/{filter_id}")
 def delete_filter(filter_id: int, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
-    with c.db.transaction() as conn:
+    with writing_as(c, user) as conn:
         n = conn.execute("DELETE FROM saved_filters WHERE id=? AND user_id=?", (filter_id, user.id)).rowcount
     if not n:
         raise HTTPException(404, "Nicht gefunden")

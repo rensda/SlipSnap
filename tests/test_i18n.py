@@ -111,6 +111,7 @@ NOT_SHOWN = {
     "Master-Schlüssel in 7 ist ungültig": "beim Start",
     "Master-Schlüssel in 7 hat falsche Länge": "beim Start",
     "Migration 7: Fremdschlüssel verletzt (7 Zeilen)": "beim Start",
+    "Ein Backup wurde eingespielt": "nur im Protokoll, alle Geräte sind dabei abgemeldet",
     "In SlipSnap gesichert": "sieht nur der Kurzbefehl am iPhone",
 }
 # Namen und Beispiele, die auf Englisch gleich lauten

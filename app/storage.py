@@ -316,8 +316,11 @@ def straighten_page(data: bytes, stored: bool = True) -> tuple[bytes, bytes] | N
 class FileStore:
     def __init__(self, root: Path):
         self.root = Path(root)
+        self.retired = False  # nach dem Einspielen eines Backups: siehe routes_backup._restore_from
 
     def _dir(self, doc_id: str) -> Path:
+        if self.retired:  # im Ordner liegen jetzt die eingespielten Belege
+            raise OSError("Ein Backup wurde eingespielt")
         if not doc_id.isalnum():
             raise ValueError("ungültige ID")
         return self.root / doc_id[:2] / doc_id

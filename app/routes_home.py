@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, field_validator
 from . import backup, health, virusscan
 from .backup_service import last_ok
 from .context import AppContext
-from .deps import CurrentUser, ctx, current_user
+from .deps import CurrentUser, ctx, current_user, saving_as_user
 from .routes_docs import _total, _visible, counted, doc_day, doc_merchant, merchant_key
 
 log = logging.getLogger("slipsnap.home")
@@ -177,8 +177,9 @@ class Layout(BaseModel):
 
 @router.put("/widgets")
 def save_widgets(body: Layout, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
-    if body.widgets is None:
-        c.settings_store.delete(settings_key(user.id))
-    else:
-        c.settings_store.set(settings_key(user.id), body.model_dump()["widgets"])
+    with saving_as_user(c, user):
+        if body.widgets is None:
+            c.settings_store.delete(settings_key(user.id))
+        else:
+            c.settings_store.set(settings_key(user.id), body.model_dump()["widgets"])
     return body

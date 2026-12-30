@@ -21,6 +21,7 @@ log = logging.getLogger("slipsnap.ocr")
 # Sekunden je Beleg für die Vorschaubilder. Alle anderen Belege warten so lange, und ein präpariertes PDF braucht je Seite
 # bis zur Zeitgrenze. Texterkennung und QR-Suche haben ihre eigenen: ocr.STOP_AFTER, rksv.SCAN_TIME.
 THUMB_TIME = 120
+FINISH_TIME = 900  # Fotos drehen, begradigen und zuschneiden: Übrige bleiben, wie sie sind
 AI_IMAGES_TIME = 120  # Seiten für die KI zeichnen: Was bis dahin nicht fertig ist, sieht die KI nicht
 MAX_TEXT = 1_000_000  # Zeichen je Beleg; 30 dicht beschriebene A4-Seiten haben rund 150.000
 KEEP_BYTES = 64 * 1024 * 1024  # so viel belegen Fotos vor dem Zuschneiden im Arbeitsspeicher höchstens (für „Rückgängig“)
@@ -100,9 +101,12 @@ class OcrWorker:
         gen = doc["file_gen"]
         unfinished = docmeta.load(doc["meta"], dek, doc_id).get("unfinished") or []
         contents = []
+        end = time.monotonic() + FINISH_TIME
         for p in pages:
             mime, data = p["mime"], c.files.read_page(doc_id, p["page_no"], dek, gen=gen)
-            if p["page_no"] in unfinished:
+            if time.monotonic() > end:
+                pass  # „Text neu“ macht sie später fertig
+            elif p["page_no"] in unfinished:
                 data = self._finish(doc_id, dek, gen, p, data)
             elif turn:
                 mime, data = self._turn(doc_id, dek, gen, p["page_no"], mime, data)
@@ -142,10 +146,10 @@ class OcrWorker:
 
         self._apply(doc_id, dek, text, found, receipt, ai_meta)
 
-    def crop(self, doc_id: str, dek: bytes, page_no: int, user_id: int) -> bool:
+    def crop(self, doc_id: str, dek: bytes, page_no: int, user_id: int, check=None) -> bool:
         """Knopf „Zuschneiden“: ein Foto sofort neu drehen, begradigen und zuschneiden, ohne den Text neu zu lesen.
         False, wenn nichts zu tun ist. Das alte Bild bleibt für uncrop() im Arbeitsspeicher, mit dem Belegschlüssel
-        verschlüsselt."""
+        verschlüsselt. ``check(conn)`` wirft, wenn der Benutzer inzwischen nicht mehr darf."""
         done = False
         try:
             with self.ctx.db.connect() as conn:
@@ -154,7 +158,7 @@ class OcrWorker:
             if page and page["mime"] != "application/pdf":
                 gen = page["file_gen"]
                 data = self.ctx.files.read_page(doc_id, page_no, dek, gen=gen)
-                done = self._turn(doc_id, dek, gen, page_no, page["mime"], data, stored=False)[1] is not data
+                done = self._turn(doc_id, dek, gen, page_no, page["mime"], data, stored=False, check=check)[1] is not data
                 if done:
                     self._keep((doc_id, page_no), user_id, gen, page["mime"], crypto.encrypt(dek, data, _aad(doc_id, "uncropped")))
         except Exception:
@@ -171,7 +175,7 @@ class OcrWorker:
             while len(self._uncropped) > 1 and sum(len(d) for *_, d in self._uncropped.values()) > KEEP_BYTES:
                 self._uncropped.popitem(last=False)
 
-    def uncrop(self, doc_id: str, dek: bytes, page_no: int, user_id: int) -> bool:
+    def uncrop(self, doc_id: str, dek: bytes, page_no: int, user_id: int, check=None) -> bool:
         """crop() zurücknehmen; False, wenn das alte Bild nicht mehr da ist (Neustart, neuer Belegschlüssel, Platz).
         Nur wer zugeschnitten hat, darf das: Der Beleg kann danach für alle freigegeben worden sein."""
         with self._lock:
@@ -182,10 +186,10 @@ class OcrWorker:
             data = crypto.decrypt(dek, sealed, _aad(doc_id, "uncropped"))
         except crypto.DecryptionError:
             return False
-        return self._replace(doc_id, dek, gen, page_no, data, storage.make_thumb(storage.open_image(data)), mime)
+        return self._replace(doc_id, dek, gen, page_no, data, storage.make_thumb(storage.open_image(data)), mime, check)
 
     def _turn(self, doc_id: str, dek: bytes, gen: int, page_no: int, mime: str, data: bytes,
-              stored: bool = True) -> tuple[str, bytes]:
+              stored: bool = True, check=None) -> tuple[str, bytes]:
         """Seite neu speichern, wenn sie quer, kopfstehend oder schief liegt oder noch Tisch zu sehen ist."""
         if mime == "application/pdf":
             return mime, data
@@ -196,7 +200,7 @@ class OcrWorker:
             return mime, data
         if turned is None:
             return mime, data
-        if not self._replace(doc_id, dek, gen, page_no, *turned):
+        if not self._replace(doc_id, dek, gen, page_no, *turned, check=check):
             return mime, data
         log.info("Seite %s/%s begradigt", doc_id, page_no)
         return "image/jpeg", turned[0]
@@ -214,9 +218,11 @@ class OcrWorker:
         return content if self._replace(doc_id, dek, gen, page["page_no"], content, thumb) else data
 
     def _replace(self, doc_id: str, dek: bytes, gen: int, page_no: int, content: bytes, thumb: bytes,
-                 mime: str = "image/jpeg") -> bool:
+                 mime: str = "image/jpeg", check=None) -> bool:
         """Bearbeitetes Bild speichern; False, wenn das Dokument inzwischen umgeschlüsselt oder gelöscht ist."""
         with self.ctx.db.transaction() as conn:
+            if check:
+                check(conn)
             now = conn.execute("SELECT file_gen, meta FROM documents WHERE id=?", (doc_id,)).fetchone()
             if now is None or now["file_gen"] != gen:
                 return False  # nichts überschreiben

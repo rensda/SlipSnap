@@ -29,7 +29,7 @@ from . import audit, pdfsafe, smart_search, textsafe, virusscan
 from . import trash as trash_mod
 from . import routes_doc_types as dt
 from .context import AppContext
-from .deps import CurrentUser, ctx, current_user, still_active, still_signed_in
+from .deps import CurrentUser, ctx, current_user, still_active, still_signed_in, writing_as
 from .limits import OWN_BODY
 from .storage import PDF_MIME, UnsupportedFile, finish_page, normalize_upload, open_image, quick_store
 
@@ -556,6 +556,8 @@ def _export_now(c: AppContext, user: CurrentUser, doc: dict) -> tuple[dict, byte
     404, wenn ihn der Benutzer nicht mehr sehen darf; weder PDF noch Dateien, wenn er sich nicht lesen lässt."""
     for last_try in (False, True):
         try:
+            if c.sessions.get(user.session.sid) is not user.session:
+                raise _SignedOut  # auch nach dem Einspielen eines Backups, dann ist die Datenbank nicht mehr zu öffnen
             with _tool_slot(user), c.db.connect() as conn:  # je Beleg: Starlette holt jedes Stück in einem anderen Thread
                 try:
                     still_active(c, conn, user.session)
@@ -1311,7 +1313,7 @@ class BulkCategory(BaseModel):
 def set_category(body: BulkCategory, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     """Mehreren Dokumenten auf einmal dieselbe Kategorie geben (oder sie entfernen).
     Gleiche Rechte wie beim Bearbeiten einzelner Dokumente; alles oder nichts."""
-    with c.db.transaction() as conn:
+    with writing_as(c, user) as conn:
         if body.category_id is not None and conn.execute(
                 "SELECT 1 FROM categories WHERE id=?", (body.category_id,)).fetchone() is None:
             raise HTTPException(400, "Ungültige Kategorie")
@@ -1345,7 +1347,7 @@ class BulkCounted(BaseModel):
 def set_counted(body: BulkCounted, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     """Mehrere Dokumente auf einmal aus Summen und Statistiken nehmen (oder wieder mitzählen).
     Gleiche Rechte wie beim Bearbeiten einzelner Dokumente; alles oder nichts."""
-    with c.db.transaction() as conn:
+    with writing_as(c, user) as conn:
         changed = 0
         for doc_id in dict.fromkeys(body.ids):
             row, dek = _load(c, user, conn, doc_id)
@@ -1369,7 +1371,7 @@ def update_doc(doc_id: str, body: UpdateDoc, response: Response, c: AppContext =
                user: CurrentUser = Depends(current_user)):
     rekeyed: tuple[int, int, list[int]] | None = None  # (alte Generation, neue Generation, Seiten)
     try:
-        with c.db.transaction() as conn:
+        with writing_as(c, user) as conn:
             row, dek = _load(c, user, conn, doc_id)
             meta = docmeta.load(row["meta"], dek, row["id"])
             changes = body.model_dump(exclude_unset=True)
@@ -1457,7 +1459,7 @@ def _reencrypt_files(c: AppContext, conn, doc_id: str, old_dek: bytes, new_dek: 
 def rerun_ocr(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     """Texterkennung erneut ausführen (z. B. nach einem Update). Bilder, die eine ältere Version quer, schief oder mit
     Tisch rundherum gespeichert hat, werden dabei aufrecht gedreht, begradigt und zugeschnitten."""
-    with c.db.transaction() as conn:
+    with writing_as(c, user) as conn:
         _, dek = _load(c, user, conn, doc_id)
         conn.execute("UPDATE documents SET ocr_status='pending' WHERE id=?", (doc_id,))
     c.ocr.enqueue(doc_id, dek, turn=True)
@@ -1473,7 +1475,8 @@ async def crop_page(doc_id: str, page_no: int, c: AppContext = Depends(ctx), use
     if row["ocr_status"] == "pending":  # die Texterkennung schneidet gerade selbst zu
         raise busy
     try:
-        changed = await _in_upload_slot(c.ocr.crop, doc_id, dek, page_no, user.id)
+        changed = await _in_upload_slot(c.ocr.crop, doc_id, dek, page_no, user.id,
+                                        lambda conn: still_active(c, conn, user.session))
     except ocr_worker.Outdated:
         raise busy from None
     if changed:
@@ -1486,7 +1489,8 @@ async def uncrop_page(doc_id: str, page_no: int, c: AppContext = Depends(ctx), u
     """Zuschneiden rückgängig machen."""
     with c.db.connect() as conn:
         row, dek = _load(c, user, conn, doc_id)
-    if not await _in_upload_slot(c.ocr.uncrop, doc_id, dek, page_no, user.id):
+    if not await _in_upload_slot(c.ocr.uncrop, doc_id, dek, page_no, user.id,
+                                 lambda conn: still_active(c, conn, user.session)):
         raise HTTPException(404, "Das alte Foto ist nicht mehr gespeichert")
     await run_in_threadpool(_log_photo, c, user, row)
     return {"ok": True}
@@ -1529,8 +1533,7 @@ def _add_rksv(c: AppContext, user: CurrentUser, doc_id: str, data: bytes) -> dic
                                      "(Datum, Betrag)")
         raise HTTPException(422, "Kein QR- oder Strichcode der Registrierkasse gefunden – "
                                  "bitte näher und scharf fotografieren")
-    with c.db.transaction() as conn:
-        still_signed_in(c, user.session)
+    with writing_as(c, user) as conn:
         row, dek = _load(c, user, conn, doc_id)
         meta = docmeta.load(row["meta"], dek, doc_id)
         before = dict(meta)
@@ -1572,7 +1575,7 @@ def _add_rksv(c: AppContext, user: CurrentUser, doc_id: str, data: bytes) -> dic
 @router.delete("/{doc_id}")
 def delete_doc(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     """Verschiebt in den Papierkorb (KEEP_DAYS Tage wiederherstellbar)."""
-    with c.db.transaction() as conn:
+    with writing_as(c, user) as conn:
         row, _ = _load(c, user, conn, doc_id)
         if not _may_delete(user, row):
             raise HTTPException(403, "Nur der Besitzer oder ein Admin kann löschen")
@@ -1584,7 +1587,7 @@ def delete_doc(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = De
 
 @router.post("/{doc_id}/restore")
 def restore_doc(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
-    with c.db.transaction() as conn:
+    with writing_as(c, user) as conn:
         row, _ = _load(c, user, conn, doc_id, deleted=True)
         if not _may_delete(user, row):
             raise HTTPException(403, "Nur der Besitzer oder ein Admin kann wiederherstellen")
@@ -1596,7 +1599,7 @@ def restore_doc(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = D
 @router.delete("/{doc_id}/purge")
 def purge_doc(doc_id: str, c: AppContext = Depends(ctx), user: CurrentUser = Depends(current_user)):
     """Endgültig löschen (nur aus dem Papierkorb)."""
-    with c.db.transaction() as conn:
+    with writing_as(c, user) as conn:
         row, _ = _load(c, user, conn, doc_id, deleted=True)
         if not _may_delete(user, row):
             raise HTTPException(403, "Nur der Besitzer oder ein Admin kann löschen")

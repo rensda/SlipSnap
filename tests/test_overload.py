@@ -259,3 +259,40 @@ def test_automatic_action_behind_an_unclear_object_is_found():
     assert pdfsafe.sanitize(pdf.replace(b"%%%%", b"%%").replace(b"%s", page % b""))[1] == []
     for action in (b"/AA << /O << /S /URI /URI (http://boese.example) >> >>", b"/#41A %x\n << /O 9 0 R >>", b"/AA 9 0 R"):
         assert "Automatische Aktion" in pdfsafe.sanitize(pdf.replace(b"%%%%", b"%%").replace(b"%s", page % action))[1], action
+
+
+@pytest.mark.parametrize("wrap", [lambda s: s.replace(b" ", b"\xff"), lambda s: s.replace(b" ", b"\x80"), lambda s: b"(" + s + b" /Z 0)"],
+                         ids=["0xFF", "0x80", "Zeichenkette"])
+def test_active_content_only_chrome_can_read_is_found(wrap):
+    """Chrome trennt auch bei 0x80 und 0xFF und liest eine Zeichenkette an der Stelle eines Schlüssels als weitere
+    Schlüssel. pypdf und die Rohtextprüfung hielten solche PDFs für harmlos."""
+    objects = [b"/Type /Catalog /Pages 2 0 R /Names << %s >>" % wrap(b"/JavaScript 4 0 R"), b"/Type /Pages /Count 1 /Kids [3 0 R]",
+               b"/Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /V (Zeile \xff\x80 mit /JS)", b"/Names [(a) 5 0 R]",
+               wrap(b"/S /JavaScript /JS (var a = 1;)")]
+    pdf, at = b"%PDF-1.4\n", []
+    for n, body in enumerate(objects, 1):
+        at.append(len(pdf))
+        pdf += b"%d 0 obj\n<< %s >>\nendobj\n" % (n, body)
+    pdf += b"xref\n0 6\n0000000000 65535 f \n%strailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (
+        b"".join(b"%010d 00000 n \n" % a for a in at), len(pdf))
+    clean, found = pdfsafe.sanitize(pdf)
+    assert "JavaScript" in found and pdfsafe.sanitize(clean) == (clean, [])
+
+
+def test_text_in_values_is_not_active_content():
+    pdf = _pdf(1).replace(b"/Type /Page\n", b"/Type /Page /V (/JS \xff/JavaScript) /DA (/AA 0 Tf)\n", 1)
+    assert b"/DA (/AA" in pdf
+    assert pdfsafe.sanitize(pdf) == (pdf, [])
+
+
+def test_finishing_photos_does_not_block_the_queue(app, admin, monkeypatch):
+    monkeypatch.setattr(ocr_worker, "FINISH_TIME", 0.2)
+    done = []
+    monkeypatch.setattr(storage, "finish_page", lambda data: done.append(1) or time.sleep(0.3) or (data, b"thumb"))
+    monkeypatch.setattr(ocr, "recognize", lambda *a, **k: "Text")
+    files = [("files", (f"{n}.jpg", jpeg_bytes(unique=True), "image/jpeg")) for n in range(3)]
+    doc = admin.client.post("/api/docs", data={"visibility": "private"}, files=files).json()["id"]
+    app.state.ctx.ocr.wait(60)
+    assert len(done) == 1
+    assert admin.client.get(f"/api/docs/{doc}").json()["ocr_status"] == "done"
+    assert admin.client.get(f"/api/docs/{doc}/pages/3").status_code == 200
