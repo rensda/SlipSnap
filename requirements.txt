@@ -7,7 +7,7 @@ argon2-cffi==25.1.0
 pillow==13.0.0
 sqlcipher3-wheels==0.5.7
 pypdf==7.4.2
-zxing-cpp==3.2.2
+zxing-cpp==3.2.3
 numpy==2.5.5
 opencv-python-headless==5.1.0.95
 httpx==0.29.0
